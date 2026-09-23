@@ -145,7 +145,7 @@ bool RequiresPointSampler(const ResourceSpecialization::Image& image) {
 }
 
 bool ReservedImageBitsClear(const DescriptorValue& descriptor) {
-	constexpr std::array<uint32_t, 8> reserved = {0x00000000u, 0x20000000u, 0xf0003000u,
+	constexpr std::array<uint32_t, 8> reserved = {0x00000000u, 0x20000000u, 0x70003000u,
 	                                              0x00000000u, 0xe000e000u, 0xf9000000u,
 	                                              0x00007b00u, 0x00000000u};
 	for (uint32_t dword = 0; dword < reserved.size(); dword++) {
