@@ -365,6 +365,17 @@ inline void Measure(uint64_t id, double seconds, const char* label) {
 		counters += text;
 	}
 	std::printf("LIVE_COUNTERS id=%" PRIu64 " label=%s%s\n", id, label, counters.c_str());
+	// The same window's whole counts, those above 0 (a counter not named counted none): the line above prints one
+	// decimal a frame, which shows a rare count, a verify value's mismatch, as 0.0.
+	std::string totals;
+	for (size_t i = 0; i < counters0.size(); ++i) {
+		const uint64_t count = LiveCounters::Value(i) - counters0[i];
+		if (count == 0) continue;
+		char text[96];
+		std::snprintf(text, sizeof(text), " %s=%" PRIu64, LiveCounters::Names[i], count);
+		totals += text;
+	}
+	std::printf("LIVE_TOTALS id=%" PRIu64 " label=%s frames=%" PRIu64 "%s\n", id, label, frames, totals.c_str());
 }
 
 inline void Run(uint64_t id, const std::string& line) {
