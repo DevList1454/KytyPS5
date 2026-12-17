@@ -20,6 +20,9 @@
     <ApplicationIcon>launcher.ico</ApplicationIcon>
     <DebugType>none</DebugType>
     <Optimize>true</Optimize>
+    <!-- The module ID and the link timestamp come from the inputs, not the clock: the same source built with the same
+         compiler and reference assemblies gives the same file, in any folder (there is no PDB to carry a path). -->
+    <Deterministic>true</Deterministic>
     <OutputPath Condition=" '$(OutputPath)' == '' ">..\_Build\launcher\</OutputPath>
     <IntermediateOutputPath>..\_Build\launcher-obj\</IntermediateOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
