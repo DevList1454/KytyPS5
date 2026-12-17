@@ -471,8 +471,11 @@ int main(int argc, char* argv[]) {
 		setenv("RADV_PERFTEST", "transfer_queue", 0);
 	}
 #endif
-	// (Before the first Init: Linux's write watch takes its weave defaults from it.)
-	VirtualMemory::SetWeaveAsked(Weave::Predicted());
+	// (Before the first Init: Linux's write watch takes its weave defaults from it. KYTY_PLAN_HEAP's default too,
+	// read at the first IR block: LocalPlatform::PlanHeap.)
+	const bool weave_asked = Weave::Predicted();
+	LocalPlatform::SetPlanHeapDefault(weave_asked);
+	VirtualMemory::SetWeaveAsked(weave_asked);
 	VirtualMemory::Init();
 	InitializeThreads();
 	// KYTY_ALLOC_TRACE=<sizes> (diagnostics, e.g. "112,64,16-256" or "1048576-33554432;2888": ',' or ';' between, sizes

@@ -208,15 +208,18 @@ uint64_t OpenScratchFile();
 bool     WriteScratchFile(uint64_t file, uint64_t offset, const void* data, size_t size);
 bool     ReadScratchFile(uint64_t file, uint64_t offset, void* data, size_t size);
 void     CloseScratchFile(uint64_t file);
-// KYTY_PLAN_HEAP=1 (Windows; 0 by default): a heap of the shader IR's own (IR::PlanStorageAllocate), made at the first
-// call (growable, its low-fragmentation front end as the process heap's) with one line, and kept for the process; null
-// when it is off and on Linux (a line there if the variable is set). PlanHeapAllocate: null when the heap cannot.
-// No plan heap either when mimalloc is the process's heap (KYTY_MIMALLOC=1, or KYTY_SPECULATE=4: main.cpp), whose
-// threads have arenas of their own: main notes its choice first (NoteMimallocHeap), before any IR is made.
+// KYTY_PLAN_HEAP (Windows; on with the weave by default, =0 off and =1 on either way): a heap of the shader IR's own
+// (IR::PlanStorageAllocate), made at the first call (growable, its low-fragmentation front end as the process heap's)
+// with one line, and kept for the process; null when it is off and on Linux (a line there if the variable is 1).
+// PlanHeapAllocate: null when the heap cannot. Its default (SetPlanHeapDefault): main passes the weave's predicted
+// start (Weave::Predicted) before any IR is made; false until then, as in the IR's test programs. No plan heap either
+// when mimalloc is the process's heap (KYTY_MIMALLOC=1, or KYTY_SPECULATE=4: main.cpp), whose threads have arenas of
+// their own: main notes its choice first (NoteMimallocHeap), before any IR is made.
 void* PlanHeap();
 void* PlanHeapAllocate(void* heap, size_t bytes);
 void  PlanHeapFree(void* heap, void* block);
 void  NoteMimallocHeap(bool mimalloc);
+void  SetPlanHeapDefault(bool on);
 // An existing file (a UTF-8 path) for ReadScratchFile and CloseScratchFile; 0 when it cannot be opened.
 uint64_t OpenFileForReading(const char* path);
 // A file kept between sessions (a UTF-8 path), opened or made for ReadScratchFile, WriteScratchFile and

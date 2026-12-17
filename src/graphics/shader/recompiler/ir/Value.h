@@ -23,7 +23,7 @@ class Inst;
 // translation's time (the first-encounter hitches).
 bool ValidationEnabled();
 
-// KYTY_PLAN_HEAP=1 (LocalPlatform::PlanHeap: Windows, 0 by default, read at the first IR block and kept for the process):
+// KYTY_PLAN_HEAP (LocalPlatform::PlanHeap: Windows, on with the weave; read at the first IR block, then kept):
 // the IR's values on a heap of their own, every Inst's vectors (PlanAllocator) and the value blocks (PlanValues), and a
 // plan's own vectors (PlanVector), the translations' as well as the plans', so each block goes back to the heap that
 // made it. A shader plan sweep hands
