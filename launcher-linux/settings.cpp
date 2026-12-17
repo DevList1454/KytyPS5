@@ -48,6 +48,7 @@ const nlohmann::ordered_json& Defaults() {
 		d["dlss_sharpness"]      = ""; // (Graphics page: KYTY_DLSS_SHARPNESS's value, "" none)
 		d["fsr_sharpness"]       = ""; // (Graphics page: KYTY_FSR_SHARPNESS's value, "" its 0.6)
 		d["audio_output"]        = ""; // (Game page: "" a TV)
+		d["skip_intro"]          = false; // (Game page: KYTY_SKIP_INTRO=2 when on)
 		d["keyboard_prompts"]    = false; // (Game page: key and mouse icons and bindings)
 		d["output_auto"]         = true;
 		d["wide_bars"]           = false; // (Display page: 21:9 or 32:9, movies and menus at 16:9)

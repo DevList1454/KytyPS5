@@ -70,7 +70,8 @@ partial class MainWindow : Window {
 	// The Sharpening row's value for each upscaler ("0" to "0.9"), and the upscaler whose value it shows.
 	string dlssSharpness = "0", fsrSharpness = "0.6", sharpnessShown = "";
 	CheckBox fullscreen, aspect, wideBars, hdr, fps120, vsync, lowLatency, fsr, cheats, redzone, safeGpu, ecores, presentDirect, vrrFlips,
-		antiLag, keepResident, fps30, mode4, weave, reserveCore, padSpeaker, reopenLauncher, keyboardPrompts;
+		antiLag, keepResident, fps30, mode4, weave, reserveCore, padSpeaker, reopenLauncher, keyboardPrompts, skipIntro;
+	TextBlock skipIntroDesc; // (what it does, or the KYTY_SKIP_INTRO that wins: UpdateSkipIntro)
 	TextBlock mode4Desc; // (what it does, or why it is not offered: UpdateMode4)
 	TextBlock weaveDesc; // (the same for the weave: UpdateWeave)
 	TextBlock reserveDesc; // (and for the core reservation: UpdateReserve)
@@ -792,10 +793,16 @@ partial class MainWindow : Window {
 		cheatState = new TextBlock { Foreground = Res<Brush>("TextDimBrush"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
 		padSpeaker = Switch(S.Bool("pad_speaker"));
 		keyboardPrompts = Switch(S.Bool("keyboard_prompts"));
+		// The start-up skip (SkipIntro.cs, KYTY_SKIP_INTRO=2), off by default; not offered where the game gets a
+		// KYTY_SKIP_INTRO anyway (the Command-line options, the launcher's environment), which wins.
+		var skipIntroSet = commands.SkipIntroSetElsewhere;
+		skipIntro = Switch(S.Bool("skip_intro") && skipIntroSet == null, skipIntroSet == null);
+		skipIntroDesc = Desc(SkipIntro.Description(skipIntroSet));
 		return Page("game.title",
 			Section("game.console"),
 			Row("language", language, Desc(T("language.desc"))),
 			Row("audiooutput", audioOutput, Desc(T("audiooutput.desc"))),
+			Row("skipintro", skipIntro, skipIntroDesc),
 			Section("game.controller"),
 			Row("keyboardprompts", keyboardPrompts, Desc(T("keyboardprompts.desc"))),
 			Row("keyboardcontrols", FlatButton("keyboardcontrols.edit", (s, e) => {
@@ -979,10 +986,26 @@ partial class MainWindow : Window {
 	void Changed() {
 		if (building) return;
 		ReadForm();
+		UpdateSkipIntro();
 		UpdateMode4();
 		UpdateWeave();
 		UpdateReserve();
 		UpdateSummary();
+	}
+
+	// The start-up skip again after a change (the Command-line options can set KYTY_SKIP_INTRO): offered or not, and its
+	// text, as UpdateMode4.
+	void UpdateSkipIntro() {
+		if (skipIntro == null || skipIntroDesc == null) return;
+		var set = commands.SkipIntroSetElsewhere;
+		var offered = set == null;
+		if (skipIntro.IsEnabled != offered) {
+			building = true; // (no Changed from the switch set here)
+			skipIntro.IsChecked = S.Bool("skip_intro") && offered;
+			skipIntro.IsEnabled = offered;
+			building = false;
+		}
+		skipIntroDesc.Text = SkipIntro.Description(set);
 	}
 
 	// The parallel translation's gate again after a change (the Command-line options can set its variables): offered or
@@ -1055,6 +1078,8 @@ partial class MainWindow : Window {
 		S.Set("cheats", cheats.IsChecked == true);
 		S.Set("pad_speaker", padSpeaker.IsChecked == true);
 		S.Set("keyboard_prompts", keyboardPrompts.IsChecked == true);
+		// (Not offered: the saved choice kept.)
+		if (skipIntro.IsEnabled) S.Set("skip_intro", skipIntro.IsChecked == true);
 		if (reopenLauncher != null) S.Set("reopen_launcher", reopenLauncher.IsChecked == true);
 		S.Set("safegpu", safeGpu.IsChecked == true);
 		S.Set("hud", Math.Max(0, hud.SelectedIndex));
@@ -1123,6 +1148,7 @@ partial class MainWindow : Window {
 		if (Weave.Set(S.Bool("weave"), commands.WeaveVerdict, commands.Mode4On) != null) options.Add(T("summary.weaveOff"));
 		if (commands.ReserveOn) options.Add(T("summary.reserve"));
 		if (!S.Bool("pad_speaker")) options.Add(T("summary.padSpeakerOff"));
+		if (commands.SkipIntroSet != null) options.Add(T("summary.skipIntro"));
 		if (S.Str("extra_args").Length != 0) options.Add(T("summary.extra"));
 
 		var parts = new List<string> {

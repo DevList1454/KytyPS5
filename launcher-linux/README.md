@@ -45,6 +45,7 @@ can ask y/N and for the sudo password.
 | | AMD FSR 3 frame generation | `KYTY_FRAMEGEN=1`, `KYTY_FRAMEGEN_BACKEND=fsr` |
 | Game | Console language | `--console-language` |
 | | Audio output | `KYTY_AUDIO_OUTPUT` |
+| | Skip the start-up movies (off by default) | `KYTY_SKIP_INTRO=2` (not cleared: one exported in the shell, or an extra option's, passes through, and the switch is not offered then) |
 | | Keyboard and mouse prompts | key-cap icons in the game folder, and `--keymap` pairs added last (see below) |
 | | Keyboard controls | the editor of the layout (Edit controls…) |
 | | Cheats | `--game-patch _Patches/<title id>.json`; Choose… sets the mods' `enabled` flags |

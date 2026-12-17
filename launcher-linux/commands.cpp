@@ -154,6 +154,14 @@ Weave::Verdict Commands::WeaveVerdict() const {
 	                    std::thread::hardware_concurrency(), variable);
 }
 
+std::optional<std::string> Commands::SkipIntroSetElsewhere() const {
+	return SkipIntro::SetElsewhere(GameVariable(ParseExtra(S().Str("extra_args"))));
+}
+
+bool Commands::SkipIntroOn() const {
+	return SkipIntro::On(S().Bool("skip_intro"), SkipIntroSetElsewhere());
+}
+
 bool Commands::FsrUpscaler() const {
 	const auto upscaler = S().Str("upscaler");
 	return upscaler == "fsr" || upscaler == "fsr4";
@@ -362,6 +370,9 @@ Launch Commands::Play(const GameInfo& game, bool direct) const {
 	// The audio output the game is told (it mixes for it; a TV when none is set, issue #207).
 	if (const auto output = S().Str("audio_output"); output == "headphones" || output == "amplifier" || output == "soundbar")
 		Put(set, "KYTY_AUDIO_OUTPUT", output);
+	// The start-up skip (Game page): KYTY_SKIP_INTRO=2 when on, unless the game gets a KYTY_SKIP_INTRO anyway (not in
+	// GameVariables(): one exported in the shell passes through).
+	if (SkipIntroOn()) Put(set, SkipIntro::Variable, SkipIntro::Value);
 	Put(set, "MANGO", S().Bool("mangohud") && context_.HasMangoHud() ? "1" : "0");
 	Put(set, "GAMEMODE", S().Bool("gamemode") && context_.HasGameMode() ? "1" : "0");
 	Put(set, "KYTY_GAME", S().Str("game"));

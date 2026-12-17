@@ -2,6 +2,7 @@
 #define KYTY_LAUNCHER_LINUX_COMMANDS_H
 
 #include "mode4.h"
+#include "skip_intro.h"
 #include "weave.h"
 
 #include "game.h"
@@ -39,6 +40,11 @@ public:
 	[[nodiscard]] bool Mode4On() const;
 	// The weave's gate (weave.h) on the same variables, mode 4's gate among them.
 	[[nodiscard]] Weave::Verdict WeaveVerdict() const;
+	// The Game page's start-up skip (skip_intro.h): the KYTY_SKIP_INTRO the game would get without it (nothing: none, and
+	// the switch is offered).
+	[[nodiscard]] std::optional<std::string> SkipIntroSetElsewhere() const;
+	// Whether Play sets KYTY_SKIP_INTRO=2: on, and not set elsewhere.
+	[[nodiscard]] bool SkipIntroOn() const;
 	// FSR upscaling: FSR 3 (built into the emulator: any graphics card), or FSR 4 (which falls back to it).
 	[[nodiscard]] bool FsrUpscaler() const;
 	// FSR 4 chosen and ready to run (an AMD graphics card, libffx_vk_linux.so and AMD's DLLs: KYTY_FSR4=1).

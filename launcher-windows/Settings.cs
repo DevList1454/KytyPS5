@@ -41,6 +41,8 @@ sealed class Settings {
 		new object[] {"audio_output", ""},
 		// (Display page: with 21:9 or 32:9 the movies, the title and the loading screens at 16:9 between black bars.)
 		new object[] {"wide_bars", false},
+		// (Game page: the start-up skip, KYTY_SKIP_INTRO=2 when on.)
+		new object[] {"skip_intro", false},
 	};
 
 	readonly string path;

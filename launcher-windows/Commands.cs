@@ -73,6 +73,10 @@ sealed class Commands {
 		get { return ReserveCore.Check(WeaveOn, KeepsCore, ReserveCore.Helper(context.EmulatorExe)); }
 	}
 	public bool ReserveOn { get { return S.Bool("reserve_core") && ReserveGate == ReserveCore.Gate.Available; } }
+	// The Game page's start-up skip (SkipIntro.cs): the KYTY_SKIP_INTRO the game would get without it (null: none, and the
+	// switch is offered), and Play's pair for it.
+	public string SkipIntroSetElsewhere { get { return SkipIntro.SetElsewhere(GameVariables()); } }
+	public string SkipIntroSet { get { return SkipIntro.Set(S.Bool("skip_intro"), SkipIntroSetElsewhere); } }
 	// FSR 3 upscaling, built into the emulator: any graphics card.
 	public bool FsrUpscaler { get { return S.Str("upscaler") == "fsr"; } }
 
@@ -182,6 +186,8 @@ sealed class Commands {
 		// The audio output the game is told (it mixes for it; a TV when none is set, issue #207).
 		var audioOutput = S.Str("audio_output");
 		if (audioOutput == "headphones" || audioOutput == "amplifier" || audioOutput == "soundbar") sets.Add("KYTY_AUDIO_OUTPUT=" + audioOutput);
+		// The start-up skip (Game page): KYTY_SKIP_INTRO=2 when on, unless the game gets a KYTY_SKIP_INTRO anyway.
+		if (SkipIntroSet is string skipIntro) sets.Add(skipIntro);
 		// The DualSense speaker's own volume (0 when the switch above is off; the haptics stay), then what a hit feels
 		// like: the motor drive as a percent of the mainline 2.0x, and the length of one drive report. Each is sent only
 		// when moved off the emulator's own default, so an untouched launcher plays exactly as before.

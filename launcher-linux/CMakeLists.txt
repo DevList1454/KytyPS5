@@ -114,4 +114,28 @@ if(BUILD_TESTING)
 	target_link_libraries(kyty_launcher_weave_tests PRIVATE nlohmann_json::nlohmann_json Vulkan::Headers Threads::Threads
 		${CMAKE_DL_LIBS})
 	add_test(NAME launcher_weave COMMAND $<TARGET_FILE:kyty_launcher_weave_tests>)
+
+	# The Game page's start-up skip (tests/LauncherSkipIntroLinuxTests.cpp), the same way: its default, Play's
+	# variables, an extra option's or the environment's KYTY_SKIP_INTRO winning, and its text.
+	#   cmake --build <build> --target kyty_launcher_skip_intro_tests && ctest -R launcher_skip_intro
+	add_executable(kyty_launcher_skip_intro_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/LauncherSkipIntroLinuxTests.cpp"
+		commands.cpp
+		game.cpp
+		platform.cpp
+		settings.cpp
+		strings.cpp
+		bytes.cpp
+		keyboard_layout.cpp
+		keyboard_layout_settings.cpp
+		keyboard_prompts.cpp
+		page_marks.cpp
+		prompt_assets.cpp
+		prompt_texture.cpp
+	)
+	target_include_directories(kyty_launcher_skip_intro_tests PRIVATE "${KYTY_THIRD_PARTY_DIR}/stb")
+	target_compile_options(kyty_launcher_skip_intro_tests PRIVATE -fexceptions "-iquote${CMAKE_CURRENT_SOURCE_DIR}")
+	target_link_libraries(kyty_launcher_skip_intro_tests PRIVATE nlohmann_json::nlohmann_json Vulkan::Headers
+		Threads::Threads ${CMAKE_DL_LIBS})
+	add_test(NAME launcher_skip_intro COMMAND $<TARGET_FILE:kyty_launcher_skip_intro_tests>)
 endif()

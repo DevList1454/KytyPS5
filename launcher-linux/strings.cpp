@@ -96,6 +96,7 @@ const Table& English() {
 	    {"summary.fps30", "30 fps lock"},
 	    {"summary.mode4", "mode 4"},
 	    {"summary.weaveOff", "weave off"},
+	    {"summary.skipIntro", "start-up movies skipped"},
 	    {"summary.extra", "extra options"},
 	    {"summary.mangohud", "MangoHud"},
 	    {"summary.gamemode", "GameMode"},
@@ -302,6 +303,11 @@ const Table& English() {
 	    {"audiooutput.soundbar", "Soundbar"},
 	    {"audiooutput.desc", "What the game is told its sound goes to, as on a PS5. The game mixes its sound "
 	                         "for it and shows it in Settings > Sound."},
+	    {"skipintro", "Skip the start-up movies"},
+	    {"skipintro.desc", "Goes straight to the title screen, skipping the start-up logos and the opening "
+	                       "cinematic."},
+	    {"skipintro.set", "{0}={1} is set in the extra options or the environment the launcher was started in, and the "
+	                      "game gets that."},
 	    {"cheats", "Cheats"},
 	    {"cheats.desc", "_Patches/<title id>.json (GoldHEN style): the emulator applies the cheats "
 	                    "left on in it."},
@@ -548,6 +554,7 @@ const Table& Chinese() {
 	    {"summary.fps30", "锁定 30 帧"},
 	    {"summary.mode4", "模式 4"},
 	    {"summary.weaveOff", "编织已关闭"},
+	    {"summary.skipIntro", "跳过开场影片"},
 	    {"summary.extra", "附加参数"},
 	    {"summary.mangohud", "MangoHud"},
 	    {"summary.gamemode", "GameMode"},
@@ -719,6 +726,9 @@ const Table& Chinese() {
 	    {"audiooutput.amplifier", "AV 功放"},
 	    {"audiooutput.soundbar", "条形音箱"},
 	    {"audiooutput.desc", "告诉游戏声音输出到哪里（与 PS5 相同）。游戏会按此混音，并显示在“设置 > 声音”中。"},
+	    {"skipintro", "跳过开场影片"},
+	    {"skipintro.desc", "直接进入标题画面，跳过启动时的标志画面和开场动画。"},
+	    {"skipintro.set", "附加参数或启动器所在的环境中已设置 {0}={1}，游戏将使用该值。"},
 	    {"cheats", "作弊"},
 	    {"cheats.desc", "_Patches/<title id>.json（GoldHEN 格式）：模拟器会应用其中开启的作弊项。"},
 	    {"cheats.count", "已开启 {0}/{1} 项"},
@@ -934,6 +944,7 @@ const Table& Portuguese() {
 	    {"summary.fps30", "trava em 30 fps"},
 	    {"summary.mode4", "modo 4"},
 	    {"summary.weaveOff", "trama desligada"},
+	    {"summary.skipIntro", "vídeos de abertura pulados"},
 	    {"summary.extra", "opções extras"},
 	    {"summary.mangohud", "MangoHud"},
 	    {"summary.gamemode", "GameMode"},
@@ -1135,6 +1146,11 @@ const Table& Portuguese() {
 	    {"audiooutput.soundbar", "Soundbar"},
 	    {"audiooutput.desc", "Para onde o jogo é informado que o som vai, como num PS5. O jogo mixa o som "
 	                         "para isso e mostra em Configurações > Som."},
+	    {"skipintro", "Pular os vídeos de abertura"},
+	    {"skipintro.desc", "Vai direto para a tela de título, pulando os logotipos de inicialização e a "
+	                       "cinemática de abertura."},
+	    {"skipintro.set", "{0}={1} está definido nas opções extras ou no ambiente em que o launcher foi iniciado, e o "
+	                      "jogo recebe esse valor."},
 	    {"cheats", "Cheats"},
 	    {"cheats.desc", "_Patches/<title id>.json (estilo GoldHEN): o emulador aplica os cheats "
 	                    "deixados ligados nele."},

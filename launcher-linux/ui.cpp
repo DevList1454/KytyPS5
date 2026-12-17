@@ -1279,6 +1279,19 @@ void LauncherWindow::GamePage() {
 		    }
 	    },
 	    T("audiooutput.desc"));
+	// The start-up skip (skip_intro.h, KYTY_SKIP_INTRO=2), off by default; not offered where the game gets a
+	// KYTY_SKIP_INTRO anyway (the extra options, the environment), which wins. (Not offered: the saved choice kept.)
+	const auto skip_intro_set = commands_.SkipIntroSetElsewhere();
+	Row(
+	    "skipintro",
+	    [&] {
+		    bool value = S().Bool("skip_intro") && !skip_intro_set;
+		    if (Switch("##skipintro", &value, !skip_intro_set)) {
+			    S().Set("skip_intro", value);
+			    Changed();
+		    }
+	    },
+	    skip_intro_set ? F("skipintro.set", {SkipIntro::Variable, *skip_intro_set}) : std::string(T("skipintro.desc")));
 	// Demon's Souls' button icons as key caps and the matching bindings (PPSA01341 01.007.000, an
 	// extracted game folder): Play puts them in or, off, the originals back. Off by default.
 	Section("game.controller");
@@ -1645,6 +1658,7 @@ std::string LauncherWindow::Summary(std::vector<std::pair<std::string, std::stri
 	if (S().Bool("antilag")) options.emplace_back(T("summary.antilag"));
 	if (commands_.Mode4On()) options.emplace_back(T("summary.mode4"));
 	if (Weave::Off(S().Bool("weave"), commands_.WeaveVerdict(), commands_.Mode4On())) options.emplace_back(T("summary.weaveOff"));
+	if (commands_.SkipIntroOn()) options.emplace_back(T("summary.skipIntro"));
 	if (S().Bool("mangohud") && context_.HasMangoHud()) options.emplace_back(T("summary.mangohud"));
 	if (S().Bool("gamemode") && context_.HasGameMode()) options.emplace_back(T("summary.gamemode"));
 	if (!S().Str("extra_args").empty()) options.emplace_back(T("summary.extra"));
