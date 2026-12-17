@@ -534,16 +534,16 @@ static bool PreloadFixOn() {
 	return on.load(std::memory_order_relaxed) != 0;
 }
 
-// KYTY_PLAN_PRELOAD_USE (live plan_preload_use, 0 by default): the preload's window counts lookups' uses alone. A plan
-// out of memory is listed for it by the clock of the last lookup that used or made it; one no lookup used is not
-// listed and, looked up, brings none back with it. Its stamp is the time it was made: the warmup makes its whole set
-// at start-up, so the window took that set as one place's (after the title's wait the level's first ~50 lookups
-// brought back ~12,800 plans to use ~1,000, swept again 3,600 flips later in play; every launch preloaded ~2,000 no
-// lookup used). Off: the window by every stamp, the warmup's and the restores' too, as before. Read once a flip, at
-// the sweep (RelistOnSwitch): set live, the list is keyed again by the new rule there, whole, so either value is the
-// path a launch with that value from the start takes.
+// KYTY_PLAN_PRELOAD_USE (live plan_preload_use, 1 with the weave): the preload's window counts lookups' uses alone. A
+// plan out of memory is listed for it by the clock of the last lookup that used or made it; one no lookup used is not
+// listed and, looked up, brings none back with it. Its stamp is the time it was made: the warmup makes its whole set at
+// start-up, so the window took that set as one place's (after the title's wait the level's first ~50 lookups brought
+// back ~12,800 plans to use ~1,000, swept again 3,600 flips later in play; every launch preloaded ~2,000 no lookup
+// used). Off: the window by every stamp, the warmup's and the restores' too, as before. Read once a flip, at the sweep
+// (RelistOnSwitch): set live, the list is keyed again by the new rule there, whole, so either value is the path a
+// launch with that value from the start takes.
 static bool PreloadByUseOn() {
-	static auto& on = LiveSwitch::Find("plan_preload_use", 0);
+	static auto& on = LiveSwitch::FindBase("plan_preload_use");
 	return on.load(std::memory_order_relaxed) != 0;
 }
 

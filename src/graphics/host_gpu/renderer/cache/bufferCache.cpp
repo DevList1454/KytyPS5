@@ -2316,7 +2316,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	m_gpu_modified_ranges.AllowFastPath();
 	m_hot_switch = &LiveSwitch::FindBase("hot_constants"); // (KYTY_HOT_CONSTANTS: made here, so a `set` reaches it at once)
 	m_args_switch = &LiveSwitch::FindBase("args_upload"); // (KYTY_ARGS_UPLOAD: the same)
-	m_table_upload_switch = &LiveSwitch::Find("table_upload", 0); // (KYTY_TABLE_UPLOAD: the same)
+	m_table_upload_switch = &LiveSwitch::FindBase("table_upload"); // (KYTY_TABLE_UPLOAD: the same)
 	m_self_serve_switch = &LiveSwitch::FindBase("self_serve"); // (KYTY_SELF_SERVE: the same)
 	g_sync_cache = this;
 	LiveCounters::g_sync_report = [] {

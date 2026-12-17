@@ -282,9 +282,9 @@ public:
 		if (m_hot_mode == 0 && m_hot_switch->load(std::memory_order_relaxed) == 0) return;
 		HotFullSlow();
 	}
-	// KYTY_TABLE_UPLOAD (live table_upload, 0 by default; src/local/table-uploads.h): a table draw's new ring copy of a
-	// small range the guest wrote, noted by the GPU thread (its own, and its workers' at their parcels' open). Off: one
-	// relaxed load. TableUploadOn: the switch as a worker reads it before noting a copy for the open.
+	// KYTY_TABLE_UPLOAD (live table_upload, 1 with the weave; src/local/table-uploads.h): a table draw's new ring copy
+	// of a small range the guest wrote, noted by the GPU thread (its own, and its workers' at their parcels' open).
+	// Off: one relaxed load. TableUploadOn: the switch as a worker reads it before noting a copy for the open.
 	[[nodiscard]] bool TableUploadOn() const noexcept { return m_table_upload_switch->load(std::memory_order_relaxed) != 0; }
 	void               TableNoteCopy(uint64_t address, uint64_t size) {
 		if (TableUploadOn()) [[unlikely]] TableNoteCopySlow(address, size);

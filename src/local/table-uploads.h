@@ -1,6 +1,6 @@
 #ifndef EMULATOR_SRC_LOCAL_TABLE_UPLOADS_H_
 #define EMULATOR_SRC_LOCAL_TABLE_UPLOADS_H_
-// KYTY_TABLE_UPLOAD (live table_upload, 0 by default; read as 0 under KYTY_SPECULATE): the small ranges the guest wrote
+// KYTY_TABLE_UPLOAD (live table_upload, 1 with the weave; 0 under KYTY_SPECULATE): the small ranges the guest wrote
 // that table draws copy into their rings frame after frame, uploaded once into their buffers at a flip, so that later
 // reads take them from the buffers for as long as the guest leaves them alone. The GPU thread's table: the notes of the
 // GPU thread's copies and of each worker's at its parcel's open (BufferCache::TableNoteCopy), the uploads at the buffer

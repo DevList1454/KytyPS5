@@ -84,7 +84,7 @@ inline bool Set(const char* name, int64_t value) {
 // with the weave and 0 without it, whoever makes it first (FindBase: its owner, a second reader, the weave's start
 // lines); FollowWeave sets those made already once the start gates have decided, and again after a start that failed.
 // Set in the environment, the value set holds either way. weave_secondaries is 0 here: off with the weave too, turned
-// on by its variable (KYTY_WEAVE_SECONDARIES=1).
+// on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's verify value, 2, is its variable's or a `set`'s.
 struct BaseValue {
 	const char* name;
 	int64_t     value;
@@ -94,6 +94,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"weave_touch_once", 1},  {"weave_region_epochs", 1}, {"weave_turn_cuts", 15},  {"weave_turn_lists", 2},
     {"weave_draw_indirect", 1}, {"weave_contract", 1},    {"weave_secondaries", 0}, {"weave_lean_make", 5},
     {"hot_constants", 1},     {"result_snapshots", 2},    {"args_upload", 1},       {"self_serve", 1},
+    {"table_upload", 1},      {"plan_preload_use", 1},
 };
 
 // A base switch's value while the weave runs (0 for any other name).
