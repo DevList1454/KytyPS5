@@ -4,6 +4,7 @@
 #include "common/file.h"
 #include "graphics/host_gpu/renderer/demonsSouls.h"
 #include "loader/demonsSoulsSuperResolution.h"
+#include "loader/startupMovies.h"
 
 #include <cctype>
 #include <cstdio>
@@ -32,9 +33,12 @@ namespace {
 // presents, PlayStation Studios, Bluepoint: ~16 s that no button skips; issue #263). The opening cinematic still plays.
 // A test switch only: the launchers no longer offer it, as a player with it on crashed twice after ~50 minutes and
 // played over two hours without it (issue #266; in the game's code it only keeps the logo movie from starting).
+// In 1.07 one start-up step reads the setting (eboot+0x7c6e20): with it on, the step asks for no splash screens, as it
+// does itself in two other cases, and nothing else reads it at start-up. KYTY_SKIP_INTRO 1 and 2 turn it on too
+// (loader/startupMovies.h).
 bool SkipLogos() {
 	const char* value = std::getenv("KYTY_SKIP_LOGOS");
-	return value != nullptr && value[0] == '1';
+	return (value != nullptr && value[0] == '1') || StartupMovies::SkipsSplashScreens();
 }
 
 const std::string& ExtraLines() {

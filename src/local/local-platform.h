@@ -88,6 +88,10 @@ bool ProcessCpusIdleTime(uint64_t* idle_100ns, uint64_t* cpus);
 double NamedThreadsCpuSeconds(const char* name);
 // The process's threads: (thread id, name; empty when it has none). Windows only (Linux: none).
 std::vector<std::pair<uint32_t, std::string>> ProcessThreads();
+// This process's id, and whether the process with this id is running (one that can't be asked, another user's, counts
+// as running).
+uint32_t CurrentProcessId();
+bool     ProcessRunning(uint32_t id);
 
 // A read-only host file kept open (one handle a path) and its size, for positional reads from any thread
 // (ReadOpenFileAt) until the call's DoneKeptReadFile; once unread for a while it is closed (Windows: 10 s,

@@ -10,6 +10,7 @@
 #include "kernel/memory.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "loader/startupMovies.h"
 #include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
 #include "file-offload.h"
@@ -181,8 +182,11 @@ static bool TryGetHostPath(uint32_t file_id, std::string* out) {
 		}
 		guest_path.assign(entry->first);
 	}
-	// (Outside g_mutex, as ResolveOnePath: the mount points take a lock of their own.)
-	auto             host_path = Common::PathToString(LibKernel::FileSystem::GetRealFilename(guest_path));
+	// (Outside g_mutex, as ResolveOnePath: the mount points take a lock of their own.) A start-up movie KYTY_SKIP_INTRO
+	// names reads a copy with its first frame only (loader/startupMovies.h).
+	const auto       real_path = LibKernel::FileSystem::GetRealFilename(guest_path);
+	const auto       movie     = Loader::StartupMovies::RedirectRead(real_path);
+	auto             host_path = Common::PathToString(movie.empty() ? real_path : movie);
 	std::scoped_lock lock(g_mutex);
 	*out = g_host_paths.try_emplace(file_id, std::move(host_path)).first->second;
 	return true;
@@ -268,7 +272,8 @@ static int ResolveOnePath(const char* guest_path, uint32_t* id, uint64_t* size) 
 			info.is_dir    = true;
 			info.file_size = 0x10000;
 		} else {
-			info.file_size = found_info->size;
+			// (A start-up movie KYTY_SKIP_INTRO names: its copy's size, loader/startupMovies.h.)
+			info.file_size = Loader::StartupMovies::RedirectedSize(real_path).value_or(found_info->size);
 		}
 
 		bool log_missing = false;
@@ -1562,6 +1567,14 @@ static const Common::ArchiveFile* KeptArchiveFile(const std::string& host_path) 
 	return file.get();
 }
 
+// The file a read keeps open (LocalPlatform::OpenKeptReadFile), or 0 for a read by an open of its own. A start-up
+// movie's copy (KYTY_SKIP_INTRO=2, loader/startupMovies.h) is read so, as KernelOpen reads it: it is no file of the
+// game's, and the kept files' recording of the game's opens (LocalPlatform::FollowKeptFiles) must not learn its path.
+static uint64_t OpenAprReadFile(const std::string& host_path, uint64_t* size) {
+	if (Loader::StartupMovies::IsCopy(host_path)) return 0;
+	return LocalPlatform::OpenKeptReadFile(host_path, size);
+}
+
 static int ReadHostFileToGuest(const std::string& host_path, uint64_t file_offset,
                                uint64_t destination, uint64_t size, uint64_t* bytes_read) {
 	if (bytes_read == nullptr) {
@@ -1648,7 +1661,7 @@ static int ReadHostFileToGuest(const std::string& host_path, uint64_t file_offse
 		SeedFileRecording(recording, released);
 		LocalPlatform::FollowKeptFiles(recording, root);
 	});
-	if (uint64_t kept_size = 0; const auto kept = LocalPlatform::OpenKeptReadFile(host_path, &kept_size)) {
+	if (uint64_t kept_size = 0; const auto kept = OpenAprReadFile(host_path, &kept_size)) {
 		const struct Done {
 			const std::string& path;
 			~Done() { LocalPlatform::DoneKeptReadFile(path); }

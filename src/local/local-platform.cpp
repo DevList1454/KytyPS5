@@ -51,6 +51,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <string>
 #include <sys/file.h>
 #include <sys/resource.h>
@@ -1330,6 +1331,19 @@ std::vector<std::pair<uint32_t, std::string>> ProcessThreads() {
 	}
 	CloseHandle(snapshot);
 	return threads;
+}
+
+uint32_t CurrentProcessId() {
+	return GetCurrentProcessId();
+}
+
+bool ProcessRunning(uint32_t id) {
+	HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+	if (process == nullptr) return GetLastError() == ERROR_ACCESS_DENIED;
+	DWORD      code    = 0;
+	const bool running = GetExitCodeProcess(process, &code) == 0 || code == STILL_ACTIVE;
+	CloseHandle(process);
+	return running;
 }
 
 bool FlushProcessWriteBuffers() {
@@ -2633,6 +2647,16 @@ void FollowKeptFiles(const std::string& /*recording*/, const std::string& /*root
 
 std::vector<std::pair<uint32_t, std::string>> ProcessThreads() {
 	return {};
+}
+
+uint32_t CurrentProcessId() {
+	return static_cast<uint32_t>(getpid());
+}
+
+bool ProcessRunning(uint32_t id) {
+	// (0 and ids past pid_t's range name a group or nothing: no process.)
+	if (id == 0 || id > 0x7fffffffu) return false;
+	return kill(static_cast<pid_t>(id), 0) == 0 || errno == EPERM;
 }
 
 // Windows samples another thread's stack (SuspendThread + GetThreadContext + unwind data). Linux has no such

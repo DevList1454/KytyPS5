@@ -16,6 +16,7 @@
 #include "libs/network.h"
 #include "loader/demonsSoulsWarp.h"
 #include "loader/gameArgs.h"
+#include "loader/startupMovies.h"
 
 #include <algorithm>
 #include <atomic>
@@ -552,13 +553,16 @@ int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 			           Common::PathToString(file->real_name).c_str(), result ? "[ok]" : "[fail]");
 		} else {
 			// Debug warp (loader/demonsSoulsWarp.h): a read of the save gets a copy on the chosen map; the
-			// game's command-line file gets the console variables of KYTY_GAME_CONVARS (loader/gameArgs.h).
+			// game's command-line file gets the console variables of KYTY_GAME_CONVARS (loader/gameArgs.h); a
+			// start-up movie KYTY_SKIP_INTRO names gets a copy with its first frame only (loader/startupMovies.h).
 			auto open_name = file->real_name;
 			if (rw_mode == Common::File::Mode::Read) {
 				if (auto copy = Loader::DemonsSoulsWarp::RedirectRead(file->real_name); !copy.empty()) {
 					open_name = std::move(copy);
 				} else if (auto args = Loader::GameArgs::RedirectRead(file->real_name); !args.empty()) {
 					open_name = std::move(args);
+				} else if (auto movie = Loader::StartupMovies::RedirectRead(file->real_name); !movie.empty()) {
+					open_name = std::move(movie);
 				}
 			}
 			result = file->f.Open(open_name, rw_mode);
@@ -1009,9 +1013,10 @@ int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 		stat.st_blksize = 512;
 		stat.st_blocks  = stat.st_size / 512;
 	} else {
-		// Debug warp and game console variables: a read gets a copy of another size (KernelOpen).
+		// Debug warp, game console variables and start-up movies: a read gets a copy of another size (KernelOpen).
 		auto redirected = Loader::DemonsSoulsWarp::RedirectedSize(real_file_name);
 		if (!redirected) redirected = Loader::GameArgs::RedirectedSize(real_file_name);
+		if (!redirected) redirected = Loader::StartupMovies::RedirectedSize(real_file_name);
 		stat.st_size = static_cast<int64_t>(redirected ? *redirected : info->size);
 		stat.st_blksize = 512;
 		stat.st_blocks  = (stat.st_size + 511) / 512;
