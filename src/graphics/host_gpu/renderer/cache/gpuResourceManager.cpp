@@ -336,6 +336,7 @@ void GpuResourceManager::UnmapOnGpuThread(uint64_t vaddr, uint64_t size, bool re
 	}
 	FreshUnwatch(vaddr, size, !releasing);
 	const bool registered = size != 0 && m_buffer_cache.IsRegionRegistered(vaddr, size);
+	m_buffer_cache.TableUploadForget(vaddr, size); // (KYTY_TABLE_UPLOAD: a buffer over it or not)
 	m_buffer_cache.InvalidateMemory(vaddr, size);
 	if (registered) {
 		m_buffer_cache.DeleteUnmappedBuffers(vaddr, size);

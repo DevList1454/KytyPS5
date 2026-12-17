@@ -259,8 +259,18 @@ bool RenderExecutor::WeaveOpen(Weave::Parcel& parcel, bool copies_matched,
 		                            touch.size))
 			touched = &touch;
 	}
+	WeaveNoteTableCopies(parcel);
 	LiveCounters::Add(LiveCounters::WeaveParcelsOpened);
 	return true;
+}
+
+// KYTY_TABLE_UPLOAD (table-uploads.h): the open parcel's new slab copies noted as the GPU thread notes its own (a
+// refused draw's too: the GPU thread draws it, copying the same ranges).
+void RenderExecutor::WeaveNoteTableCopies(const Weave::Parcel& parcel) {
+	const auto& r = *parcel.result;
+	if (r.table_copies.empty()) return;
+	auto& buffers = m_context.GetBufferCache();
+	for (const auto& copy: r.table_copies) buffers.TableNoteCopy(copy.address, copy.size);
 }
 
 // The needs of each stretch of the open parcel begun at or before `packet` (draw packets ascend), done with today's

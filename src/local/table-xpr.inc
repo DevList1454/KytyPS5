@@ -2779,6 +2779,39 @@ vk::DeviceAddress RenderExecutor::TableRingCopy(uint64_t address, uint64_t size)
 	return TableRingCopy<Weave::Ordered>(address, size, true, observation, cpu, copied);
 }
 
+// KYTY_TABLE_UPLOAD (table-uploads.h): a new ring copy of [address, address + size) noted, the GPU thread's in the buffer
+// cache's table (BufferCache::TableNoteCopy: outside a speculation), a worker's in its parcel's result for the open.
+template <typename P>
+void RenderExecutor::TableUploadNote(uint64_t address, uint64_t size) {
+	auto& buffer_cache = m_context.GetBufferCache();
+	if (!buffer_cache.TableUploadOn()) [[likely]] return;
+	if constexpr (P::worker)
+		WeaveParcel().result->table_copies.push_back({.address = address, .size = size});
+	else
+		buffer_cache.TableNoteCopy(address, size);
+}
+
+// KYTY_TABLE_UPLOAD: whether a table draw's small range counts as CPU-written (BufferCache::TableRangeCpuDirty). At 2 (the
+// verify value) one over a page the rule uploaded does, and is compared on its thread first. A worker's then has the
+// live buffer that holds the range in its parcel's touched list, which the turn touches: as its lookup at 1 has it
+// touched (the turn's stamp its last use), so the stale-buffer retirement sees the same uses at 2 as at 1.
+template <typename P>
+bool RenderExecutor::TableRangeCpuDirty(uint64_t address, uint64_t size) {
+	auto& buffer_cache = m_context.GetBufferCache();
+	if constexpr (!P::worker) {
+		return buffer_cache.TableRangeCpuDirty(address, size, nullptr);
+	} else {
+		BufferCache::TableTouch touch;
+		const bool written = buffer_cache.TableRangeCpuDirty(address, size, &touch);
+		if (touch.buffer != nullptr)
+			WeaveParcel().result->touched.push_back({.buffer  = std::bit_cast<uint64_t>(touch.id),
+			                                         .handle  = WeaveHandleBits(static_cast<VkBuffer>(touch.buffer->Handle())),
+			                                         .address = address,
+			                                         .size    = size});
+		return written;
+	}
+}
+
 template <typename P>
 vk::DeviceAddress RenderExecutor::TableRingCopy(uint64_t address, uint64_t size, bool shareable, uint64_t& observation,
                                                 uint64_t& cpu, bool& copied) {
@@ -2819,6 +2852,7 @@ vk::DeviceAddress RenderExecutor::TableRingCopy(uint64_t address, uint64_t size,
 			device = ring.BufferDeviceAddress() + offset;
 			TableAdd<P>(LiveCounters::TableRingCopies);
 			TableAdd<P>(LiveCounters::TableRingBytes, size);
+			TableUploadNote<P>(address, size); // (KYTY_TABLE_UPLOAD)
 			if (shared != nullptr && cpu != 0)
 				*shared = {.address     = address,
 				           .size        = size,
@@ -3150,7 +3184,7 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 					// (A speculation's: the guest's writes, not those its commit makes current; with none of its own
 					// guest memory writes pending over the range, read as no GPU work wrote it.)
 					auto* const spec        = Spec::Current();
-					const bool  cpu_written = buffer_cache.IsRegionCpuDirty(address, size) &&
+					const bool  cpu_written = TableRangeCpuDirty<P>(address, size) &&
 					                         !buffer_cache.IsRegionGpuModified(address, size);
 					if (cpu_written && size <= BufferCache::CACHING_PAGESIZE &&
 					    (spec == nullptr || !spec->JournalIntersects(address, size))) {
@@ -3231,6 +3265,7 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 								device = upload.BufferDeviceAddress() + offset;
 								LiveCounters::Add(LiveCounters::TableRingCopies);
 								LiveCounters::Add(LiveCounters::TableRingBytes, size);
+								TableUploadNote<P>(address, size); // (KYTY_TABLE_UPLOAD)
 								if (spec_shared != nullptr) // (after its note)
 									*spec_shared = {.copy      = {.address     = address,
 									                              .size        = size,

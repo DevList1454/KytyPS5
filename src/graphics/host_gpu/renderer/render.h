@@ -619,6 +619,14 @@ private:
 	[[nodiscard]] vk::DeviceAddress TableRingCopy(uint64_t address, uint64_t size, bool shareable,
 	                                              uint64_t& observation, uint64_t& cpu, bool& copied);
 	[[nodiscard]] vk::DeviceAddress TableRingCopy(uint64_t address, uint64_t size);
+	// KYTY_TABLE_UPLOAD (src/local/table-uploads.h): a new ring copy noted, the GPU thread's in the buffer cache's table, a
+	// worker's in its parcel's result, for the open (WeaveNoteTableCopies).
+	template <typename P>
+	void TableUploadNote(uint64_t address, uint64_t size);
+	// KYTY_TABLE_UPLOAD: whether a table draw's small range counts as CPU-written (BufferCache::TableRangeCpuDirty); at 2
+	// a worker's over a page the rule uploaded has the live buffer holding it touched at the turn, as at 1.
+	template <typename P>
+	[[nodiscard]] bool TableRangeCpuDirty(uint64_t address, uint64_t size);
 	// spec_worker_images: a worker's set's pending slots completed by the GPU thread at its commit (Speculation::Before).
 	[[nodiscard]] bool TableCompletePendingImages(TableImageSet& set);
 	// (Mode 4; table-xpr.inc) A speculation makes the table entry a draw lacks (a new pair, a new draw state from a
@@ -783,6 +791,7 @@ private:
 	void WeaveForget();
 	[[nodiscard]] bool WeaveOpen(Weave::Parcel& parcel, bool copies_matched,
 	                             std::span<const std::pair<uint64_t, uint64_t>> copies_passed);
+	void               WeaveNoteTableCopies(const Weave::Parcel& parcel); // (KYTY_TABLE_UPLOAD, at the open)
 	[[nodiscard]] bool WeaveTurnAt(const uint32_t* packet, const uint32_t*& until);
 	[[nodiscard]] bool WeaveSkip(uint32_t& begin, uint32_t& end) noexcept;
 	void               WeaveClose() noexcept;

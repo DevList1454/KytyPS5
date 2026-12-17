@@ -52,6 +52,18 @@ public:
 		const auto* manager = m_regions[vaddr / TRACKER_REGION_SIZE].load(std::memory_order_acquire);
 		return manager != nullptr && manager->DeferredProtectionPending();
 	}
+	// KYTY_TABLE_UPLOAD=2: the latest LastDirtyClock of the regions [vaddr, vaddr + size) lies in (g_cpu_dirty_clock: it
+	// moves only when a page of them becomes CPU-dirty); 0 when one has no region manager.
+	[[nodiscard]] uint64_t RegionDirtyClock(uint64_t vaddr, uint64_t size) const {
+		if (!GuestRange {vaddr, size}.Valid()) return 0;
+		uint64_t clock = 0;
+		for (uint64_t region = vaddr / TRACKER_REGION_SIZE, last = (vaddr + size - 1) / TRACKER_REGION_SIZE; region <= last; ++region) {
+			const auto* manager = m_regions[region].load(std::memory_order_acquire);
+			if (manager == nullptr) return 0;
+			clock = std::max(clock, manager->LastDirtyClock());
+		}
+		return clock;
+	}
 	[[nodiscard]] bool IsRegionCpuModified(uint64_t vaddr, uint64_t size);
 	// S299 (KYTY_SELF_SERVE): `step(manager)` under the lock of the region holding `vaddr`, taken by a try (no wait, no
 	// recursion check: a thread that holds it gets `busy` too); `busy` as well when no manager is made there, or on a

@@ -80,6 +80,24 @@ public:
 		return region != nullptr && region->holed != 0 ? &region->keep : nullptr;
 	}
 
+	// KYTY_TABLE_UPLOAD (table-uploads.h): whether a 16 KiB page of [address, address + size) is this rule's at `tick`
+	// (the flip's, after Frame and the holes: BufferCache::HotFrame): hot (holed, or its hole due), or not banned with a
+	// streak of 2 or more within StreakGap of its last noted upload (given back at a lapse, or rising), which one more
+	// BDA sync's upload makes hot. Another reader's upload of such a page write-protects it in the middle of the rule's
+	// count: a fault and an upload more, and the next sync finds it clean. (Its keep mask, Keep, is its holed pages'.)
+	[[nodiscard]] bool Claims(uint64_t address, uint64_t size, uint32_t tick) const {
+		if (m_regions.empty() || size == 0) return false;
+		for (uint64_t page = address >> PageBits, last = (address + size - 1) >> PageBits; page <= last; ++page) {
+			const uint64_t at = page << PageBits;
+			if (at >= TRACKER_ADDRESS_SIZE) break;
+			const auto* region = Find(at & ~(TRACKER_REGION_SIZE - 1));
+			if (region == nullptr) continue;
+			const auto& p = region->pages[static_cast<uint32_t>((at % TRACKER_REGION_SIZE) >> PageBits)];
+			if (p.hot || (!p.banned && p.streak >= 2 && tick - p.last <= StreakGap)) return true;
+		}
+		return false;
+	}
+
 	// A BDA sync left pages of the region at `base` dirty (value 1).
 	void Skipped(uint64_t base) {
 		if (auto* region = Find(base)) region->skipped = true;

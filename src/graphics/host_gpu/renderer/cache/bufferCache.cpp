@@ -1822,6 +1822,23 @@ void BufferCache::ChangeRegister(BufferId id) {
 	}
 }
 
+// KYTY_TABLE_UPLOAD's use probe (RetireStaleBuffers): the registration epochs over [address, address + size) moved as
+// a registration moves them (the global one, its tracker regions', the weave's log), with no buffer, page-table entry or
+// BDA entry changed. Every proof made against them is made again at its next use: a table draw's held entry over the
+// range is resolved afresh (its lookup touches the buffer's LRU entry), a region request syncs once, a weave parcel
+// over it is refused at its open, the lookups' memos are remade. Epochs only grow and every proof compares against
+// one, so a stamp can only make a proof run again. (Never in a speculation mode: the switch reads 0 there, so the
+// mode-4 granule epochs need no stamp.)
+void BufferCache::StampRegistration(uint64_t address, uint64_t size) {
+	if (size == 0) return;
+	const auto epoch = m_registration_epoch.load(std::memory_order_relaxed) + 1;
+	for (auto region = address / TRACKER_REGION_SIZE, last = (address + size - 1) / TRACKER_REGION_SIZE;
+	     region <= last && region < TRACKER_ADDRESS_SIZE / TRACKER_REGION_SIZE; ++region)
+		m_region_registrations[region].store(epoch, std::memory_order_release);
+	if (Weave::Enabled()) g_registration_log[epoch % RegistrationLog] = {epoch, address, size};
+	m_registration_epoch.store(epoch, std::memory_order_release);
+}
+
 bool BufferCache::IsGpuMapped(uint64_t vaddr, uint64_t size) const noexcept {
 	return m_resources == nullptr || m_resources->IsMapped(vaddr, size);
 }
@@ -2299,6 +2316,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	m_gpu_modified_ranges.AllowFastPath();
 	m_hot_switch = &LiveSwitch::FindBase("hot_constants"); // (KYTY_HOT_CONSTANTS: made here, so a `set` reaches it at once)
 	m_args_switch = &LiveSwitch::FindBase("args_upload"); // (KYTY_ARGS_UPLOAD: the same)
+	m_table_upload_switch = &LiveSwitch::Find("table_upload", 0); // (KYTY_TABLE_UPLOAD: the same)
 	m_self_serve_switch = &LiveSwitch::FindBase("self_serve"); // (KYTY_SELF_SERVE: the same)
 	g_sync_cache = this;
 	LiveCounters::g_sync_report = [] {
@@ -2487,6 +2505,7 @@ uint64_t BufferCache::DeleteUnmappedBuffers(uint64_t vaddr, uint64_t size) {
 	if (size == 0 || UINT64_MAX - vaddr < size) return 0;
 	if (m_hot_mode != 0) [[unlikely]] // (KYTY_HOT_CONSTANTS: the range's pages forgotten)
 		m_hot.Forget(vaddr, size, [this](uint64_t base) { HotGiveBack(base); });
+	TableUploadForget(vaddr, size); // (KYTY_TABLE_UPLOAD: the same)
 	const auto end = vaddr + size;
 	std::vector<BufferId> ids;
 	uint64_t              bytes = 0;
@@ -2617,6 +2636,7 @@ uint64_t BufferCache::SplitUnmappedBuffers(uint64_t vaddr, uint64_t size, FreeBl
 			auto&      piece        = m_slot_buffers[ids[i]];
 			const auto [from, to]   = pieces[i];
 			piece.bda_read          = source.bda_read;
+			piece.table_kept        = source.table_kept;
 			SetVulkanObjectNameF(m_graphics.device, piece.Handle(), "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", from,
 			                     to - from);
 			piece.CopyFrom(m_scheduler.Current(), source, from - begin, 0, to - from);
@@ -2647,6 +2667,7 @@ uint64_t BufferCache::SplitUnmappedBuffers(uint64_t vaddr, uint64_t size, FreeBl
 // instead (BeginFreedReadback): no wait for them here.
 uint64_t BufferCache::DropFreedRange(uint64_t vaddr, uint64_t size, bool read_back, FreeBlocksQuery free_blocks,
                                      FreeBlockSplits* splits) {
+	TableUploadForget(vaddr, size); // (KYTY_TABLE_UPLOAD: the block forgotten at the free, a buffer over it or not)
 	if (size == 0 || UINT64_MAX - vaddr < size || !IsRegionRegistered(vaddr, size)) return 0;
 	if (m_hot_mode != 0) [[unlikely]] // (KYTY_HOT_CONSTANTS: the block's pages forgotten at the free)
 		m_hot.Forget(vaddr, size, [this](uint64_t base) { HotGiveBack(base); });
@@ -3707,6 +3728,7 @@ void BufferCache::JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumul
 		new_buffer.IncreaseStreamScore(overlap.StreamScore() + 1);
 	}
 	new_buffer.bda_read |= overlap.bda_read;
+	new_buffer.table_kept |= overlap.table_kept;
 	new_buffer.CopyFrom(m_scheduler.Current(), overlap, 0,
 	                    overlap.CpuAddress() - new_buffer.CpuAddress(), overlap.Size());
 	// The new owner holds these bytes only once the copy ran.
@@ -3845,6 +3867,8 @@ void BufferCache::UploadDirtyRanges(Buffer& buffer, uint64_t vaddr, uint64_t siz
 	m_memory_tracker.ForEachUploadRange(
 	    vaddr, size, is_written,
 	    [&](uint64_t address, uint64_t bytes) noexcept {
+		    // (KYTY_TABLE_UPLOAD=2: the pages' change counts moved under their region's lock, TableUploadVerify::Changed.)
+		    m_table_verify.Changed(address, bytes);
 		    // A run over consecutive mappings (the game maps its heaps a few hundred KiB at a time) in a copy per
 		    // mapping: each has a backing pointer of its own, so the upload worker reads them and takes their write
 		    // protections (UploadCopies); one copy over a boundary had none, and all of the upload's bytes were read and
@@ -3987,6 +4011,8 @@ void BufferCache::UploadDirtyRangesExcept(Buffer& buffer, uint64_t vaddr, uint64
 		    m_hot.Skipped(region);
 	    },
 	    [&](uint64_t address, uint64_t bytes) noexcept {
+		    // (KYTY_TABLE_UPLOAD=2: as UploadDirtyRanges'.)
+		    m_table_verify.Changed(address, bytes);
 		    // A run over consecutive mappings (the game maps its heaps a few hundred KiB at a time) in a copy per
 		    // mapping: each has a backing pointer of its own, so the upload worker reads them and takes their write
 		    // protections (UploadCopies); one copy over a boundary had none, and all of the upload's bytes were read and
@@ -4510,6 +4536,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	TouchBuffer(*buffer);
 	(void)SynchronizeBuffer(*buffer, vaddr, size, is_written, is_texel_buffer);
 	if (is_written) {
+		// (KYTY_TABLE_UPLOAD=2: GPU work writes the buffer's bytes, their pages GPU-owned from the sync above until a
+		// give-back, which comes after this: TableUploadVerify::Changed.)
+		m_table_verify.Changed(vaddr, size);
 		// (Not Buffer::written_serial: the write's pages were synchronized above, none of them is a CPU-dirty page an
 		// upload prologue copies later.)
 		InvalidateCopyFeedback(vaddr, size);
@@ -5086,8 +5115,12 @@ void BufferCache::RetireStaleBuffers(uint64_t tick) {
 	constexpr uint64_t StaleTicks          = 1800;
 	m_tick_clock.Begin(tick);
 	if (tick % 30 == 0) {
-		uint64_t video = 0, budget = 0;
-		m_retire_pressure = m_graphics.QueryLocalVideoMemory(&video, &budget) && video >= m_critical_gc_memory;
+		uint64_t   video = 0, budget = 0;
+		const bool read  = m_graphics.QueryLocalVideoMemory(&video, &budget);
+		m_retire_pressure = read && video >= m_critical_gc_memory;
+		// (KYTY_TABLE_UPLOAD: no buffer made for the rule from a pressure reading until one under the trigger level,
+		// TableUploadFrame.)
+		m_table_make_held = m_retire_pressure || (m_table_make_held && (!read || video >= m_trigger_gc_memory));
 	}
 	if (tick <= MinTicks) return;
 	const bool     pressure = m_retire_pressure;
@@ -5095,25 +5128,64 @@ void BufferCache::RetireStaleBuffers(uint64_t tick) {
 	// (Never later than the StaleTicks rule it replaced: at 120 fps, 1800 flips are 15 s.)
 	const uint64_t below = std::min(std::max(last, tick > StaleTicks ? tick - StaleTicks : 0), tick - MinTicks);
 	const size_t   limit = pressure ? PressureRetirements : MaxRetirements;
-	thread_local std::vector<BufferId> stale, kept;
+	thread_local std::vector<BufferId> stale, kept, probe;
 	stale.clear();
 	kept.clear();
+	probe.clear();
+	// KYTY_TABLE_UPLOAD (table-uploads.h): a buffer it uploaded into may be read by table draws only through held
+	// entries, which touch no LRU entry. Found stale, it is probed instead of retired, unless a probe found no use since
+	// (used_tick: a lookup's touch after the probe's tick): its range's registration epochs stamped, so each held entry
+	// over it is resolved afresh at its next use, a lookup that touches it. Probed and unused at its next pass, it goes
+	// as any (its ranges' reads copy into the ring again). Under video memory pressure none is kept for this. At most
+	// MaxTableProbes a flip: the rest are left where they are, untouched, so the next flip's walk meets them first and
+	// every one is probed within ceil(n / MaxTableProbes) flips. (Touched with the probed, they kept their place behind
+	// them: a probed buffer in use is touched again by its lookup at the same tick, which leaves it at the front, so the
+	// same 16 took the cap at every pass and those behind were never probed.) One GPU work wrote is kept as any such
+	// buffer, not probed: kept anyway, it waited at the cap and was probed later for nothing.
+	constexpr size_t MaxTableProbes = 16;
+	const bool       table_kept     = m_table_upload_mode != 0 && !pressure;
 	m_lru_cache.ForEachItemBelow(below, [&](BufferId id) {
 		const auto& buffer = m_slot_buffers[id];
 		if (buffer.is_deleted) return false;
-		if (buffer.bda_read || m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size()))
+		const bool gpu      = !buffer.bda_read && m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
+		const bool by_table = table_kept && buffer.table_kept && !buffer.bda_read && !gpu &&
+		                      (buffer.table_probe == 0 || buffer.used_tick > buffer.table_probe);
+		if (buffer.bda_read || by_table || gpu) {
+			if (by_table) {
+				m_table_uploads.report.kept++;
+				LiveCounters::Add(LiveCounters::TableUploadKept);
+				if (probe.size() == MaxTableProbes) { // (left for the next flips' probes: not touched)
+					m_table_uploads.report.waits++;
+					LiveCounters::Add(LiveCounters::TableUploadProbeWaits);
+					return false;
+				}
+				probe.push_back(id);
+			}
 			kept.push_back(id);
-		else
+		} else {
 			stale.push_back(id);
+			if (table_kept && buffer.table_kept && buffer.table_probe != 0) {
+				m_table_uploads.report.unused++;
+				LiveCounters::Add(LiveCounters::TableUploadUnused);
+			}
+		}
 		return stale.size() == limit;
 	});
 	// (The ones passed over go to the back of the list: the next flips' walks do not cross them again. Not a use: their
 	// used_tick stays.)
 	for (const auto id: kept) m_lru_cache.Touch(m_slot_buffers[id].lru_id, m_gc_tick);
+	for (const auto id: probe) {
+		auto& buffer       = m_slot_buffers[id];
+		buffer.table_probe = tick;
+		StampRegistration(buffer.CpuAddress(), buffer.Size());
+		m_table_uploads.report.probed++;
+		LiveCounters::Add(LiveCounters::TableUploadProbed);
+	}
 	if (stale.empty()) return;
 	for (const auto id: stale) {
 		auto& buffer = m_slot_buffers[id];
 		m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
+		TableVerifyRetire(buffer.CpuAddress(), buffer.Size());
 		DeleteBuffer(id);
 	}
 	LiveCounters::Add(LiveCounters::GcBufferDeletes, stale.size());
@@ -5181,6 +5253,7 @@ bool BufferCache::MoveSpilledBufferBack() {
 	auto&       moved  = m_slot_buffers[moved_id];
 	const auto& source = m_slot_buffers[id];
 	moved.bda_read     = source.bda_read;
+	moved.table_kept   = source.table_kept;
 	moved.IncreaseStreamScore(source.StreamScore());
 	SetVulkanObjectNameF(m_graphics.device, moved.Handle(), "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", begin,
 	                     size);
@@ -5307,7 +5380,8 @@ void BufferCache::Defragment(uint64_t tick) {
 		auto&       moved  = m_slot_buffers[moved_id];
 		auto&       source = m_slot_buffers[id];
 		moved.AdoptAllocation(move.srcAllocation);
-		moved.bda_read = source.bda_read;
+		moved.bda_read   = source.bda_read;
+		moved.table_kept = source.table_kept;
 		moved.IncreaseStreamScore(source.StreamScore());
 		SetVulkanObjectNameF(m_graphics.device, moved.Handle(), "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", begin,
 		                     size);
@@ -5347,6 +5421,7 @@ void BufferCache::RunGarbageCollector(bool collect) {
 	const auto tick = m_gc_tick++;
 	if (m_hot_mode != 0 || m_hot_switch->load(std::memory_order_relaxed) != 0) [[unlikely]]
 		HotFrame(static_cast<uint32_t>(tick)); // (KYTY_HOT_CONSTANTS)
+	TableUploadFrame(static_cast<uint32_t>(tick)); // (KYTY_TABLE_UPLOAD)
 	RetireStaleBuffers(tick);
 	// The game buffers in system memory are looked at every 60 flips, collection or not (this game's frames all read
 	// guest memory through device addresses). At the end of a submission its command buffer still records
@@ -5402,6 +5477,7 @@ void BufferCache::RunGarbageCollector(bool collect) {
 			dirty_buffers.push_back(id);
 		} else {
 			m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
+			TableVerifyRetire(buffer.CpuAddress(), buffer.Size());
 			DeleteBuffer(id);
 		}
 		return ++retire_count == limit;
@@ -5429,6 +5505,7 @@ void BufferCache::RunGarbageCollector(bool collect) {
 			EXIT("BufferCache: garbage collection retained GPU ownership\n");
 		}
 		m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
+		TableVerifyRetire(buffer.CpuAddress(), buffer.Size());
 		// Freed once the GPU is done with it: a download on the readback queue (KYTY_READBACK_QUEUE)
 		// waits only for the last write, not for the reads in flight or the commands recorded so far.
 		DeleteBuffer(id);
@@ -5755,6 +5832,370 @@ void BufferCache::HotReport() {
 		*bda_read = buffer->bda_read;
 		return true;
 	});
+}
+
+// KYTY_TABLE_UPLOAD (src/local/table-uploads.h): a new ring copy noted, on the GPU thread outside any speculation (a
+// speculation's thread copies through the same code; the switch reads as 0 under KYTY_SPECULATE). At 2 (the verify
+// value) a copy of a clean range is not noted: it is made only because the rule uploaded the range (TableRangeCpuDirty),
+// and at 1 the draw would read the buffer, with no copy and no note. Noted, the rule saw its own uploads come due again
+// every frame (a check launch: 6,103 notes a frame against 1,103, 986 of 1,025 due ranges a frame clean already).
+void BufferCache::TableNoteCopySlow(uint64_t address, uint64_t size) {
+	if (::kyty_local_speculate_mode.load(std::memory_order_relaxed) != 0 || Spec::Current() != nullptr ||
+	    !GuestGpu::IsGpuThread() || size == 0)
+		return;
+	if (m_table_upload_mode == 2 && !m_memory_tracker.IsRegionCpuModified(address, size)) return;
+	m_table_uploads.Note(address, size, static_cast<uint32_t>(m_gc_tick));
+}
+
+// KYTY_TABLE_UPLOAD: a due range's checks at the flip (UploadRelocated's, the mapping, images, the hot constants'
+// pages and the rule's leases). Clean: nothing to upload.
+BufferCache::TableCheck BufferCache::TableUploadCheck(uint64_t address, uint64_t size, uint32_t tick) {
+	if (!GuestRange {address, size}.Valid()) return TableCheck::Refused;
+	if (!m_memory_tracker.IsRegionCpuModified(address, size)) return TableCheck::Clean;
+	// GPU-written bytes over it (pages GPU-owned, or exact ranges): the guest's bytes aren't the range's.
+	if (m_memory_tracker.IsRegionGpuModified(address, size) || m_gpu_modified_ranges.Intersects(address, size))
+		return TableCheck::Refused;
+	if (!IsGpuMapped(address, size) || !LibKernel::Memory::IsFullyMapped(address, size)) return TableCheck::Refused;
+	if (GuestReadbackOver(address, size)) return TableCheck::Refused; // (its pages GPU-owned until it lands)
+	if (TextureOffload::MustWaitBeforeRead(address, size) || TextureOffload::Overlaps(address, size))
+		return TableCheck::Refused;
+	if (m_texture_cache.HasGpuWrittenImageOverlap(address, size)) return TableCheck::Refused;
+	// The hot constants' pages stay theirs (hot-constants.h): those they keep dirty and writable (holed, or due to be)
+	// and those one more BDA sync may make hot (a lapse's streak, or a rising one): never uploaded here. (HotFrame runs
+	// first at the flip, so this flip's holes are made and its lapses applied: a page made hot this frame is holed by
+	// then, and one lapsed now is still the rule's while it counts again.)
+	if (m_hot.Claims(address, size, tick)) return TableCheck::Hot;
+	if (m_table_uploads.Leased(address, size, tick)) return TableCheck::Held;
+	return TableCheck::Ready;
+}
+
+// KYTY_TABLE_UPLOAD: a due range refused at the flip (asked again later).
+void BufferCache::TableUploadRefuse(const TableUploads::Range& range, uint32_t tick) {
+	m_table_uploads.Done(range, tick, true);
+	m_table_uploads.report.refused++;
+	LiveCounters::Add(LiveCounters::TableUploadRefused);
+}
+
+// KYTY_TABLE_UPLOAD: [from, to) mapped for the GPU, and no buffer over any of it.
+bool BufferCache::TableUploadFree(uint64_t from, uint64_t to) {
+	if (!IsGpuMapped(from, to - from) || !LibKernel::Memory::IsFullyMapped(from, to - from)) return false;
+	const auto after = m_buffers.lower_bound(from);
+	if (after != m_buffers.end() && after->first < to) return false;
+	if (after == m_buffers.begin()) return true;
+	const auto& before = m_slot_buffers[std::prev(after)->second];
+	return before.CpuAddress() + before.Size() <= from;
+}
+
+// KYTY_TABLE_UPLOAD: at a flip (the collector's tick, its command buffer still recording), the due ranges checked, the
+// buffers made for runs of those no buffer holds, then each range's CPU-dirty pages uploaded into its buffer.
+void BufferCache::TableUploadFrame(uint32_t tick) {
+	const int64_t value = m_table_upload_switch->load(std::memory_order_relaxed);
+	const int64_t mode  = value != 0 && ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 0 ? value == 2 ? 2 : 1 : 0;
+	if (mode != m_table_upload_mode) [[unlikely]] {
+		if (mode == 0) m_table_uploads.Clear();
+		if (mode == 2 || m_table_upload_mode == 2) m_table_verify.Clear(); // (the verify value's marks and shadows: from now)
+		m_table_upload_mode = mode;
+	}
+	if (mode == 0) return;
+	m_table_uploads.Frame(tick);
+	TableVerifyFold(); // (value 2: the comparing threads' counts)
+	m_table_uploads.Print(mode);
+	if (mode == 2) TableVerifyTake(tick); // (the verify value: the shadows waiting for their copy, and the idle)
+	if (!m_table_uploads.AnyDue()) return;
+	// (On the command buffer being recorded, outside a speculation: MoveSpilledBufferBack's terms.)
+	if (!m_scheduler.Active() || m_scheduler.Current().IsInvalid() || Spec::Current() != nullptr) return;
+	const auto start = std::chrono::steady_clock::now();
+	using Range      = TableUploads::Range;
+	auto&      counts = m_table_uploads.report;
+	thread_local std::vector<Range>    due, ready, unheld;
+	thread_local std::vector<uint64_t> pages;
+	m_table_uploads.TakeDue(due);
+	ready.clear();
+	unheld.clear();
+	uint64_t bytes = 0;
+	size_t   next  = 0;
+	for (; next < due.size() && next < TableUploads::MaxLooked && bytes < TableUploads::MaxBytes; ++next) {
+		const auto& range = due[next];
+		const auto  check = TableUploadCheck(range.address, range.size, tick);
+		if (check == TableCheck::Clean) {
+			m_table_uploads.Done(range, tick, false);
+			counts.clean++;
+			LiveCounters::Add(LiveCounters::TableUploadClean);
+			continue;
+		}
+		if (check == TableCheck::Held) {
+			m_table_uploads.Done(range, tick, true);
+			counts.held++;
+			LiveCounters::Add(LiveCounters::TableUploadHeld);
+			continue;
+		}
+		if (check == TableCheck::Hot) {
+			TableUploadRefuse(range, tick);
+			counts.hot++;
+			LiveCounters::Add(LiveCounters::TableUploadHot);
+			continue;
+		}
+		if (check != TableCheck::Ready) {
+			TableUploadRefuse(range, tick);
+			continue;
+		}
+		bytes += range.size;
+		(FindLiveBuffer(range.address, range.size).first != nullptr ? ready : unheld).push_back(range);
+	}
+	for (size_t i = next; i < due.size(); ++i) m_table_uploads.Defer(due[i]);
+	// Video memory short (from a pressure reading until one under the collector's trigger level, RetireStaleBuffers): no
+	// buffer is made, and the ranges no buffer holds stay on the ring. Under pressure the retirement takes the rule's
+	// buffers after 10 s even when table draws read them every frame (held entries touch no LRU entry), so a range made
+	// again two flips later took back the memory the retirement had just freed, every 10 s, on exactly the GPUs short of
+	// it. Held to the lower level, so that buffers made just under the critical one do not cross it again. Uploads into
+	// live buffers go on: they allocate nothing.
+	if (m_table_make_held) {
+		for (const auto& range: unheld) {
+			TableUploadRefuse(range, tick);
+			counts.short_memory++;
+			LiveCounters::Add(LiveCounters::TableUploadShort);
+		}
+		unheld.clear();
+	}
+	// The ranges no buffer holds: a buffer for each run of them by address (each within 64 KiB of the run, in one backing
+	// mapping, at most 2 MiB), over pages no buffer holds and the GPU maps: made as a lookup makes one, with nothing to
+	// join. A range over a buffer's edge stays on the ring.
+	constexpr uint64_t Page = CACHING_PAGESIZE;
+	std::sort(unheld.begin(), unheld.end(), TableUploads::ByAddress {});
+	uint32_t made = 0;
+	for (size_t i = 0; i < unheld.size();) {
+		const uint64_t begin = unheld[i].address & ~(Page - 1);
+		uint64_t       end   = (unheld[i].address + unheld[i].size + Page - 1) & ~(Page - 1);
+		if (!TableUploadFree(begin, end)) {
+			TableUploadRefuse(unheld[i++], tick);
+			continue;
+		}
+		const uint64_t mapping_end = LibKernel::Memory::BackingMappingEnd(unheld[i].address);
+		size_t         j           = i + 1;
+		for (; j < unheld.size(); ++j) {
+			const uint64_t at = unheld[j].address & ~(Page - 1);
+			const uint64_t to = (unheld[j].address + unheld[j].size + Page - 1) & ~(Page - 1);
+			if (at > end + TableUploads::JoinGap || to > mapping_end || to - begin > TableUploads::MaxRun) break;
+			if (to > end && !TableUploadFree(end, to)) break;
+			end = std::max(end, to);
+		}
+		if (made >= TableUploads::MaxMade) {
+			for (; i < j; ++i) m_table_uploads.Defer(unheld[i]);
+			continue;
+		}
+		const auto id = CreateBuffer(begin, end - begin);
+		made++;
+		counts.made++;
+		counts.made_bytes += m_slot_buffers[id].Size();
+		LiveCounters::Add(LiveCounters::TableUploadMade);
+		LiveCounters::Add(LiveCounters::TableUploadMadeBytes, m_slot_buffers[id].Size());
+		for (; i < j; ++i) ready.push_back(unheld[i]);
+	}
+	// The uploads: each range's CPU-dirty pages noted, then uploaded into its buffer (EnsureBufferContents' body); once
+	// the range is clean, the buffer marked for the stale-buffer retirement's probe (Buffer::table_kept).
+	for (const auto& range: ready) {
+		const auto found = FindLiveBuffer(range.address, range.size);
+		if (found.first == nullptr) {
+			TableUploadRefuse(range, tick);
+			continue;
+		}
+		pages.clear();
+		for (uint64_t page = range.address >> TableUploads::PageBits, last = (range.address + range.size - 1) >> TableUploads::PageBits;
+		     page <= last; ++page)
+			if (m_memory_tracker.IsRegionCpuModified(page << TableUploads::PageBits, TRACKER_PAGE_SIZE)) pages.push_back(page);
+		auto& buffer = m_slot_buffers[found.second];
+		TouchBuffer(buffer);
+		if (mode == 2) m_table_verify.Mark(range.address, range.size); // (the verify value: before the upload makes it clean)
+		// (Its in-order uploads counted: InOrderUploads moves only on this thread here.)
+		const auto in_order = LiveCounters::Value(LiveCounters::InOrderUploads);
+		(void)SynchronizeBuffer(buffer, range.address, range.size, false, false);
+		if (const auto n = LiveCounters::Value(LiveCounters::InOrderUploads) - in_order; n != 0) {
+			counts.in_order += n;
+			LiveCounters::Add(LiveCounters::TableUploadInOrder, n);
+			if (m_scheduler.Spliced()) {
+				counts.spliced += n;
+				LiveCounters::Add(LiveCounters::TableUploadSpliced, n);
+			}
+		}
+		if (m_memory_tracker.IsRegionCpuModified(range.address, range.size)) {
+			TableUploadRefuse(range, tick);
+			continue;
+		}
+		m_slot_buffers[found.second].table_kept = true;
+		m_table_uploads.Done(range, tick, false);
+		for (const auto page: pages) m_table_uploads.NoteUpload(page, tick);
+		counts.uploaded++;
+		counts.bytes += range.size;
+		counts.pages += pages.size();
+		LiveCounters::Add(LiveCounters::TableUploadRanges);
+		LiveCounters::Add(LiveCounters::TableUploadBytes, range.size);
+		LiveCounters::Add(LiveCounters::TableUploadPages, pages.size());
+		if (mode == 2) TableVerifyKeep(range.address, range.size);
+	}
+	const auto us = static_cast<uint64_t>(
+	    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+	LiveCounters::Add(LiveCounters::TableUploadUs, us);
+	counts.max_us = std::max(counts.max_us, us);
+}
+
+// KYTY_TABLE_UPLOAD=2 (table-uploads.h, TableUploadVerify): a range the rule just uploaded, its pages marked before the
+// upload. Its registration epochs stamped (every held entry over it, the GPU thread's and the workers', is proved again
+// at its next use and resolved afresh: today's copy), and its shadow made to take its copy at a later flip (with
+// KYTY_ASYNC_REPROTECT the upload's own copy is taken only when its protection lands: TableVerifyTake). Past the
+// bounds, marked only.
+void BufferCache::TableVerifyKeep(uint64_t address, uint64_t size) {
+	StampRegistration(address, size);
+	if (m_table_verify.Pend(address, size)) return;
+	m_table_uploads.report.verify_unkept++;
+	LiveCounters::Add(LiveCounters::TableUploadVerifyUnkept);
+}
+
+// KYTY_TABLE_UPLOAD=2, each flip: a shadow takes its copy when it has none (the rule uploaded its range) or its pages'
+// change counts moved since (an upload or GPU write over them: TableUploadVerify::Changed; found changed, counted). Once
+// the range is clean, no write protection is queued in its regions, no GPU work and no GPU-written image is over it:
+// the guest's bytes, which are then the buffer's, with the regions' dirty clock read before the clean test and after
+// the bytes (a page of the regions made CPU-dirty between: a later flip) and the counts after the clean test and again
+// after the bytes. Never for any other reason: a write the tracker missed after the copy stays a difference. A shadow
+// neither compared nor copied for IdleFrames flips is dropped (its range's draws stopped, or it never gets clean). (The
+// GPU thread alone changes the shadows: it reads them without the lock, and holds it alone only to write one.)
+void BufferCache::TableVerifyTake(uint32_t tick) {
+	auto& verify = m_table_verify;
+	auto& counts = m_table_uploads.report;
+	thread_local std::vector<uint8_t> copy;
+	verify.tick.store(tick, std::memory_order_relaxed);
+	for (auto it = verify.shadows.begin(), next = it; it != verify.shadows.end(); it = next) {
+		++next;
+		auto& [key, shadow]    = *it;
+		const uint64_t address = key.first, size = key.second;
+		if (tick - shadow.used.load(std::memory_order_relaxed) > TableUploadVerify::IdleFrames) {
+			{
+				const std::unique_lock guard(verify.lock);
+				verify.Drop(it);
+			}
+			counts.verify_idle++;
+			continue;
+		}
+		if (shadow.taken) {
+			if (verify.Changes(address, size) == shadow.changes) continue;
+			{
+				const std::unique_lock guard(verify.lock);
+				shadow.taken = false;
+			}
+			counts.verify_dropped++;
+			LiveCounters::Add(LiveCounters::TableUploadVerifyDropped);
+		}
+		if (m_memory_tracker.DeferredProtectionPending(address) || m_memory_tracker.DeferredProtectionPending(address + size - 1))
+			continue;
+		const uint64_t clock = m_memory_tracker.RegionDirtyClock(address, size);
+		if (clock == 0 || m_memory_tracker.IsRegionCpuModified(address, size) || IsRegionGpuModified(address, size) ||
+		    m_gpu_modified_ranges.Intersects(address, size) || m_texture_cache.HasGpuWrittenImageOverlap(address, size))
+			continue;
+		const uint64_t changes = verify.Changes(address, size);
+		copy.resize(size);
+		if (!LibKernel::Memory::TryReadBackingToHost(address, copy.data(), size)) continue;
+		std::atomic_thread_fence(std::memory_order_acquire);
+		if (m_memory_tracker.RegionDirtyClock(address, size) != clock || verify.Changes(address, size) != changes) continue;
+		{
+			const std::unique_lock guard(verify.lock);
+			std::memcpy(shadow.bytes.data(), copy.data(), size);
+			shadow.taken   = true;
+			shadow.changes = changes;
+			shadow.used.store(tick, std::memory_order_relaxed);
+		}
+		counts.verify_taken++;
+		LiveCounters::Add(LiveCounters::TableUploadVerifyTaken);
+	}
+}
+
+// KYTY_TABLE_UPLOAD=2: a buffer the stale-buffer retirement or the collector retires (its pages untracked first): the
+// shadows over it dropped, counted. (The range's next upload, into another buffer, makes its shadow again.)
+void BufferCache::TableVerifyRetire(uint64_t address, uint64_t size) {
+	if (m_table_upload_mode != 2) return;
+	m_table_uploads.report.verify_retired += m_table_verify.Forget(address, size);
+}
+
+// KYTY_TABLE_UPLOAD=2, at the flip: the comparing threads' counts into the report.
+void BufferCache::TableVerifyFold() {
+	auto&          verify  = m_table_verify;
+	auto&          counts  = m_table_uploads.report;
+	const uint64_t own     = verify.compared[0].exchange(0, std::memory_order_relaxed);
+	const uint64_t workers = verify.compared[1].exchange(0, std::memory_order_relaxed);
+	counts.verified += own + workers;
+	counts.verified_workers += workers;
+	const uint64_t own_mismatched     = verify.mismatched[0].exchange(0, std::memory_order_relaxed);
+	const uint64_t workers_mismatched = verify.mismatched[1].exchange(0, std::memory_order_relaxed);
+	counts.mismatched += own_mismatched + workers_mismatched;
+	counts.mismatched_workers += workers_mismatched;
+}
+
+// KYTY_TABLE_UPLOAD=2: a table draw's small range, clean, over a page the rule uploaded: read from today's copy (true).
+// Its shadows are compared first on the asking thread, and the live buffer that holds it touched as its lookup at 1
+// would touch it: on the GPU thread at once, a weave worker's at its parcel's turn (`touch`, RenderExecutor::
+// TableRangeCpuDirty). (Never under KYTY_SPECULATE: the rule's value reads 0 there.)
+bool BufferCache::TableVerifyRead(uint64_t address, uint64_t size, TableTouch* touch) {
+	if (size == 0 || size > CACHING_PAGESIZE || ::kyty_local_speculate_mode.load(std::memory_order_relaxed) != 0) return false;
+	if (!m_table_verify.Marked(address, size)) return false;
+	const bool own = GuestGpu::IsGpuThread();
+	TableVerifyCompare(address, size, !own);
+	if (const auto found = FindLiveBuffer(address, size); found.first != nullptr) {
+		if (own)
+			TouchBuffer(*found.first);
+		else if (touch != nullptr)
+			*touch = {.buffer = found.first, .id = found.second};
+	}
+	return true;
+}
+
+// KYTY_TABLE_UPLOAD=2 (any thread; `worker`: not the GPU thread): [address, address + size), clean, compared with each
+// shadow over it that holds the buffer's bytes: its copy taken and its pages' change counts unchanged since (nothing
+// wrote the buffer there, so today's copy, the guest's bytes now, must hold the shadow's too). The range's regions'
+// dirty clock read before its clean test and after the guest's bytes (a page of them made CPU-dirty between: not
+// compared); the counts after the clean test (a page an upload made clean had its count moved under that upload's
+// region lock, before the unlock the test read after; a page GPU work wrote, when the write was recorded, before any
+// give-back), and no GPU work over the range. The shadows read under their lock, shared, after every tracker query and
+// the guest's read. A shadow found changed is left for the next flip's copy.
+void BufferCache::TableVerifyCompare(uint64_t address, uint64_t size, bool worker) {
+	auto& verify = m_table_verify;
+	thread_local std::vector<uint8_t> guest;
+	const uint64_t clock = m_memory_tracker.RegionDirtyClock(address, size);
+	if (clock == 0 || m_memory_tracker.IsRegionCpuModified(address, size) || IsRegionGpuModified(address, size) ||
+	    HasGpuDirtyBytes(address, size))
+		return;
+	guest.resize(size);
+	if (!LibKernel::Memory::TryReadBackingToHost(address, guest.data(), size)) return;
+	std::atomic_thread_fence(std::memory_order_acquire);
+	if (m_memory_tracker.RegionDirtyClock(address, size) != clock) return;
+	const size_t       kind = worker ? 1 : 0;
+	const std::shared_lock guard(verify.lock);
+	for (auto it = verify.From(address); it != verify.shadows.end() && it->first.first < address + size; ++it) {
+		const uint64_t begin = it->first.first, bytes = it->first.second;
+		const auto&    shadow = it->second;
+		if (begin + bytes <= address || !shadow.taken || verify.Changes(begin, bytes) != shadow.changes) continue;
+		const uint64_t from = std::max(begin, address);
+		const uint64_t to   = std::min(begin + bytes, address + size);
+		verify.compared[kind].fetch_add(1, std::memory_order_relaxed);
+		shadow.used.store(verify.tick.load(std::memory_order_relaxed), std::memory_order_relaxed);
+		LiveCounters::Add(LiveCounters::TableUploadVerified);
+		const uint8_t* kept = shadow.bytes.data() + (from - begin);
+		const uint8_t* now  = guest.data() + (from - address);
+		if (std::memcmp(kept, now, to - from) == 0) continue;
+		verify.mismatched[kind].fetch_add(1, std::memory_order_relaxed);
+		LiveCounters::Add(LiveCounters::TableUploadMismatch);
+		if (verify.lines[kind].fetch_add(1, std::memory_order_relaxed) >= TableUploadVerify::MaxLines) continue;
+		uint64_t at = 0;
+		while (at < to - from && kept[at] == now[at]) at++;
+		const uint64_t word = at & ~uint64_t {3};
+		uint32_t       was = 0, is = 0;
+		std::memcpy(&was, kept + word, std::min<uint64_t>(4, to - from - word));
+		std::memcpy(&is, now + word, std::min<uint64_t>(4, to - from - word));
+		std::printf("Table uploads verify: mismatch at 0x%llx, %llu bytes (the upload's range 0x%llx, %llu bytes; %s): byte "
+		            "%llu differs, the buffer's word %08x, today's %08x\n",
+		            static_cast<unsigned long long>(from), static_cast<unsigned long long>(to - from),
+		            static_cast<unsigned long long>(begin), static_cast<unsigned long long>(bytes),
+		            worker ? "a worker's draw" : "the GPU thread's draw", static_cast<unsigned long long>(from - begin + word),
+		            was, is);
+		std::fflush(stdout);
+	}
 }
 
 } // namespace Libs::Graphics

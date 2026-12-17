@@ -77,6 +77,8 @@ public:
 	void SetEpilogueHook(std::function<void(CommandBuffer&)> hook) { m_epilogue_hook = std::move(hook); }
 	// Advances with every command buffer this scheduler begins.
 	[[nodiscard]] uint64_t CommandSerial() const noexcept { return m_command_serial; }
+	// Worker packets were spliced into the open buffer: its later uploads are recorded in order (UploadPrologue).
+	[[nodiscard]] bool Spliced() const noexcept { return m_spliced; }
 	// A speculative translation's (src/graphics/guest_gpu/speculation.cpp): its recorder's pending tick (from
 	// PendingTick on), which no GPU completion reaches; what it fences gets the real tick when it is committed.
 	[[nodiscard]] uint64_t         CurrentTick() const noexcept;

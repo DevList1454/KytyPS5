@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/cache/tickClock.h"
 #include "speculation-state.h"
 #include "hot-constants.h"
+#include "table-uploads.h"
 
 #include <vk_mem_alloc.h>
 
@@ -229,6 +230,20 @@ public:
 	[[nodiscard]] bool IsRegionCpuDirty(uint64_t vaddr, uint64_t size) {
 		return m_memory_tracker.IsRegionCpuModified(vaddr, size);
 	}
+	// A table draw's question whether its range is CPU-written (table-xpr.inc, RenderExecutor::TableRangeCpuDirty):
+	// IsRegionCpuDirty, and at KYTY_TABLE_UPLOAD=2 (the verify value, table-uploads.h) a small range over a page the rule
+	// uploaded too, compared first on the asking thread (TableVerifyRead): so it is read from today's copy. `touch` (a
+	// weave worker's): the live buffer that holds such a range, for its parcel's touched list. Other values: one relaxed
+	// load more when clean.
+	struct TableTouch {
+		const Buffer* buffer = nullptr;
+		BufferId      id {};
+	};
+	[[nodiscard]] bool TableRangeCpuDirty(uint64_t vaddr, uint64_t size, TableTouch* touch) {
+		if (m_memory_tracker.IsRegionCpuModified(vaddr, size)) return true;
+		if (m_table_upload_switch->load(std::memory_order_relaxed) != 2) [[likely]] return false;
+		return TableVerifyRead(vaddr, size, touch);
+	}
 	// The same, read only: no region manager made (an untracked region answers CPU-dirty, as a made one would).
 	[[nodiscard]] bool IsRegionCpuDirtyNoCreate(uint64_t vaddr, uint64_t size) const {
 		return m_memory_tracker.IsRegionCpuModifiedNoCreate(vaddr, size);
@@ -266,6 +281,13 @@ public:
 	void HotFull() {
 		if (m_hot_mode == 0 && m_hot_switch->load(std::memory_order_relaxed) == 0) return;
 		HotFullSlow();
+	}
+	// KYTY_TABLE_UPLOAD (live table_upload, 0 by default; src/local/table-uploads.h): a table draw's new ring copy of a
+	// small range the guest wrote, noted by the GPU thread (its own, and its workers' at their parcels' open). Off: one
+	// relaxed load. TableUploadOn: the switch as a worker reads it before noting a copy for the open.
+	[[nodiscard]] bool TableUploadOn() const noexcept { return m_table_upload_switch->load(std::memory_order_relaxed) != 0; }
+	void               TableNoteCopy(uint64_t address, uint64_t size) {
+		if (TableUploadOn()) [[unlikely]] TableNoteCopySlow(address, size);
 	}
 	[[nodiscard]] uint64_t RegistrationEpoch() const { return m_registration_epoch.load(std::memory_order_acquire); }
 	// Moves whenever a buffer is unregistered (deleted, or joined into a new one): Vulkan buffers a binding resolved
@@ -354,6 +376,14 @@ public:
 	// The buffers [vaddr, vaddr + size) holds whole go, after the guest unmapped it (GpuResourceManager::UnmapMemory); their
 	// bytes.
 	uint64_t DeleteUnmappedBuffers(uint64_t vaddr, uint64_t size);
+	// KYTY_TABLE_UPLOAD (table-uploads.h): a free's or an unmap's range forgotten by the rule, its pages, due ranges and
+	// (value 2) shadows, whether or not a buffer is registered over it (DropFreedRange, GpuResourceManager's unmap, and
+	// DeleteUnmappedBuffers). The GPU thread's. Off: one load.
+	void TableUploadForget(uint64_t vaddr, uint64_t size) {
+		if (m_table_upload_mode == 0) [[likely]] return;
+		m_table_uploads.Forget(vaddr, size);
+		if (m_table_upload_mode == 2) m_table_verify.Forget(vaddr, size);
+	}
 	// The game's free blocks (its page allocator's, pages kept mapped) over [begin, end) added to `blocks` as (address, size):
 	// false when not known (Loader::DemonsSoulsPageFree::FreeBlocksIn).
 	using FreeBlocksQuery = bool (*)(uint64_t begin, uint64_t end, std::vector<std::pair<uint64_t, uint64_t>>* blocks);
@@ -488,6 +518,8 @@ private:
 	void Unregister(BufferId id);
 	template <bool insert>
 	void ChangeRegister(BufferId id);
+	// KYTY_TABLE_UPLOAD's use probe: the registration epochs over a range moved with no buffer changed.
+	void StampRegistration(uint64_t address, uint64_t size);
 	void DeleteBuffer(BufferId id);
 	// Deleted buffers a speculation's packet may still read (Spec::PacketsPassed), destroyed once it passed.
 	std::vector<std::pair<BufferId, Spec::PacketMarks>> m_retired;
@@ -512,6 +544,27 @@ private:
 	void HotApply(bool flip);
 	void HotFrame(uint32_t tick); // (the collector, once a flip)
 	void HotReport();
+	// KYTY_TABLE_UPLOAD (table-uploads.h): the notes (outside any speculation, on the GPU thread), the flip's uploads (the
+	// collector, once a flip), a free's or an unmap's pages forgotten, and the flip's checks of a due range.
+	void TableNoteCopySlow(uint64_t address, uint64_t size);
+	void TableUploadFrame(uint32_t tick);
+	// KYTY_TABLE_UPLOAD=2: a table draw's range over a marked page (TableRangeCpuDirty), its shadows compared on the
+	// asking thread (`worker`: not the GPU thread); a range the rule uploaded, marked before the upload and kept after it;
+	// the counts the threads compared in, into the report (TableVerifyFold).
+	[[nodiscard]] bool TableVerifyRead(uint64_t address, uint64_t size, TableTouch* touch);
+	void               TableVerifyCompare(uint64_t address, uint64_t size, bool worker);
+	void               TableVerifyFold();
+	void               TableVerifyKeep(uint64_t address, uint64_t size);
+	void               TableVerifyTake(uint32_t tick);
+	void               TableVerifyRetire(uint64_t address, uint64_t size); // (a buffer retired: its shadows dropped)
+	enum class TableCheck { Ready, Clean, Refused, Held, Hot };
+	[[nodiscard]] TableCheck TableUploadCheck(uint64_t address, uint64_t size, uint32_t tick);
+	void                     TableUploadRefuse(const TableUploads::Range& range, uint32_t tick);
+	[[nodiscard]] bool       TableUploadFree(uint64_t from, uint64_t to);
+	TableUploads          m_table_uploads;
+	TableUploadVerify     m_table_verify; // (value 2)
+	std::atomic<int64_t>* m_table_upload_switch = nullptr; // (made in the constructor, as m_hot_switch)
+	int64_t               m_table_upload_mode   = 0;       // as the last flip read it (0 under KYTY_SPECULATE)
 	HotConstants          m_hot;
 	std::atomic<int64_t>* m_hot_switch = nullptr; // (made in the constructor, so a `set` reaches it from the start)
 	std::atomic<int64_t>* m_args_switch = nullptr; // KYTY_ARGS_UPLOAD (made in the constructor, as m_hot_switch)
@@ -747,6 +800,7 @@ private:
 	uint64_t m_gc_tick            = 0;
 	TickClock m_tick_clock;                // RetireStaleBuffers counts idleness in time
 	bool      m_retire_pressure = false; // the video memory in use at the critical level
+	bool      m_table_make_held = false; // KYTY_TABLE_UPLOAD: no buffer made, from a pressure reading to one under trigger
 	// The registered game buffers in system memory and the room those in use need (MoveSpilledBufferBack).
 	std::vector<BufferId> m_spilled;
 	uint64_t              m_spilled_room = 0;

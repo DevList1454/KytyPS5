@@ -216,6 +216,7 @@ struct Result {
 	std::vector<HeldUse>                       held_uses;
 	std::vector<HeldBuffer>                    held_buffers;
 	std::vector<RingUse>                       ring_uses;
+	std::vector<RingUse>                       table_copies; // KYTY_TABLE_UPLOAD: its new slab copies (none shared)
 	std::vector<uint32_t>                      held_words; // five a held use
 	std::vector<Touch>                         touched;
 	std::vector<Touch>                         touched_unique; // each buffer once: touched at the open

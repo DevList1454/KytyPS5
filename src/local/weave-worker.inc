@@ -616,6 +616,7 @@ bool RenderExecutor::WeaveParcelBegin(uint32_t worker, Weave::Parcel& parcel, HW
 	r.held_uses.clear();
 	r.held_buffers.clear();
 	r.ring_uses.clear();
+	r.table_copies.clear();
 	r.held_words.clear();
 	r.touched.clear();
 	r.touched_unique.clear();

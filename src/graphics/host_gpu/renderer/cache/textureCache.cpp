@@ -5268,6 +5268,7 @@ bool BufferCache::SynchronizeBufferFromImage(Buffer& buffer, uint64_t vaddr, uin
 		}
 	}
 	InvalidateCopyFeedback(image.info.data.address, copy_size);
+	m_table_verify.Changed(image.info.data.address, copy_size); // (KYTY_TABLE_UPLOAD=2: the image's bytes copied in)
 	NoteGpuWrite(image.info.data.address, copy_size);
 	m_texture_cache.DownloadImageData(image, buffer, buf_offset, copy_size, std::move(plan));
 	return true;

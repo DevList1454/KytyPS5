@@ -97,6 +97,11 @@ public:
 	// A shader read it through the BDA page table while no buffer held its pages (FaultManager): such reads touch no
 	// LRU entry, so the stale-buffer retirement passes it over (BufferCache::RunGarbageCollector).
 	bool bda_read = false;
+	// KYTY_TABLE_UPLOAD (src/local/table-uploads.h): its pages were uploaded for table draws and left clean, so their
+	// held entries may read it with no use noted in the LRU: probed by the stale-buffer retirement before it goes
+	// (BufferCache::RetireStaleBuffers). `table_probe`: the collector tick of its last probe (0: none yet).
+	bool     table_kept  = false;
+	uint64_t table_probe = 0;
 	// The command buffer (CommandScheduler::CommandSerial) that last recorded a copy or fill into it or an image's
 	// bytes (TextureCache::DownloadImageData): writes that need not synchronize their pages first (a shader's write
 	// does, BufferCache::ObtainBuffer). Uploads into it then stay in order in that buffer (UploadPrologue).
