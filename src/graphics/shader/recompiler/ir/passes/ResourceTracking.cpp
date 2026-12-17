@@ -2135,7 +2135,7 @@ private:
 	std::unordered_map<const Inst*, bool>      m_lanes_imply;
 	std::unordered_map<const Inst*, bool>      m_lanes_exclude;
 	std::unordered_map<const Block*, size_t>   m_block_order;
-	std::vector<DescriptorSource>  m_sources;
+	PlanVector<DescriptorSource>   m_sources; // (the program's descriptor_sources: KYTY_PLAN_HEAP, Value.h)
 	std::vector<HandlePatch>       m_handle_patches;
 	std::vector<MemoryPatch>       m_memory_patches;
 	std::vector<ImageUse>          m_image_uses;

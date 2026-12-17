@@ -1678,7 +1678,7 @@ static void ApplySpecializationGuard(const ResourceSpecializationGuard& guard,
 	}
 }
 
-static std::vector<ResourceBlock> ResourceControlFlow(const Program& program) {
+static PlanVector<ResourceBlock> ResourceControlFlow(const Program& program) {
 	if (program.blocks.size() != program.block_info.size()) {
 		return {};
 	}
@@ -1688,7 +1688,7 @@ static std::vector<ResourceBlock> ResourceControlFlow(const Program& program) {
 			return {};
 		}
 	}
-	std::vector<ResourceBlock> blocks(program.blocks.size());
+	PlanVector<ResourceBlock> blocks(program.blocks.size());
 	for (uint32_t i = 0; i < blocks.size(); i++) {
 		auto&                 block      = blocks[i];
 		const auto&           info       = program.block_info[i];
@@ -2005,7 +2005,7 @@ ResourcePlan ExtractResourcePlan(const Program& program, bool linear) {
 void CompactPlanMemoryInfo(ResourcePlan& plan) {
 	if (plan.memory_info.empty() || !plan.plan_memory.empty()) return; // (compact already, or no memory infos at all)
 	std::vector<uint32_t>   kept_at(plan.memory_info.size(), UINT32_MAX);
-	std::vector<PlanMemory> kept;
+	PlanVector<PlanMemory>  kept;
 	for (auto& inst: plan.value_storage) {
 		// (The runtime reads, as Program.cpp's IsRuntimeRead: all EquivalentValue compares by their memory infos.)
 		const auto op = inst.GetOpcode();
@@ -2022,7 +2022,7 @@ void CompactPlanMemoryInfo(ResourcePlan& plan) {
 	}
 	kept.shrink_to_fit();
 	plan.plan_memory = std::move(kept);
-	std::vector<MemoryInfo>().swap(plan.memory_info);
+	PlanVector<MemoryInfo>().swap(plan.memory_info);
 }
 
 bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime,

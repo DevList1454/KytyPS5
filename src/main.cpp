@@ -448,6 +448,10 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 }
 
 int main(int argc, char* argv[]) {
+#if defined(KYTY_MIMALLOC)
+	// (KYTY_PLAN_HEAP: none when mimalloc is the heap. Noted before any IR is made.)
+	LocalPlatform::NoteMimallocHeap(KytyMimalloc());
+#endif
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	LocalPlatform::ReleaseRedirectedConsole();
 	LocalPlatform::AsyncStdout();

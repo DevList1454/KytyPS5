@@ -1356,7 +1356,8 @@ static std::shared_ptr<LinearSrtPlan> BuildControlledLinearSrt(const ResourcePla
         return {};
     }
     auto root=std::make_shared<LinearSrtPlan>();
-    root->sources=program.materialization_sources;root->clean_slots=program.clean_flat_slots;
+    root->sources.assign(program.materialization_sources.begin(),program.materialization_sources.end());
+    root->clean_slots.assign(program.clean_flat_slots.begin(),program.clean_flat_slots.end());
     uint32_t combinations=1;
     for(size_t i=0;i<conditional.size();++i)combinations*=3;
     for(uint32_t combination=0;combination<combinations;++combination) {

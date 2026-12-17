@@ -5,8 +5,10 @@
 #include "graphics/shader/recompiler/ir/opcodes/ValueOpcodes.h"
 
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -20,6 +22,50 @@ class Inst;
 // KYTY_IR_VALIDATE in release. They only ever stop the emulator, and they were a fifth of a release
 // translation's time (the first-encounter hitches).
 bool ValidationEnabled();
+
+// KYTY_PLAN_HEAP=1 (LocalPlatform::PlanHeap: Windows, 0 by default, read at the first IR block and kept for the process):
+// the IR's values on a heap of their own, every Inst's vectors (PlanAllocator) and the value blocks (PlanValues), and a
+// plan's own vectors (PlanVector), the translations' as well as the plans', so each block goes back to the heap that
+// made it. A shader plan sweep hands
+// ~10,000 plans' IR to one table worker to free at once (a value block and a few hundred small vectors a plan); while it
+// ran, a free of the GPU thread's own waited 20 ms for the process heap's lock. Off: today's calls.
+// PlanStorageAllocate: a block from the plan heap, null when it is off (one it cannot make ends the process, as
+// operator new does); PlanStorageFree: true when the plan heap took the block back, false when it is off.
+void* PlanStorageAllocate(size_t bytes);
+bool  PlanStorageFree(void* block);
+// PlanValues' blocks of Inst: the plan heap's, else the aligned ::operator new / delete as before.
+void* PlanBlockAllocate(size_t bytes);
+void  PlanBlockFree(void* block);
+
+// The IR's vectors' allocator: the plan heap when it is on, else std::allocator's own calls.
+template <class T>
+struct PlanAllocator {
+	using value_type      = T;
+	using is_always_equal = std::true_type;
+	PlanAllocator() noexcept = default;
+	template <class U>
+	PlanAllocator(const PlanAllocator<U>& /*other*/) noexcept {}
+	[[nodiscard]] T* allocate(size_t n) {
+		static_assert(alignof(T) <= 16); // (the heap's blocks: 16-byte aligned)
+		// (A count whose bytes overflow goes to std::allocator, which refuses it as it would.)
+		if (n <= SIZE_MAX / sizeof(T))
+			if (void* block = PlanStorageAllocate(n * sizeof(T))) return static_cast<T*>(block);
+		return std::allocator<T>().allocate(n);
+	}
+	void deallocate(T* block, size_t n) noexcept {
+		if (!PlanStorageFree(block)) std::allocator<T>().deallocate(block, n);
+	}
+	template <class U>
+	bool operator==(const PlanAllocator<U>& /*other*/) const noexcept {
+		return true;
+	}
+};
+
+// A plan's own vectors (ResourcePlan's and its control flow's, ShaderIR.h) on the same allocator: a sweep's frees of
+// a plan take no process-heap lock for them either. (ShaderInfo's stay std::vector: the renderer's module infos are
+// of its type.)
+template <class T>
+using PlanVector = std::vector<T, PlanAllocator<T>>;
 
 class Value {
 public:
@@ -104,6 +150,8 @@ struct Use {
 
 	bool operator==(const Use&) const = default;
 };
+// A value's uses (KYTY_PLAN_HEAP: PlanAllocator).
+using UseList = std::vector<Use, PlanAllocator<Use>>;
 
 class Inst {
 public:
@@ -125,7 +173,7 @@ public:
 	[[nodiscard]] Value                   Arg(size_t index) const;
 	[[nodiscard]] Block*                  PhiBlock(size_t index) const;
 	[[nodiscard]] Block*                  Parent() const;
-	[[nodiscard]] const std::vector<Use>& Uses() const;
+	[[nodiscard]] const UseList&          Uses() const;
 
 	void SetParent(Block* block);
 	void SetArg(size_t index, Value value);
@@ -159,9 +207,9 @@ private:
 	ValueOpcode         opcode;
 	uint64_t            flags;
 	Block*              parent = nullptr;
-	std::vector<Value>  args;
-	std::vector<Block*> phi_blocks;
-	std::vector<Use>    uses;
+	std::vector<Value, PlanAllocator<Value>>   args;
+	std::vector<Block*, PlanAllocator<Block*>> phi_blocks;
+	UseList                                    uses;
 };
 
 } // namespace Libs::Graphics::ShaderRecompiler::IR

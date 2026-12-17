@@ -1354,6 +1354,9 @@ struct PipelineCache::ProgramCache {
 	// Heap bytes of a prefetched group by part (container capacities, list and string nodes; allocator headers left
 	// out): what keeping every program's plan and infos costs.
 	template <typename T> static uint64_t Capacity(const std::vector<T>& v) { return v.capacity() * sizeof(T); }
+	template <typename T> static uint64_t Capacity(const ShaderRecompiler::IR::PlanVector<T>& v) {
+		return v.capacity() * sizeof(T);
+	}
 	static uint64_t InfoBytes(const ShaderRecompiler::IR::ShaderInfo& info) {
 		uint64_t n = Capacity(info.buffers) + Capacity(info.images) + Capacity(info.samplers) + Capacity(info.sampled_pairs) +
 		             Capacity(info.inputs) + Capacity(info.outputs);

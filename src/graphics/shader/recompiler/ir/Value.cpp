@@ -1,8 +1,11 @@
 #include "graphics/shader/recompiler/ir/Value.h"
 
+#include "local-platform.h"
+
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <new>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
 
@@ -194,7 +197,7 @@ Block* Inst::Parent() const {
 	return parent;
 }
 
-const std::vector<Use>& Inst::Uses() const {
+const UseList& Inst::Uses() const {
 	return uses;
 }
 
@@ -291,6 +294,38 @@ void Inst::ClearArgs() {
 	}
 	args.clear();
 	phi_blocks.clear();
+}
+
+// KYTY_PLAN_HEAP (Value.h): LocalPlatform::PlanHeap's heap, or null, asked once.
+static void* PlanHeapHandle() {
+	static void* const heap = ::LocalPlatform::PlanHeap();
+	return heap;
+}
+
+void* PlanStorageAllocate(size_t bytes) {
+	void* const heap = PlanHeapHandle();
+	if (heap == nullptr) return nullptr;
+	void* const block = ::LocalPlatform::PlanHeapAllocate(heap, bytes);
+	if (block == nullptr)
+		EXIT("the plan heap (KYTY_PLAN_HEAP) could not allocate %llu bytes\n", static_cast<unsigned long long>(bytes));
+	return block;
+}
+
+bool PlanStorageFree(void* block) {
+	void* const heap = PlanHeapHandle();
+	if (heap == nullptr) return false;
+	::LocalPlatform::PlanHeapFree(heap, block);
+	return true;
+}
+
+void* PlanBlockAllocate(size_t bytes) {
+	static_assert(alignof(Inst) <= 16); // (the heap's blocks: 16-byte aligned, as PlanAllocator's)
+	if (void* block = PlanStorageAllocate(bytes)) return block;
+	return ::operator new(bytes, std::align_val_t {alignof(Inst)});
+}
+
+void PlanBlockFree(void* block) {
+	if (!PlanStorageFree(block)) ::operator delete(block, std::align_val_t {alignof(Inst)});
 }
 
 } // namespace Libs::Graphics::ShaderRecompiler::IR

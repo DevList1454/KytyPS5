@@ -57,6 +57,13 @@ public:
 		const auto* bytes = reinterpret_cast<const uint8_t*>(values.data());
 		m_out.insert(m_out.end(), bytes, bytes + values.size() * sizeof(T));
 	}
+	template <typename T>
+	void PutVector(const IR::PlanVector<T>& values) { // (a plan's own vectors: KYTY_PLAN_HEAP, Value.h)
+		static_assert(std::is_trivially_copyable_v<T>);
+		Put(static_cast<uint32_t>(values.size()));
+		const auto* bytes = reinterpret_cast<const uint8_t*>(values.data());
+		m_out.insert(m_out.end(), bytes, bytes + values.size() * sizeof(T));
+	}
 	void PutString(const std::string& value) {
 		Put(static_cast<uint32_t>(value.size()));
 		m_out.insert(m_out.end(), value.begin(), value.end());
@@ -82,6 +89,16 @@ public:
 		uint32_t count = 0;
 		if (!Get(count) || (m_bytes.size() - m_at) / sizeof(T) < count) return false;
 		values.resize(count);
+		std::memcpy(values.data(), m_bytes.data() + m_at, count * sizeof(T));
+		m_at += count * sizeof(T);
+		return true;
+	}
+	template <typename T>
+	bool GetVector(IR::PlanVector<T>& values) { // (a plan's own vectors: KYTY_PLAN_HEAP, Value.h)
+		uint32_t count = 0;
+		if (!Get(count) || (m_bytes.size() - m_at) / sizeof(T) < count) return false;
+		values.resize(count);
+		if (count == 0) return true; // (an empty vector's data() may be null: no copy from or to it)
 		std::memcpy(values.data(), m_bytes.data() + m_at, count * sizeof(T));
 		m_at += count * sizeof(T);
 		return true;

@@ -563,9 +563,9 @@ struct SrtRead {
 
 struct ResourceBlock {
 	// Conditional successors are ordered true, false; an empty condition follows every edge.
-	Value                 condition;
-	std::vector<uint32_t> successors;
-	std::vector<uint32_t> sources;
+	Value                condition;
+	PlanVector<uint32_t> successors; // (KYTY_PLAN_HEAP: PlanVector, Value.h)
+	PlanVector<uint32_t> sources;
 };
 
 // Table mode (Program::table_mode): the flattened SRT's slots, the V#s of the buffers the shader reads by device
@@ -770,19 +770,19 @@ private:
 	void AddBlock(size_t capacity) {
 		Block block;
 		block.capacity = static_cast<uint32_t>(capacity);
-		block.values   = static_cast<Inst*>(::operator new(capacity * sizeof(Inst), std::align_val_t {alignof(Inst)}));
+		block.values   = static_cast<Inst*>(PlanBlockAllocate(capacity * sizeof(Inst))); // (KYTY_PLAN_HEAP: Value.h)
 		blocks.push_back(block);
 	}
 	void Clear() {
 		for (auto& block: blocks) {
 			for (uint32_t i = block.used; i-- > 0;) block.values[i].~Inst();
-			::operator delete(block.values, std::align_val_t {alignof(Inst)});
+			PlanBlockFree(block.values);
 		}
 		blocks.clear();
 		count = 0;
 	}
-	std::vector<Block> blocks;
-	size_t             count = 0;
+	std::vector<Block, PlanAllocator<Block>> blocks;
+	size_t                                   count = 0;
 };
 
 // Immutable runtime resource analysis retained by the shader cache. It owns descriptor/SRT,
@@ -803,15 +803,16 @@ struct ResourcePlan {
 	uint32_t                      user_data_count = 64;
 	PlanValues                          value_storage;
 	std::shared_ptr<const LinearSrtPlan> linear_srt;
-	std::vector<MemoryInfo>             memory_info;
+	// (KYTY_PLAN_HEAP: the plan's vectors on the plan heap's allocator, PlanVector in Value.h; not info's.)
+	PlanVector<MemoryInfo>              memory_info;
 	// An extracted plan's runtime reads (ReadConstBuffer and the address reads) by their MemoryFlags index, in place of
 	// memory_info, which it leaves empty (CompactPlanMemoryInfo). A translated program has memory_info alone.
-	std::vector<PlanMemory>             plan_memory;
-	std::vector<DescriptorSource>       descriptor_sources;
-	std::vector<ResourceBlock>          control_flow;
-	std::vector<uint32_t>               materialization_sources;
-	std::vector<SrtRead>                srt_reads;
-	std::vector<uint8_t>                clean_flat_slots;
+	PlanVector<PlanMemory>              plan_memory;
+	PlanVector<DescriptorSource>        descriptor_sources;
+	PlanVector<ResourceBlock>           control_flow;
+	PlanVector<uint32_t>                materialization_sources;
+	PlanVector<SrtRead>                 srt_reads;
+	PlanVector<uint8_t>                 clean_flat_slots;
 	bool                                requires_specialization_memory = false;
 	bool                                srt_plan_complete          = false;
 	bool                                resource_tracking_complete = false;

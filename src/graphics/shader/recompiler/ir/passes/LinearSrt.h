@@ -456,8 +456,8 @@ public:
 		if (!active_sources.empty() && active_sources.size() != source.descriptor_sources.size())
 			return Fail("active sources"), false;
 		result.active_sources.assign(active_sources.begin(), active_sources.end());
-		result.sources      = source.materialization_sources;
-		result.clean_slots  = source.clean_flat_slots;
+		result.sources.assign(source.materialization_sources.begin(), source.materialization_sources.end());
+		result.clean_slots.assign(source.clean_flat_slots.begin(), source.clean_flat_slots.end());
 		result.active_count = source.descriptor_sources.size();
 		for (const auto source_index: result.sources) {
 			if (source_index >= source.descriptor_sources.size()) return Fail("source index"), false;
