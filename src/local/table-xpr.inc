@@ -501,6 +501,19 @@ static void TableMemoChecked(uint32_t differ, uint64_t vs, uint64_t ps, uint64_t
 		            static_cast<unsigned long long>(key), (differ & 1u) != 0 ? 1 : 0, (differ & 2u) != 0 ? 1 : 0,
 		            (differ & 4u) != 0 ? 1 : 0);
 }
+// KYTY_WEAVE_DRAW_INDIRECT 2: a draw's argument record held in another buffer or at another offset than the normal
+// path's bind finds (weave_indirect_mismatch); the draw goes the normal way. The first 8 printed.
+static void WeaveIndirectMismatch(uint64_t record, const void* held, uint64_t held_offset, const void* fresh,
+                                  uint64_t fresh_offset) {
+	LiveCounters::Add(LiveCounters::WeaveIndirectMismatch);
+	static std::atomic<uint32_t> printed {0};
+	if (printed.fetch_add(1, std::memory_order_relaxed) < 8) {
+		std::printf("Weave: indirect draw mismatch: record 0x%llx in buffer %p at 0x%llx, the normal path's %p at 0x%llx\n",
+		            static_cast<unsigned long long>(record), held, static_cast<unsigned long long>(held_offset), fresh,
+		            static_cast<unsigned long long>(fresh_offset));
+		std::fflush(stdout);
+	}
+}
 
 #include "weave-draw.inc"
 
@@ -4408,7 +4421,8 @@ RenderExecutor::TableResult RenderExecutor::TableDraw(CommandBuffer& buffer, Tab
 				LiveCounters::Add(LiveCounters::WeaveIndirectVerified);
 				const auto fresh = buffer_cache.ObtainBuffer(record, sizeof(vk::DrawIndirectCommand), false);
 				if (fresh.first != gpu_record.first || fresh.second != gpu_record.second)
-					return LiveCounters::Add(LiveCounters::WeaveIndirectMismatch), TableResult::Native;
+					return WeaveIndirectMismatch(record, gpu_record.first, gpu_record.second, fresh.first, fresh.second),
+					       TableResult::Native;
 			}
 		}
 	if (buffer_cache.RegistrationEpoch() != registration &&

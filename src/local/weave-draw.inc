@@ -79,6 +79,17 @@ struct WeaveLeanCounts {
 };
 static thread_local uint32_t        t_weave_lean = 0;
 static thread_local WeaveLeanCounts t_weave_lean_counts;
+// KYTY_WEAVE_LEAN_MAKE bit 8 (the verify value 13): a draw whose key from the observer's changes differs from the full
+// key (weave_lean_key_mismatches; the full one kept). The first 16 printed.
+static void WeaveLeanKeyMismatch(WeaveLeanCounts& counts, uint64_t lean, uint64_t full) {
+	++counts.key_mismatches;
+	static std::atomic<uint32_t> printed {0};
+	if (printed.fetch_add(1, std::memory_order_relaxed) < 16) {
+		std::printf("Weave: lean key mismatch: 0x%016llx from the changes, 0x%016llx in full\n",
+		            static_cast<unsigned long long>(lean), static_cast<unsigned long long>(full));
+		std::fflush(stdout);
+	}
+}
 
 // A held entry's re-proof (TableBlocks): today's rule, or under P::worker with bit 2 the range's own pages (F).
 template <typename P, typename Cache>
@@ -829,7 +840,7 @@ RenderExecutor::TableResult RenderExecutor::WeaveTableDraw(CommandBuffer& view, 
 				DrawStateObserver::g_shadow.key_changes |= 1u | 4u;
 				const auto full = NativeXprStateKey(view);
 				++counts.keys_verified;
-				if (full != scratch.state_key) ++counts.key_mismatches;
+				if (full != scratch.state_key) WeaveLeanKeyMismatch(counts, scratch.state_key, full);
 				scratch.state_key = full;
 			}
 		}

@@ -832,6 +832,20 @@ std::atomic<int64_t>& RenderExecutor::WeaveTurnNotes() {
 	return value;
 }
 
+// KYTY_WEAVE_TURN_LISTS bit 4 (the verify value 6): a marked part whose worker's events are not the draws today's loop
+// finds (weave_turn_list_mismatch). The first 16 printed, as the contract's mismatches are.
+static void WeaveTurnListMismatch(uint64_t& mismatches, uint32_t strand_draws, uint32_t part_begin, uint32_t part_end,
+                                  size_t events, size_t stopped) {
+	++mismatches;
+	static std::atomic<uint32_t> printed {0};
+	if (printed.fetch_add(1, std::memory_order_relaxed) < 16) {
+		std::printf("Weave: turn list mismatch: the worker listed %zu events, the walk stopped at event %zu, in a strand of "
+		            "%u draws (part %u..%u)\n",
+		            events, stopped, strand_draws, part_begin, part_end);
+		std::fflush(stdout);
+	}
+}
+
 bool RenderExecutor::WeaveTurnAt(const uint32_t* packet, const uint32_t*& until) {
 	until = nullptr;
 	if (!g_weave_turn || g_weave_turn->open.parcel == nullptr) return false;
@@ -1063,7 +1077,9 @@ bool RenderExecutor::WeaveTurnAt(const uint32_t* packet, const uint32_t*& until)
 			for (auto i = strand.first_made; i < strand.first_made + strand.count && same; ++i)
 				if (const auto& made = r.made[i]; made.first_state || made.first_set || made.pass_begin)
 					same = k < events.size() && events[k++] == i;
-			if (!same || k != events.size()) ++o.list_mismatch;
+			if (!same || k != events.size())
+				WeaveTurnListMismatch(o.list_mismatch, strand.count, static_cast<uint32_t>(begin - strand.first_made),
+				                      static_cast<uint32_t>(end - strand.first_made), events.size(), k);
 		}
 		// (KYTY_WEAVE_CONTRACT 2: a difference, the first 16 printed.)
 		const auto mismatch = [&](uint32_t i, const char* what) {
