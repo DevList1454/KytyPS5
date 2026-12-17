@@ -534,6 +534,19 @@ static bool PreloadFixOn() {
 	return on.load(std::memory_order_relaxed) != 0;
 }
 
+// KYTY_PLAN_PRELOAD_USE (live plan_preload_use, 0 by default): the preload's window counts lookups' uses alone. A plan
+// out of memory is listed for it by the clock of the last lookup that used or made it; one no lookup used is not
+// listed and, looked up, brings none back with it. Its stamp is the time it was made: the warmup makes its whole set
+// at start-up, so the window took that set as one place's (after the title's wait the level's first ~50 lookups
+// brought back ~12,800 plans to use ~1,000, swept again 3,600 flips later in play; every launch preloaded ~2,000 no
+// lookup used). Off: the window by every stamp, the warmup's and the restores' too, as before. Read once a flip, at
+// the sweep (RelistOnSwitch): set live, the list is keyed again by the new rule there, whole, so either value is the
+// path a launch with that value from the start takes.
+static bool PreloadByUseOn() {
+	static auto& on = LiveSwitch::Find("plan_preload_use", 0);
+	return on.load(std::memory_order_relaxed) != 0;
+}
+
 // (Mode 4) The plans of the programs the ahead pool prepares kept in memory until their first lookup (AheadJob).
 static bool AheadPlanPinOn() {
 	return ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4;
@@ -784,6 +797,9 @@ struct PipelineCache::ProgramCache {
 		bool                                                        plan_out = false;
 		std::shared_ptr<const ShaderRecompiler::IR::LinearSrtPlan> plan_linear;
 		uint32_t                                                    plan_use = 0;
+		// (KYTY_PLAN_PRELOAD_USE) The clock of the last lookup that used or made the plan, and whether one has.
+		uint32_t                                                    plan_lookup = 0;
+		bool                                                        plan_looked = false;
 		bool                                                        plan_loading = false; // a worker reads it (PreloadPlans)
 		// Its place in plans_out_by_use while out of memory and not asked of a worker (plan_listed).
 		std::multimap<uint32_t, SourceEntry*>::iterator             plan_node {};
@@ -847,6 +863,54 @@ struct PipelineCache::ProgramCache {
 		plans_out_by_use.erase(source.plan_node);
 		source.plan_listed = false;
 	}
+	// (KYTY_PLAN_PRELOAD_USE) The rule plans_out_by_use is keyed by: the switch as the last flip's sweep read it
+	// (RelistOnSwitch), read by ListOut and PreloadAround.
+	bool plans_by_lookup = false;
+	// (KYTY_PLAN_PRELOAD_USE) Each flip, first in SweepPlans (under the lock): the switch changed, the list keyed again
+	// by the new rule, every plan out of memory and not loading unlisted, then listed as ListOut lists it (at 1 a plan no
+	// lookup used is not listed; at 0 every one is, by its last use). Without it a session that had the switch on kept
+	// the other rule's keys: off after on, the plans swept while it was on stayed unlisted; on after off, the warmup's
+	// stamps stayed keys.
+	void RelistOnSwitch() {
+		const bool by_lookup = PreloadByUseOn();
+		if (by_lookup == plans_by_lookup || unlocked_readers != 0) return;
+		plans_by_lookup = by_lookup;
+		plans_out_by_use.clear();
+		// (No plan out of memory, none listed: the rule latched alone. At 1 from the start the first flip walked every
+		// program, ~16,000, for nothing.)
+		if (plans_out == 0) return;
+		size_t listed = 0;
+		for (auto& [key, source]: programs) {
+			(void)key;
+			source.plan_listed = false;
+			if (!source.plan_out || source.plan_loading) continue;
+			ListOut(source);
+			if (source.plan_listed) listed++;
+		}
+		if (plans_out != 0)
+			PipelineCacheLog("Shader plans (plan_preload_use={}): the preload list keyed again, {} of {} out of memory listed",
+			                 by_lookup ? 1 : 0, listed, plans_out);
+	}
+	// (KYTY_PLAN_PRELOAD_USE) A lookup uses or makes the source's plan now.
+	void NoteLookup(SourceEntry& source) const {
+		source.plan_lookup = plan_clock;
+		source.plan_looked = true;
+	}
+	// The clock a lookup of `source` brings back the plans near (read before its use is noted): its last use; with
+	// KYTY_PLAN_PRELOAD_USE its last lookup's, or NoPreload when no lookup used it.
+	static constexpr uint32_t NoPreload = ~uint32_t {0};
+	[[nodiscard]] uint32_t PreloadAround(const SourceEntry& source) const {
+		if (!plans_by_lookup) return source.plan_use;
+		return source.plan_looked ? source.plan_lookup : NoPreload;
+	}
+	// A plan out of memory listed for the preload by its last use (KYTY_PLAN_PRELOAD_USE: its last lookup's; none: not
+	// listed).
+	void ListOut(SourceEntry& source) {
+		const bool by_lookup = plans_by_lookup;
+		if (by_lookup && !source.plan_looked) return;
+		source.plan_node   = plans_out_by_use.emplace(by_lookup ? source.plan_lookup : source.plan_use, &source);
+		source.plan_listed = true;
+	}
 	// An entry about to be erased: no queue keeps it (rare: a warm program whose code changed).
 	void ForgetPlanLoads(SourceEntry& entry) {
 		UnlistPlan(entry);
@@ -883,13 +947,13 @@ struct PipelineCache::ProgramCache {
 		return true;
 	}
 
-	// The plans out of memory last used within PreloadWindow flips of `around` to the compile workers.
+	// The plans out of memory last used within PreloadWindow flips of `around` to the compile workers (NoPreload: none).
 	void PreloadPlans(uint32_t around) {
 		// (16 GB simulated, 5 worlds x2: 600 flips brought back 14,072 plans beside the render thread, 3,861 of them used
 		// before leaving again, and left it 207 of its own; 150 flips missed some: spins at 1-1 and Latria fell to 30-38 fps.)
 		static constexpr uint32_t PreloadWindow = 600;
 		static constexpr size_t   MaxPlans = 256, PlansPerJob = 4;
-		if (!push_job || plans_out_by_use.empty()) return;
+		if (around == NoPreload || !push_job || plans_out_by_use.empty()) return;
 		std::vector<std::pair<SourceEntry*, SpilledPlan>> batch;
 		const bool fix = PreloadFixOn(); // (KYTY_SPEC_PRELOAD_FIX)
 		for (auto it = plans_out_by_use.lower_bound(around > PreloadWindow ? around - PreloadWindow : 0);
@@ -933,8 +997,7 @@ struct PipelineCache::ProgramCache {
 		const auto relist = [this](SourceEntry& entry) {
 			entry.plan_loading = false;
 			if (!entry.plan_out || entry.plan_listed) return;
-			entry.plan_node   = plans_out_by_use.emplace(entry.plan_use, &entry);
-			entry.plan_listed = true;
+			ListOut(entry);
 		};
 		for (auto& [entry, loaded]: plans) {
 			// (Tracked: posted under KYTY_SPEC_PRELOAD_FIX or as a pin's read-back and not erased since: a live entry.)
@@ -966,8 +1029,9 @@ struct PipelineCache::ProgramCache {
 		Unpin(source);                  // ((Mode 4) its first lookup)
 		source.preload_shunned = false; // (KYTY_SPEC_PRELOAD_FIX: a lookup used it)
 		source.keep_met        = true;  // ((Mode 4) met since its scene's warmup)
-		const auto last_use    = source.plan_use;
+		const auto last_use    = PreloadAround(source);
 		source.plan_use        = plan_clock;
+		NoteLookup(source);
 		if (source.plan_preloaded) {
 			source.plan_preloaded = false;
 			plan_preload_uses++;
@@ -1011,8 +1075,9 @@ struct PipelineCache::ProgramCache {
 		Unpin(source);                  // ((Mode 4) its first lookup)
 		source.preload_shunned = false; // (KYTY_SPEC_PRELOAD_FIX: a lookup used it)
 		source.keep_met        = true;  // ((Mode 4) met since its scene's warmup)
-		const auto last_use    = source.plan_use;
+		const auto last_use    = PreloadAround(source);
 		source.plan_use        = plan_clock;
+		NoteLookup(source);
 		if (source.plan_preloaded) {
 			source.plan_preloaded = false;
 			plan_preload_uses++;
@@ -1047,6 +1112,7 @@ struct PipelineCache::ProgramCache {
 		}();
 		static constexpr uint32_t PlanWritesPerSweep = 4;
 		const uint32_t            PlanSweepFlips     = PlanIdleFlips / 30u;
+		RelistOnSwitch(); // (KYTY_PLAN_PRELOAD_USE)
 		DrainLoadedPlans();
 		if (!PlanEvictionEnabled() || ++plan_clock % PlanSweepFlips != 0) return;
 		if (unlocked_readers != 0) return; // (KYTY_SPEC_PIPECACHE_SPLIT: a plan read with the lock released; the next)
@@ -1108,8 +1174,7 @@ struct PipelineCache::ProgramCache {
 			if (unused_first && source.plan_preloaded && source.plan_use < previous_sweep) source.preload_shunned = true;
 			source.plan_preloaded = false;
 			plans_out++;
-			source.plan_node   = plans_out_by_use.emplace(source.plan_use, &source);
-			source.plan_listed = true;
+			ListOut(source);
 		}
 		if (freed->empty()) return;
 		if (freed->size() >= 256)
@@ -2703,6 +2768,7 @@ struct PipelineCache::ProgramCache {
 			(void)ReportMaterialization(label, stage, params.hash, report, true);
 			entry                       = programs.try_emplace(key, std::move(*new_plan)).first;
 			entry->second.plan_use      = plan_clock;
+			NoteLookup(entry->second);
 			entry->second.source_digest = SourceDigest(params.code, params.back_code);
 		}
 		const bool made_portable = portable.has_value();
@@ -3104,6 +3170,7 @@ struct PipelineCache::ProgramCache {
 				if (!group->plan_linear_dropped)
 					entry->second.plan_spilled = {prefetch->spill, group->plan_offset, group->plan_bytes, group->plan_raw};
 				entry->second.plan_use     = plan_clock;
+				NoteLookup(entry->second);
 				group->plan.reset();
 			}
 		}
@@ -3153,6 +3220,7 @@ struct PipelineCache::ProgramCache {
 						return {};
 					entry = programs.try_emplace(lookup_key, std::move(resource_plan)).first;
 					entry->second.plan_use      = plan_clock;
+					NoteLookup(entry->second);
 					entry->second.source_digest = SourceDigest(params.code, params.back_code);
 				}
 				// A specialization met for the first time whose formatted buffers can decode their formats at
