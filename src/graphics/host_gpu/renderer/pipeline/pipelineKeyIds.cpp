@@ -130,14 +130,14 @@ std::string Summary() {
 	                   Value(g_compared), Value(g_different), Value(g_made));
 }
 
-void ReportLive(uint64_t id, size_t claimed, size_t claimed_run) {
+void ReportLive(uint64_t id, size_t claimed, size_t claimed_run, size_t recorded_form, size_t portable_form) {
 	std::printf("LIVE_PIPELINE_KEYS id=%llu on=%d switch=%lld by_identifiers=%llu by_identifiers_ms=%.1f by_spirv=%llu "
 	            "by_spirv_ms=%.1f compared=%llu different=%llu made_without_spirv=%llu prefetch_claimed=%zu "
-	            "prefetch_claimed_run=%zu\n",
+	            "prefetch_claimed_run=%zu recorded_form=%zu portable_form=%zu\n",
 	            static_cast<unsigned long long>(id), On() ? 1 : 0,
 	            g_switch != nullptr ? static_cast<long long>(g_switch->load(std::memory_order_relaxed)) : 0,
 	            Value(g_by_identifiers), Milliseconds(g_by_identifiers_us), Value(g_by_spirv), Milliseconds(g_by_spirv_us),
-	            Value(g_compared), Value(g_different), Value(g_made), claimed, claimed_run);
+	            Value(g_compared), Value(g_different), Value(g_made), claimed, claimed_run, recorded_form, portable_form);
 }
 
 void OnDevice(const GraphicContext& graphics) {

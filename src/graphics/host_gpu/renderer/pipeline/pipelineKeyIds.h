@@ -90,6 +90,7 @@ void NoteMade();
 
 // The session's counts: in words (PipelineCache::ReportSession), and a line of the live `objects` command.
 [[nodiscard]] std::string Summary();
-void                      ReportLive(uint64_t id, size_t claimed, size_t claimed_run);
+// (`claimed`, `claimed_run`: the prefetch's; `recorded_form`, `portable_form`: ProgramCache::MadePortable's.)
+void ReportLive(uint64_t id, size_t claimed, size_t claimed_run, size_t recorded_form, size_t portable_form);
 
 } // namespace Libs::Graphics::PipelineKeyIds

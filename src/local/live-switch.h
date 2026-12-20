@@ -85,6 +85,8 @@ inline bool Set(const char* name, int64_t value) {
 // lines); FollowWeave sets those made already once the start gates have decided, and again after a start that failed.
 // Set in the environment, the value set holds either way. weave_secondaries is 0 here: off with the weave too, turned
 // on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's verify value, 2, is its variable's or a `set`'s.
+// prefetch_forms is here for the record: the pipeline cache reads its variable once, at the start, and no `set` or
+// FollowWeave reaches it after.
 struct BaseValue {
 	const char* name;
 	int64_t     value;
@@ -95,6 +97,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"weave_draw_indirect", 1}, {"weave_contract", 1},    {"weave_secondaries", 0}, {"weave_lean_make", 5},
     {"hot_constants", 1},     {"result_snapshots", 2},    {"args_upload", 1},       {"self_serve", 1},
     {"table_upload", 1},      {"plan_preload_use", 1},    {"pipeline_key_ids", 1},
+    {"prefetch_forms", 1},
 };
 
 // A base switch's value while the weave runs (0 for any other name).
