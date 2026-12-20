@@ -21,6 +21,7 @@
 #include "loader/demonsSoulsIdle.h"
 #include "loader/demonsSoulsPageFree.h"
 #include "loader/demonsSoulsLanguages.h"
+#include "loader/demonsSoulsLightAhead.h"
 #include "loader/demonsSoulsCopy.h"
 #include "loader/demonsSoulsGpuPages.h"
 #include "loader/demonsSoulsRenderSize.h"
@@ -1639,6 +1640,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	DemonsSoulsTouchGuard::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsLoaderGuard::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsTextureMips::Install(m_programs.empty() ? nullptr : m_programs.front());
+	DemonsSoulsLightAhead::Install(m_programs);
 	DemonsSoulsEnginePools::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsLanguages::Install(m_programs.empty() ? nullptr : m_programs.front());
 	// KYTY_PREFETCH_WAIT=1: no guest code before the shader prefetch is done (a PGO training plays nothing beside it). The

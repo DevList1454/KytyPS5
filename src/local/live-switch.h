@@ -98,7 +98,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"hot_constants", 1},     {"result_snapshots", 2},    {"args_upload", 1},       {"self_serve", 1},
     {"table_upload", 1},      {"plan_preload_use", 1},    {"pipeline_key_ids", 1},
     {"prefetch_forms", 1},
-    {"table_needed_only", 1},
+    {"table_needed_only", 1}, {"light_ahead", 0},
 };
 
 // A base switch's value while the weave runs (0 for any other name).

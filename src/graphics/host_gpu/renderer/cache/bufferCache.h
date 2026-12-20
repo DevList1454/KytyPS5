@@ -31,6 +31,7 @@
 #include <vector>
 
 namespace ReadbackQueue { class Queue; }
+namespace LightAhead { struct Table; struct Run; enum class Refusal : uint8_t; }
 struct ResultSnapshots; // (src/local/result-snapshots.h)
 
 namespace Libs::Graphics {
@@ -565,6 +566,23 @@ private:
 	TableUploadVerify     m_table_verify; // (value 2)
 	std::atomic<int64_t>* m_table_upload_switch = nullptr; // (made in the constructor, as m_hot_switch)
 	int64_t               m_table_upload_mode   = 0;       // as the last flip read it (0 under KYTY_SPECULATE)
+	// KYTY_LIGHT_AHEAD (light-ahead.h; lightAhead.cpp): the level's baked lighting given its buffers when the game
+	// finishes loading it (the collector, once a flip; two loads while there is none), and those kept until their first use.
+	void LightAheadFrame(uint64_t tick);
+	void LightAheadFlip(uint64_t tick);
+	void LightAheadLearn(LightAhead::Table& light);
+	void LightAheadForget(LightAhead::Table& light, bool look);
+	void LightAheadLook(LightAhead::Table& light, uint64_t tick, uint32_t& held, uint32_t& waiting);
+	void LightAheadLate(LightAhead::Table& light, LightAhead::Run& run, uint64_t tick);
+	void LightAheadPress(LightAhead::Table& light, uint64_t tick, uint64_t usage);
+	void LightAheadShort(LightAhead::Table& light, uint64_t usage);
+	void LightAheadMake(LightAhead::Table& light, uint64_t tick, uint64_t usage);
+	void LightAheadMade(LightAhead::Table& light, uint32_t made, uint64_t bytes);
+	void LightAheadReport(LightAhead::Table& light, uint64_t tick);
+	[[nodiscard]] bool                 LightAheadTaken(uint64_t begin, uint64_t end);
+	[[nodiscard]] LightAhead::Refusal  LightAheadCheck(uint64_t address, uint64_t size, uint64_t tick);
+	std::shared_ptr<LightAhead::Table> m_light_ahead; // (made with the first file)
+	std::atomic<int64_t>*              m_light_ahead_switch = nullptr; // (made in the constructor, as m_hot_switch)
 	HotConstants          m_hot;
 	std::atomic<int64_t>* m_hot_switch = nullptr; // (made in the constructor, so a `set` reaches it from the start)
 	std::atomic<int64_t>* m_args_switch = nullptr; // KYTY_ARGS_UPLOAD (made in the constructor, as m_hot_switch)

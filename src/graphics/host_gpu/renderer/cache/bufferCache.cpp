@@ -2317,6 +2317,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	m_hot_switch = &LiveSwitch::FindBase("hot_constants"); // (KYTY_HOT_CONSTANTS: made here, so a `set` reaches it at once)
 	m_args_switch = &LiveSwitch::FindBase("args_upload"); // (KYTY_ARGS_UPLOAD: the same)
 	m_table_upload_switch = &LiveSwitch::FindBase("table_upload"); // (KYTY_TABLE_UPLOAD: the same)
+	m_light_ahead_switch = &LiveSwitch::FindBase("light_ahead"); // (KYTY_LIGHT_AHEAD: the same)
 	m_self_serve_switch = &LiveSwitch::FindBase("self_serve"); // (KYTY_SELF_SERVE: the same)
 	g_sync_cache = this;
 	LiveCounters::g_sync_report = [] {
@@ -5422,6 +5423,7 @@ void BufferCache::RunGarbageCollector(bool collect) {
 	if (m_hot_mode != 0 || m_hot_switch->load(std::memory_order_relaxed) != 0) [[unlikely]]
 		HotFrame(static_cast<uint32_t>(tick)); // (KYTY_HOT_CONSTANTS)
 	TableUploadFrame(static_cast<uint32_t>(tick)); // (KYTY_TABLE_UPLOAD)
+	LightAheadFrame(tick); // (KYTY_LIGHT_AHEAD)
 	RetireStaleBuffers(tick);
 	// The game buffers in system memory are looked at every 60 flips, collection or not (this game's frames all read
 	// guest memory through device addresses). At the end of a submission its command buffer still records
