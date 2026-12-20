@@ -31,11 +31,28 @@
 //   once it was short). At that level the held buffers that are still nothing but unused lighting go at once, the others
 //   only lose their hold.
 // At 0 nothing is made or held; the files stay known, so that a `set` can turn it on.
+//
+// Value 2, the verify value: as at 1, and the card's own bytes read back and compared with the game's memory.
+// - When: after a run is made; after its first use is seen; and as the value arrives, every run whose buffer is there.
+// - How: the buffer copied into host memory on the command buffer being recorded (BufferCache::LightAheadCopy, at most
+//   32 MiB a flip, a larger run alone); at the flip after the GPU ran the copy, its 4 KiB pages compared with the game's
+//   (LightAheadCompare).
+// - A page is judged only while both hold the same bytes by rule: not GPU-written (pages or exact ranges) and not
+//   CPU-dirty at the copy or at the compare, its 4 MiB region's dirty clock unmoved since the copy and no write
+//   protection queued there at the compare (until it lands, the game's writes are in the upload and not in the clock).
+//   The game's bytes are read before the last look at those. A page that differs and that GPU work wrote since the copy
+//   (or may have, where the log of its writes is off) isn't judged either, a neighbour's in a shared 16 KiB page; those
+//   are counted apart. What isn't judged is asked twice more, 32 flips apart, then counted.
+// - The planted fault: on every 4th run of 1 MiB or more made, before any use, and on every 4th such run held when the
+//   value arrives: the buffer's own word copied aside on the GPU, a wrong one put in its place, a copy of the buffer read
+//   back, the word put back, then the copy above. The first copy must differ from the game's memory in exactly that word, the second
+//   nowhere: light_ahead_caught must read as light_ahead_planted. All in one command buffer, before any use of the buffer.
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -93,6 +110,17 @@ private:
 };
 inline Posted g_posted;
 
+// Value 2: what of a run is still to be compared.
+struct Check {
+	std::vector<uint8_t> left;           // its 4 KiB pages: 1 for one to judge (empty: nothing asked)
+	uint32_t             tries  = 0;     // the looks left
+	uint64_t             asked  = 0;     // the flip it was asked at: a copy taken before answers nothing
+	uint64_t             at     = 0;     // not before this flip
+	bool                 plant  = false; // with a planted fault
+	bool                 flying = false; // a copy is on its way
+};
+struct Copy; // one copy on its way (lightAhead.cpp)
+
 // A run of a file's 16 KiB pages (above).
 struct Run {
 	enum class State : uint8_t {
@@ -109,12 +137,14 @@ struct Run {
 	bool                                  again   = false; // ... and made again since (counted once)
 	uint64_t                              not_before = 0;  // waiting: not asked before this flip
 	std::chrono::steady_clock::time_point made {};
+	Check                                 check; // (value 2)
 	[[nodiscard]] uint64_t                Size() const { return end - begin; }
 };
 
 // A file known to the GPU thread, and its runs.
 struct Asset {
 	File                     file;
+	uint64_t                 serial = 0; // (no two files', value 2)
 	std::array<Run, Streams> runs;
 	size_t                   count     = 0;
 	uint32_t                 unread    = 0;     // looks in a row at which its object couldn't be read
@@ -141,9 +171,15 @@ struct Table {
 	static constexpr uint64_t RoomAgain   = uint64_t {512} << 20u; // ... after it was short
 	static constexpr uint64_t ToldBytes   = 1000000;               // a flip's first uses with a line
 	static constexpr uint32_t MaxLines    = 16;                    // of each rare kind
+	static constexpr uint64_t CopyBytes   = uint64_t {32} << 20u;  // value 2: a flip's copies, a larger run alone
+	static constexpr uint32_t Tries       = 3;                     // ... a run's looks
+	static constexpr uint64_t PlantEvery  = 4;                     // ... the runs given a planted fault: one in so many
+	static constexpr uint64_t PlantBytes  = uint64_t {1} << 20u;   // ... of those of at least this size
+	static constexpr uint64_t CheckPage   = 4096;                  // (TRACKER_PAGE_SIZE)
 
 	std::vector<Asset> assets;
 	int64_t            mode  = 0; // as the last flip read it
+	uint64_t           serials = 0; // the files' numbers given so far
 	bool               short_memory = false;
 	bool               asked = false; // the first file's object was read back (one line if it couldn't be)
 	uint64_t           not_before = 0; // nothing made before this flip (a buffer got system memory)
@@ -159,6 +195,13 @@ struct Table {
 	uint64_t unready_bytes = 0;
 	uint64_t last_small    = 0; // the flip of the last of either (0: told)
 	uint32_t lost_lines = 0, again_lines = 0, short_lines = 0;
+
+	// Value 2: the copies on their way, the runs of PlantBytes or more made since it came (one in PlantEvery gets a fault),
+	// and the counts since its last line.
+	std::vector<std::shared_ptr<Copy>> copies;
+	uint64_t                           plants = 0;
+	uint64_t looks = 0, same_bytes = 0, unjudged_bytes = 0, different = 0, written = 0, planted = 0, caught = 0, plants_unjudged = 0;
+	uint32_t different_lines = 0;
 };
 
 } // namespace LightAhead

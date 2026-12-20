@@ -86,12 +86,51 @@ bool Alive(Asset& asset, bool look) {
 	return false;
 }
 
+// Value 2: a run's pages asked to be compared, from `tick` on.
+void Ask(Run& run, uint64_t tick, bool plant) {
+	auto& check = run.check;
+	check.left.assign(run.Size() / Table::CheckPage, 1);
+	check.tries = Table::Tries;
+	check.asked = check.at = tick;
+	check.plant            = plant;
+}
+// ... whether with a planted fault too, for one made or held that nothing used.
+bool Plant(Table& light, const Run& run) {
+	return run.Size() >= Table::PlantBytes && light.plants++ % Table::PlantEvery == 0;
+}
+
 double MB(uint64_t bytes) {
 	return static_cast<double>(bytes) / 1e6;
 }
 unsigned long long u(uint64_t value) {
 	return value;
 }
+
+} // namespace
+
+// Value 2: a copy of a run's bytes on the card into host memory, on its way (BufferCache::LightAheadCopy).
+struct Copy {
+	uint64_t              serial = 0; // its file's
+	uint64_t              begin = 0, end = 0; // the part of the run it took
+	uint64_t              run    = 0; // the run's first address
+	uint64_t              writes = 0; // the GPU writes noted before it (BufferCache::NoteGpuWrite's numbers)
+	uint64_t              tick   = 0; // the flip it was taken at
+	std::vector<uint64_t> clocks;     // the dirty clock of each 4 MiB region of it
+	std::vector<uint8_t>  judge;      // its 4 KiB pages: 1 for one it can judge
+	uint64_t              word_at = 0; // the planted fault's address (0: none), and the wrong word
+	uint32_t              word    = 0;
+	std::unique_ptr<Libs::Graphics::Buffer> bytes, planted, aside; // the copy; the one with the fault; the word put by
+	std::atomic<bool>                       done {false}; // the GPU ran it
+};
+
+namespace {
+
+// (A scheduler's deferred operation may run inside another upload's callback: it only says the copy is there. The next
+// flip compares it.)
+struct CopyDone {
+	std::shared_ptr<Copy> copy;
+	void                  operator()() const { copy->done.store(true, std::memory_order_release); }
+};
 
 } // namespace
 } // namespace LightAhead
@@ -113,7 +152,7 @@ void BufferCache::LightAheadFlip(uint64_t tick) {
 	if (m_light_ahead == nullptr) m_light_ahead = std::make_shared<Table>();
 	auto&         light = *m_light_ahead;
 	const int64_t value = m_light_ahead_switch->load(std::memory_order_relaxed);
-	const int64_t mode  = value != 0 && ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 0 ? 1 : 0;
+	const int64_t mode  = value != 0 && ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 0 ? value == 2 ? 2 : 1 : 0;
 	if (LightAhead::g_posted.Any()) LightAheadLearn(light);
 	if (mode != light.mode) {
 		// (Held runs are kept alive only while it is on: those whose buffer went meanwhile wait again.)
@@ -122,15 +161,21 @@ void BufferCache::LightAheadFlip(uint64_t tick) {
 				for (size_t i = 0; i < asset.count; ++i)
 					if (auto& run = asset.runs[i]; run.state == Run::State::Held && FindLiveBuffer(run.begin, run.Size()).first == nullptr)
 						run.state = Run::State::Waiting;
+		if (mode == 2 || light.mode == 2) LightAheadAskAll(light, tick, mode == 2);
 		light.mode = mode;
 	}
 	if (mode == 0) {
 		if (tick % Table::TouchFlips == 0) LightAheadForget(light, true);
 		return;
 	}
-	if (light.assets.empty() && light.last_work == 0 && light.last_small == 0) return;
+	if (light.assets.empty() && light.last_work == 0 && light.last_small == 0) {
+		light.copies.clear();
+		return;
+	}
 	const auto start = std::chrono::steady_clock::now();
 	uint32_t   held = 0, waiting = 0;
+	// (Before this flip's buffers: their write protections, queued, would leave the copies' regions unsettled.)
+	if (!light.copies.empty()) [[unlikely]] LightAheadCompareDone(light, tick);
 	LightAheadLook(light, tick, held, waiting);
 	// The video memory in use: before anything is made, and every MemoryFlips flips while something is held. (No figure
 	// from the driver: nothing is made.)
@@ -142,6 +187,7 @@ void BufferCache::LightAheadFlip(uint64_t tick) {
 		else if (waiting != 0)
 			LightAheadMake(light, tick, usage);
 	}
+	if (mode == 2) LightAheadVerify(light, tick);
 	LightAheadForget(light, false);
 	LightAheadReport(light, tick);
 	light.ns += static_cast<uint64_t>(
@@ -170,7 +216,8 @@ void BufferCache::LightAheadLearn(Table& light) {
 		for (auto& known: light.assets) known.dead |= known.file.object == file.object;
 		LightAheadForget(light, false);
 		auto& asset = light.assets.emplace_back();
-		asset.file  = file;
+		asset.file   = file;
+		asset.serial = ++light.serials;
 		asset.MakeRuns();
 		light.files++;
 		LiveCounters::Add(LiveCounters::LightAheadFiles);
@@ -189,7 +236,7 @@ void BufferCache::LightAheadForget(Table& light, bool look) {
 			LiveCounters::Add(LiveCounters::LightAheadGone);
 			continue;
 		}
-		if (kept != i) light.assets[kept] = asset;
+		if (kept != i) light.assets[kept] = std::move(asset);
 		kept++;
 	}
 	light.assets.resize(kept);
@@ -268,7 +315,8 @@ void BufferCache::LightAheadLook(Table& light, uint64_t tick, uint32_t& held, ui
 			}
 			if (buffer->used_tick != 0) {
 				run.state = Run::State::Used;
-				used      = true;
+				if (light.mode == 2) LightAhead::Ask(run, tick, false);
+				used = true;
 				runs++;
 				bytes += run.Size();
 				ready = std::min(ready, now - run.made);
@@ -411,6 +459,7 @@ void BufferCache::LightAheadMake(Table& light, uint64_t tick, uint64_t usage) {
 			(void)SynchronizeBuffer(buffer, run.begin, size, false, false);
 			run.state = Run::State::Held;
 			run.made  = std::chrono::steady_clock::now();
+			if (light.mode == 2) LightAhead::Ask(run, tick, LightAhead::Plant(light, run));
 			made++;
 			bytes += size;
 		}
@@ -479,6 +528,261 @@ void BufferCache::LightAheadReport(Table& light, uint64_t tick) {
 	light.files = light.made = light.made_bytes = light.flips = light.flip_bytes = light.late = light.late_bytes = 0;
 	light.refused = light.gone = light.last_work = 0;
 	light.reasons                                = {};
+}
+
+// Value 2 arrives (`on`): every run whose buffer is there asked to be compared, some of the held ones with a fault.
+// It goes: nothing asked any more.
+void BufferCache::LightAheadAskAll(Table& light, uint64_t tick, bool on) {
+	light.plants = 0;
+	for (auto& asset: light.assets)
+		for (size_t i = 0; i < asset.count; ++i) {
+			auto& run = asset.runs[i];
+			run.check = {};
+			if (!on || (run.state != Run::State::Held && run.state != Run::State::Used) ||
+			    FindLiveBuffer(run.begin, run.Size()).first == nullptr)
+				continue;
+			LightAhead::Ask(run, tick, run.state == Run::State::Held && LightAhead::Plant(light, run));
+		}
+	if (!on) light.copies.clear(); // (each also its deferred operation's until the GPU ran it)
+}
+
+// Value 2, each flip: the copies the GPU ran compared ...
+void BufferCache::LightAheadCompareDone(Table& light, uint64_t tick) {
+	for (size_t i = 0; i < light.copies.size();) {
+		if (!light.copies[i]->done.load(std::memory_order_acquire)) {
+			++i;
+			continue;
+		}
+		const auto copy = std::move(light.copies[i]);
+		light.copies.erase(light.copies.begin() + static_cast<std::ptrdiff_t>(i));
+		LightAheadCompare(light, *copy, tick);
+	}
+}
+
+// ... and, once this flip's buffers are made, those asked for taken, under the flip's cap.
+void BufferCache::LightAheadVerify(Table& light, uint64_t tick) {
+	bool asked = !light.copies.empty();
+	if (m_scheduler.Active() && !m_scheduler.Current().IsInvalid() && Spec::Current() == nullptr) {
+		uint64_t bytes = 0;
+		for (auto& asset: light.assets) {
+			for (size_t i = 0; i < asset.count && !asset.dead; ++i) {
+				auto& run = asset.runs[i];
+				if (run.check.left.empty() || run.check.flying) continue;
+				const auto [buffer, id] = FindLiveBuffer(run.begin, run.Size());
+				if (buffer == nullptr) {
+					run.check = {};
+					continue;
+				}
+				asked = true;
+				if (tick < run.check.at || (bytes != 0 && bytes + run.Size() > Table::CopyBytes)) continue;
+				bytes += LightAheadCopy(light, asset, run, id, tick);
+			}
+		}
+	}
+	if (asked || light.looks == 0) return;
+	std::printf("[tsc %llu] Lighting ahead verify: %llu looks, %.1f MB on the card the same as the game's memory, %llu pages "
+	            "different, %.1f MB not judged; %llu faults planted, %llu caught (%llu more not judged); %llu looks "
+	            "at a page that differed after GPU work wrote it\n",
+	            static_cast<unsigned long long>(__rdtsc()), LightAhead::u(light.looks), LightAhead::MB(light.same_bytes),
+	            LightAhead::u(light.different), LightAhead::MB(light.unjudged_bytes), LightAhead::u(light.planted),
+	            LightAhead::u(light.caught), LightAhead::u(light.plants_unjudged), LightAhead::u(light.written));
+	std::fflush(stdout);
+	light.looks = light.same_bytes = light.unjudged_bytes = light.different = light.written = 0;
+	light.planted = light.caught = light.plants_unjudged = 0;
+}
+
+// A look at a run that judged nothing more, or not all: asked again later, or its rest counted as not judged.
+void BufferCache::LightAheadAskAgain(Table& light, Run& run, uint64_t tick) {
+	auto&    check = run.check;
+	uint64_t left  = 0;
+	for (const auto page: check.left) left += page;
+	if (left != 0 && --check.tries != 0) {
+		check.at = tick + Table::AgainFlips;
+		return;
+	}
+	light.unjudged_bytes += left * Table::CheckPage;
+	LiveCounters::Add(LiveCounters::LightAheadUnjudgedBytes, left * Table::CheckPage);
+	if (check.plant) light.plants_unjudged++;
+	check = {};
+}
+
+// Value 2: the pages of a run still to be judged, from the first to the last, copied from its buffer into host memory on
+// the command buffer being recorded, with the fault planted before if it is asked for and nothing has used the buffer.
+// Returns the bytes copied.
+uint64_t BufferCache::LightAheadCopy(Table& light, const Asset& asset, Run& run, BufferId id, uint64_t tick) {
+	constexpr uint64_t Page   = Table::CheckPage;
+	auto&              buffer = m_slot_buffers[id];
+	auto&              check  = run.check;
+	size_t             first  = 0, last = check.left.size();
+	while (first < last && check.left[first] == 0) ++first;
+	while (last > first && check.left[last - 1] == 0) --last;
+	auto copy    = std::make_shared<LightAhead::Copy>();
+	copy->serial = asset.serial;
+	copy->tick   = tick;
+	copy->run    = run.begin;
+	copy->begin  = run.begin + first * Page;
+	copy->end    = run.begin + last * Page;
+	// (The clocks before the pages' states: a page dirtied between moves its region's.)
+	for (uint64_t at = copy->begin; at < copy->end; at = (at / TRACKER_REGION_SIZE + 1) * TRACKER_REGION_SIZE)
+		copy->clocks.push_back(m_memory_tracker.RegionDirtyClock(at, 1));
+	std::atomic_thread_fence(std::memory_order_acquire);
+	bool gpu = false;
+	copy->judge.resize(last - first);
+	size_t judged = 0;
+	for (size_t i = 0; i < copy->judge.size(); ++i) {
+		const uint64_t at      = copy->begin + i * Page;
+		const bool     written = m_memory_tracker.IsRegionGpuModified(at, Page) || m_gpu_modified_ranges.Intersects(at, Page);
+		gpu |= written;
+		copy->judge[i] = check.left[first + i] != 0 && !written && !m_memory_tracker.IsRegionCpuModified(at, Page) ? 1 : 0;
+		judged += copy->judge[i];
+	}
+	if (judged == 0) {
+		LightAheadAskAgain(light, run, tick);
+		return 0;
+	}
+	const uint64_t size   = copy->end - copy->begin;
+	const uint64_t offset = buffer.Offset(copy->begin);
+	auto&          command = m_scheduler.Current();
+	if (check.plant && run.state == Run::State::Held && buffer.used_tick == 0 && !buffer.bda_read && !gpu) {
+		// (In the middle of the run's largest stream.)
+		LightAhead::Stream largest;
+		for (const auto& stream: asset.file.streams)
+			if (stream.size > largest.size && stream.address >= run.begin && stream.address < run.end) largest = stream;
+		const uint64_t at   = (largest.address + largest.size / 2) & ~uint64_t {3};
+		uint32_t       word = 0;
+		if (largest.size >= 8 && at >= copy->begin && at + 4 <= copy->end && copy->judge[(at - copy->begin) / Page] != 0 &&
+		    LibKernel::Memory::TryReadBackingToHost(at, &word, sizeof(word))) {
+			copy->word_at = at;
+			copy->word    = ~word;
+			copy->aside   = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, 0,
+			                                         vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst, 16);
+			copy->planted = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0,
+			                                         vk::BufferUsageFlagBits::eTransferDst, size);
+			copy->aside->CopyFrom(command, buffer, buffer.Offset(at), 0, 4);
+			buffer.Fill(buffer.Offset(at), 4, copy->word);
+			copy->planted->CopyFrom(command, buffer, offset, 0, size, vk::AccessFlagBits::eMemoryWrite, vk::AccessFlags {},
+			                        vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite, vk::AccessFlagBits::eHostRead);
+			buffer.CopyFrom(command, *copy->aside, 0, buffer.Offset(at), 4);
+			NoteGpuWrite(at, 4);
+		}
+	}
+	copy->bytes = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0, vk::BufferUsageFlagBits::eTransferDst,
+	                                       size);
+	copy->bytes->CopyFrom(command, buffer, offset, 0, size, vk::AccessFlagBits::eMemoryWrite, vk::AccessFlags {},
+	                      vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite, vk::AccessFlagBits::eHostRead);
+	copy->writes = m_gpu_writes_base + m_gpu_writes.size();
+	check.flying = true;
+	m_scheduler.DeferOperation(LightAhead::CopyDone {copy});
+	light.copies.push_back(std::move(copy));
+	return size * (light.copies.back()->word_at != 0 ? 2 : 1);
+}
+
+// Value 2: whether GPU work wrote the 64 KiB around `address` after the first `writes` writes noted, or may have
+// (NoteGpuWrite's log, kept only with KYTY_READBACK_QUEUE and a transfer queue; its counters are hashed).
+bool BufferCache::LightAheadWrittenSince(uint64_t address, uint64_t writes) const {
+	if (!m_gpu_writes_on) return true;
+	if (m_gpu_write_last[GpuWriteCounter(address >> GpuWriteGranuleBits)] > writes) return true;
+	for (auto it = m_gpu_big_writes.rbegin(); it != m_gpu_big_writes.rend() && *it >= writes; ++it) {
+		if (*it < m_gpu_writes_base) break;
+		const auto& write = m_gpu_writes[*it - m_gpu_writes_base];
+		if (write.begin < address + Table::CheckPage && address < write.end) return true;
+	}
+	return false;
+}
+
+// Value 2, at a flip after the GPU ran the copy: its pages against the game's memory now.
+void BufferCache::LightAheadCompare(Table& light, LightAhead::Copy& copy, uint64_t tick) {
+	constexpr uint64_t Page = Table::CheckPage;
+	Asset*             asset = nullptr;
+	Run*               run   = nullptr;
+	for (auto& known: light.assets)
+		for (size_t i = 0; i < known.count; ++i)
+			if (known.serial == copy.serial && known.runs[i].begin == copy.run) {
+				asset = &known;
+				run   = &known.runs[i];
+			}
+	if (run == nullptr || run->check.left.empty()) return; // (let go meanwhile)
+	auto&      check  = run->check;
+	const bool answer = copy.tick >= check.asked; // (else its run was asked again since, at its first use: compared all the same)
+	check.flying      = false;
+	light.looks++;
+	copy.bytes->Invalidate(0, copy.end - copy.begin);
+	if (copy.planted) copy.planted->Invalidate(0, copy.end - copy.begin);
+	thread_local std::vector<uint8_t> game;
+	uint64_t same = 0, different = 0;
+	uint64_t wrong_words = 0;           // of the copy with the fault: words that differ
+	bool     word_judged = false, word_there = false;
+	size_t   region = 0;
+	for (uint64_t begin = copy.begin, end = 0; begin < copy.end; begin = end, ++region) {
+		end                  = std::min(copy.end, (begin / TRACKER_REGION_SIZE + 1) * TRACKER_REGION_SIZE);
+		const uint64_t clock = copy.clocks[region];
+		game.resize(end - begin);
+		bool settled = clock != 0 && !m_memory_tracker.DeferredProtectionPending(begin) &&
+		               m_memory_tracker.RegionDirtyClock(begin, 1) == clock;
+		for (uint64_t at = begin; settled && at < end; at += LightAhead::PageSize - at % LightAhead::PageSize)
+			settled = LibKernel::Memory::TryReadBackingToHost(
+			    at, game.data() + (at - begin), std::min(end - at, LightAhead::PageSize - at % LightAhead::PageSize));
+		std::atomic_thread_fence(std::memory_order_acquire);
+		if (!settled || m_memory_tracker.RegionDirtyClock(begin, 1) != clock) continue;
+		for (uint64_t at = begin; at < end; at += Page) {
+			const size_t page = (at - copy.begin) / Page;
+			if (copy.judge[page] == 0 || m_memory_tracker.IsRegionCpuModified(at, Page) ||
+			    m_memory_tracker.IsRegionGpuModified(at, Page) || m_gpu_modified_ranges.Intersects(at, Page))
+				continue;
+			const uint8_t* const now  = game.data() + (at - begin);
+			const uint8_t* const card = copy.bytes->Mapped().data() + (at - copy.begin);
+			if (std::memcmp(now, card, Page) != 0) {
+				if (LightAheadWrittenSince(at, copy.writes)) {
+					light.written++;
+					continue;
+				}
+				different++;
+				if (light.different_lines++ < Table::MaxLines) {
+					uint64_t byte = 0;
+					while (now[byte] == card[byte]) byte++;
+					byte &= ~uint64_t {3};
+					uint32_t is = 0, was = 0;
+					std::memcpy(&is, now + byte, 4);
+					std::memcpy(&was, card + byte, 4);
+					bool own = false;
+					for (const auto& stream: asset->file.streams)
+						own |= at + byte >= stream.address && at + byte < stream.address + stream.size;
+					std::printf("Lighting ahead verify: DIFFERENT at 0x%llx: %08x on the card, %08x in the game's memory (%s; the run "
+					            "0x%llx, %s)\n",
+					            LightAhead::u(at + byte), was, is, own ? "a lighting stream's byte" : "a neighbour's byte",
+					            LightAhead::u(run->begin), run->state == Run::State::Held ? "not used yet" : "used");
+				}
+			} else {
+				same += Page;
+			}
+			if (answer) check.left[(at - run->begin) / Page] = 0;
+			if (copy.word_at == 0) continue;
+			const uint8_t* const bad = copy.planted->Mapped().data() + (at - copy.begin);
+			for (uint64_t byte = 0; byte < Page; byte += 4) {
+				uint32_t is = 0, wrong = 0;
+				std::memcpy(&is, now + byte, 4);
+				std::memcpy(&wrong, bad + byte, 4);
+				if (is == wrong) continue;
+				wrong_words++;
+				word_there |= at + byte == copy.word_at && wrong == copy.word;
+			}
+			word_judged |= copy.word_at >= at && copy.word_at < at + Page;
+		}
+	}
+	light.same_bytes += same;
+	light.different += different;
+	LiveCounters::Add(LiveCounters::LightAheadVerifiedBytes, same);
+	if (different != 0) LiveCounters::Add(LiveCounters::LightAheadMismatch, different);
+	if (copy.word_at != 0 && word_judged) {
+		light.planted++;
+		LiveCounters::Add(LiveCounters::LightAheadPlanted);
+		if (word_there && wrong_words == 1 && different == 0) {
+			light.caught++;
+			LiveCounters::Add(LiveCounters::LightAheadCaught);
+		}
+		check.plant = false;
+	}
+	if (answer) LightAheadAskAgain(light, *run, tick);
 }
 
 } // namespace Libs::Graphics

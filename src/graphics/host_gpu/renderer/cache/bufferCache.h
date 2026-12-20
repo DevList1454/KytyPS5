@@ -31,7 +31,7 @@
 #include <vector>
 
 namespace ReadbackQueue { class Queue; }
-namespace LightAhead { struct Table; struct Run; enum class Refusal : uint8_t; }
+namespace LightAhead { struct Table; struct Asset; struct Run; struct Copy; enum class Refusal : uint8_t; }
 struct ResultSnapshots; // (src/local/result-snapshots.h)
 
 namespace Libs::Graphics {
@@ -581,6 +581,15 @@ private:
 	void LightAheadReport(LightAhead::Table& light, uint64_t tick);
 	[[nodiscard]] bool                 LightAheadTaken(uint64_t begin, uint64_t end);
 	[[nodiscard]] LightAhead::Refusal  LightAheadCheck(uint64_t address, uint64_t size, uint64_t tick);
+	// KYTY_LIGHT_AHEAD=2: the buffers' bytes read back from the card and compared with the game's memory.
+	void               LightAheadAskAll(LightAhead::Table& light, uint64_t tick, bool on);
+	void               LightAheadAskAgain(LightAhead::Table& light, LightAhead::Run& run, uint64_t tick);
+	void               LightAheadCompareDone(LightAhead::Table& light, uint64_t tick);
+	void               LightAheadVerify(LightAhead::Table& light, uint64_t tick);
+	uint64_t           LightAheadCopy(LightAhead::Table& light, const LightAhead::Asset& asset, LightAhead::Run& run, BufferId id,
+	                                  uint64_t tick);
+	void               LightAheadCompare(LightAhead::Table& light, LightAhead::Copy& copy, uint64_t tick);
+	[[nodiscard]] bool LightAheadWrittenSince(uint64_t address, uint64_t writes) const;
 	std::shared_ptr<LightAhead::Table> m_light_ahead; // (made with the first file)
 	std::atomic<int64_t>*              m_light_ahead_switch = nullptr; // (made in the constructor, as m_hot_switch)
 	HotConstants          m_hot;

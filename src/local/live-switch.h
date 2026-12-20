@@ -84,7 +84,8 @@ inline bool Set(const char* name, int64_t value) {
 // with the weave and 0 without it, whoever makes it first (FindBase: its owner, a second reader, the weave's start
 // lines); FollowWeave sets those made already once the start gates have decided, and again after a start that failed.
 // Set in the environment, the value set holds either way. weave_secondaries is 0 here: off with the weave too, turned
-// on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's verify value, 2, is its variable's or a `set`'s.
+// on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's and light_ahead's verify value, 2, is their variable's or
+// a `set`'s.
 // prefetch_forms is here for the record: the pipeline cache reads its variable once, at the start, and no `set` or
 // FollowWeave reaches it after.
 struct BaseValue {

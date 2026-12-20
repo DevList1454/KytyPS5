@@ -581,6 +581,11 @@ enum Id : uint32_t {
 	LightAheadLost,      // ... buffers made ahead that went before their first use, their file still there
 	LightAheadAgain,     // ... used runs given a buffer again after theirs went
 	LightAheadGone,      // ... files the game let go
+	LightAheadVerifiedBytes, // KYTY_LIGHT_AHEAD=2: bytes on the card compared with the game's memory and the same
+	LightAheadUnjudgedBytes, // ... bytes that couldn't be compared (pages written meanwhile, by the game or the GPU)
+	LightAheadMismatch,      // ... pages of 4 KiB that differ (a verify count: must read 0)
+	LightAheadPlanted,       // ... wrong words planted on the card and looked for
+	LightAheadCaught,        // ... of them, found, with nothing else wrong (must read as the planted)
 	Count
 };
 
@@ -593,7 +598,8 @@ inline constexpr const char* Names[Count] = {
     "table_form_held", "table_form_waits", "table_form_asked", "table_form_settled", "table_vertex_waits",
     "light_ahead_files", "light_ahead_made", "light_ahead_made_bytes", "light_ahead_us", "light_ahead_used", "light_ahead_used_bytes",
     "light_ahead_late", "light_ahead_late_bytes", "light_ahead_refused", "light_ahead_short", "light_ahead_lost", "light_ahead_again",
-    "light_ahead_gone"};
+    "light_ahead_gone", "light_ahead_verified_bytes", "light_ahead_unjudged_bytes", "light_ahead_mismatch", "light_ahead_planted",
+    "light_ahead_caught"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked
