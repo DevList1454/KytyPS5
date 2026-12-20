@@ -1564,6 +1564,14 @@ bool InputsGathered() {
 	return g_sources.valid && g_camera.valid;
 }
 
+bool ThroughStreamline() {
+#ifdef KYTY_FRAMEGEN_STREAMLINE
+	return g_upscale || (g_generate > 0 && !g_fsr);
+#else
+	return false;
+#endif
+}
+
 void BypassCommandHooks(vk::Device device) {
 #ifdef KYTY_FRAMEGEN_STREAMLINE
 	// KYTY_FRAMEGEN_HOOKS=1 keeps Streamline's wrappers (for comparison).

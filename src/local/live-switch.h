@@ -94,7 +94,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"weave_touch_once", 1},  {"weave_region_epochs", 1}, {"weave_turn_cuts", 15},  {"weave_turn_lists", 2},
     {"weave_draw_indirect", 1}, {"weave_contract", 1},    {"weave_secondaries", 0}, {"weave_lean_make", 5},
     {"hot_constants", 1},     {"result_snapshots", 2},    {"args_upload", 1},       {"self_serve", 1},
-    {"table_upload", 1},      {"plan_preload_use", 1},
+    {"table_upload", 1},      {"plan_preload_use", 1},    {"pipeline_key_ids", 1},
 };
 
 // A base switch's value while the weave runs (0 for any other name).

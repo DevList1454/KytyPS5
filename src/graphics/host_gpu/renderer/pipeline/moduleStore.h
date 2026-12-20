@@ -8,6 +8,7 @@
 // own, never a driver object): only pipeline creation takes it. Its SPIR-V waits zstd-compressed in a scratch file
 // (a fifth of the bytes), the last few loaded in memory.
 
+#include "graphics/host_gpu/renderer/pipeline/pipelineKeyIds.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
 #include <cstdint>
@@ -24,11 +25,15 @@ vk::ShaderModule Add(const std::vector<uint32_t>& spirv);
 // A stored module of SPIR-V in another scratch file (the shader prefetch's): `stored` bytes at `offset`, zstd-compressed
 // or as they are, `words` words of SPIR-V. Read from there: nothing copied. The caller keeps the file open as long as the
 // process runs. (Adopting a prefetched module decompressed, compressed again and wrote its SPIR-V: half of an adoption,
-// ~0.1 s of the prologue walk's slow frames at 16 GB.)
-vk::ShaderModule AddFrom(uint64_t file, uint64_t offset, uint32_t stored, uint32_t words, bool compressed);
+// ~0.1 s of the prologue walk's slow frames at 16 GB.) `identifier`: that SPIR-V's, where the caller had it in memory.
+vk::ShaderModule AddFrom(uint64_t file, uint64_t offset, uint32_t stored, uint32_t words, bool compressed,
+                         const PipelineKeyIds::Identifier& identifier = {});
 [[nodiscard]] bool Holds(vk::ShaderModule module);
 // Its SPIR-V (null when it cannot be read). A released module's still reads (a worker may make a pipeline of it).
 std::shared_ptr<const std::vector<uint32_t>> Load(vk::ShaderModule module);
+// Its identifier (pipelineKeyIds.h): the one it was added with, else of its SPIR-V, read once and kept. None where the
+// device gives none.
+PipelineKeyIds::Identifier                   Identifier(vk::ShaderModule module);
 void                                         Release(vk::ShaderModule module);
 struct Statistics {
 	uint64_t modules = 0, spirv_bytes = 0, stored_bytes = 0, loads = 0, load_misses = 0;

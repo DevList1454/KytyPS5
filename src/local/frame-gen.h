@@ -106,6 +106,8 @@ void OnDevice(vk::Instance instance, vk::PhysicalDevice physical_device, vk::Dev
 // the command-buffer calls Streamline intercepts only for its command-list state tracking
 // (disabled here) go straight to the driver.
 void BypassCommandHooks(vk::Device device);
+// Every Vulkan call goes through NVIDIA's Streamline (DLSS frame generation or super resolution, Windows).
+[[nodiscard]] bool ThroughStreamline();
 [[nodiscard]] bool Enabled();
 
 // Present thread, around vkQueuePresentKHR of the image showing `inputs` (null: a frame

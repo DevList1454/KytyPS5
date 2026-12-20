@@ -94,8 +94,8 @@ bool UseKeyThunk() {
 #endif
 
 // vkGetPipelineKeyKHR (`info` null: the global key); not loaded: VK_ERROR_FEATURE_NOT_PRESENT.
-VkResult GetPipelineKey(vk::Device device, const VkPipelineCreateInfoKHR* info, VkPipelineBinaryKeyKHR* key) {
-	const auto get_key = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPipelineKeyKHR;
+VkResult GetPipelineKey(vk::Device device, const VkPipelineCreateInfoKHR* info, VkPipelineBinaryKeyKHR* key,
+                        PFN_vkGetPipelineKeyKHR get_key = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPipelineKeyKHR) {
 	if (get_key == nullptr) return VK_ERROR_FEATURE_NOT_PRESENT;
 #if defined(__linux__) && defined(__x86_64__)
 	if (UseKeyThunk()) return CallPipelineKeySaving(get_key, static_cast<VkDevice>(device), info, key);
@@ -115,16 +115,35 @@ PipelineBinaries::Handles::~Handles() {
 	}
 }
 
-std::string PipelineBinaries::Signature(vk::Device device, const std::string& device_signature) {
+std::string PipelineBinaries::SignatureOfDevice(const std::string& device_signature) {
+	return "KytyPipelineBinaries1" + device_signature + ":";
+}
+
+std::string PipelineBinaries::Signature(vk::Device device, const std::string& device_signature, PFN_vkGetPipelineKeyKHR get_key) {
 	VkPipelineBinaryKeyKHR key {VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR};
-	if (GetPipelineKey(device, nullptr, &key) != VK_SUCCESS || key.keySize == 0) {
+	const auto             ask = get_key != nullptr ? get_key : VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPipelineKeyKHR;
+	if (GetPipelineKey(device, nullptr, &key, ask) != VK_SUCCESS || key.keySize == 0) {
 		return {};
 	}
-	std::string out = "KytyPipelineBinaries1" + device_signature + ":";
+	std::string out = SignatureOfDevice(device_signature);
 	for (uint32_t i = 0; i < key.keySize && i < VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR; i++) {
 		out += fmt::format("{:02x}", key.key[i]);
 	}
 	return out;
+}
+
+std::string PipelineBinaries::SavedSignature(const std::filesystem::path& path) {
+	constexpr uint32_t MaxSignature = 4096;
+	char               magic[sizeof(Magic)] {};
+	uint32_t           size = 0;
+	std::string        saved;
+	std::ifstream      file(path, std::ios::binary);
+	if (!file.read(magic, sizeof(magic)) || std::memcmp(magic, Magic, sizeof(Magic)) != 0 ||
+	    !file.read(reinterpret_cast<char*>(&size), sizeof(size)) || size > MaxSignature)
+		return {};
+	saved.resize(size);
+	if (!file.read(saved.data(), size)) return {};
+	return saved;
 }
 
 bool PipelineBinaries::PipelineKey(vk::Device device, const void* create_info, Key& key) {

@@ -12,6 +12,7 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineBinaries.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCacheBlobs.h"
+#include "graphics/host_gpu/renderer/pipeline/pipelineKeyIds.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
@@ -299,6 +300,7 @@ struct Entry {
 	uint32_t stored     = 0; // bytes in the file
 	uint32_t words      = 0;
 	bool     compressed = false;
+	PipelineKeyIds::Identifier identifier; // (size 0: not asked for yet)
 };
 std::atomic<bool>     g_enabled {false};
 std::once_flag        g_file_once;
@@ -354,14 +356,16 @@ vk::ShaderModule Add(const std::vector<uint32_t>& spirv) {
 	const auto  stored     = compressed ? packed.size() : bytes;
 	const auto        offset      = g_end.fetch_add(stored, std::memory_order_relaxed);
 	if (stored > UINT32_MAX || !LocalPlatform::WriteScratchFile(g_file, offset, data, stored)) return nullptr;
-	const auto module = Push({g_file, offset, static_cast<uint32_t>(stored), static_cast<uint32_t>(spirv.size()), compressed});
+	const auto module = Push({g_file, offset, static_cast<uint32_t>(stored), static_cast<uint32_t>(spirv.size()), compressed,
+	                          PipelineKeyIds::Of(spirv)});
 	if (module) g_stored_bytes.fetch_add(stored, std::memory_order_relaxed);
 	return module;
 }
 
-vk::ShaderModule AddFrom(uint64_t file, uint64_t offset, uint32_t stored, uint32_t words, bool compressed) {
+vk::ShaderModule AddFrom(uint64_t file, uint64_t offset, uint32_t stored, uint32_t words, bool compressed,
+                         const PipelineKeyIds::Identifier& identifier) {
 	if (!Enabled() || file == 0 || words == 0) return nullptr;
-	return Push({file, offset, stored, words, compressed});
+	return Push({file, offset, stored, words, compressed, identifier});
 }
 
 bool Holds(vk::ShaderModule module) {
@@ -398,6 +402,22 @@ std::shared_ptr<const std::vector<uint32_t>> Load(vk::ShaderModule module) {
 	std::lock_guard lock(g_recent_mutex);
 	g_recent[g_recent_next++ % g_recent.size()] = {index, spirv};
 	return spirv;
+}
+
+PipelineKeyIds::Identifier Identifier(vk::ShaderModule module) {
+	if (!Holds(module) || !PipelineKeyIds::On()) return {};
+	const auto index = IndexOf(module);
+	{
+		std::shared_lock lock(g_mutex);
+		if (index >= g_entries.size()) return {};
+		if (g_entries[index].identifier.size != 0) return g_entries[index].identifier;
+	}
+	const auto spirv = Load(module);
+	if (spirv == nullptr) return {};
+	const auto       identifier = PipelineKeyIds::Of(*spirv);
+	std::unique_lock lock(g_mutex);
+	g_entries[index].identifier = identifier; // (another thread's is the same: entries are never reused)
+	return identifier;
 }
 
 void Release(vk::ShaderModule module) {
@@ -860,6 +880,49 @@ static vk::PipelineCache BlobCache(GraphicContext& graphics, const std::vector<u
 	return graphics.device.createPipelineCache(&create, nullptr, &cache) == vk::Result::eSuccess ? cache : nullptr;
 }
 
+// `bare` (PipelineKeyIds::Stages: no shader code in it) made into a pipeline of these binaries: true, or none is made.
+template <typename Info, typename Create>
+static bool MadeOfBinaries(PipelineCache::Pipeline& pipeline, Info bare, const PipelineBinaries::Handles& binaries, Create create) {
+	if (binaries.binaries.empty()) return false;
+	vk::PipelineBinaryInfoKHR from {};
+	from.binaryCount       = static_cast<uint32_t>(binaries.binaries.size());
+	from.pPipelineBinaries = reinterpret_cast<const vk::PipelineBinaryKHR*>(binaries.binaries.data());
+	from.pNext             = bare.pNext;
+	bare.pNext             = &from;
+	if (create(nullptr, bare) == vk::Result::eSuccess) return true;
+	pipeline.pipeline = nullptr;
+	return false;
+}
+
+// A stored pipeline found by its shaders' identifiers (pipelineKeyIds.h) and made of its binaries, no SPIR-V read. False:
+// CreatePipelineHandle goes its way from the SPIR-V, asking its key and the stores again before it compiles, and compares
+// `by_identifiers` (the key asked here, empty: none) with that key. `info`: its modules in place.
+template <typename Info, typename Create>
+static bool MadeByIdentifiers(const GraphicContext& graphics, PipelineCache::Pipeline& pipeline, const Info& info,
+                              PipelineBuild build, PipelineBinaries::Key& by_identifiers, Create create) {
+	const auto* store  = graphics.pipeline_binaries;
+	auto*       played = graphics.played_pipelines;
+	if (build == PipelineBuild::Optimize || graphics.pipeline_binary_writer != nullptr || (store == nullptr && played == nullptr))
+		return false;
+	const auto use = PipelineKeyIds::Next();
+	if (use == PipelineKeyIds::Use::None) return false;
+	PipelineKeyIds::Stages stages;
+	if (!PipelineKeyIds::KeyByIdentifiers(graphics.device, info, stages, by_identifiers) || use != PipelineKeyIds::Use::Find)
+		return false;
+	Info bare = info;
+	PipelineKeyIds::SetStages(bare, stages.bare.data());
+	if (store != nullptr && MadeOfBinaries(pipeline, bare, store->Load(by_identifiers), create)) {
+		g_binary_outcomes.Count(g_binary_outcomes.hits);
+	} else if (played != nullptr && MadeOfBinaries(pipeline, bare, played->Load(by_identifiers), create)) {
+		played->hits.fetch_add(1, std::memory_order_relaxed);
+	} else {
+		return false;
+	}
+	PipelineKeyIds::NoteMade();
+	t_static_hit = true;
+	return true;
+}
+
 // The static precompile's pipeline when it holds this one (no compilation), else built as `build` says. `identity`
 // (GraphicsPipelineIdentity, ComputePipelineIdentity; 0: none) finds it among pipeline cache blobs.
 template <typename Info, typename Create>
@@ -868,6 +931,8 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
                                        Create create) {
 	t_static_hit      = false;
 	t_blob_times      = {};
+	PipelineBinaries::Key by_identifiers;
+	if (MadeByIdentifiers(graphics, pipeline, info, build, by_identifiers, create)) return vk::Result::eSuccess;
 	// Stored modules go in as their SPIR-V (the key log names the modules).
 	const Info   original = info;
 	InlineStages inlined;
@@ -899,7 +964,7 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
 	PipelineBinaries::Key key;
 	bool                  keyed = false;
 	if (build != PipelineBuild::Optimize && (store != nullptr || writer != nullptr || played != nullptr)) {
-		keyed = PipelineBinaries::PipelineKey(graphics.device, &info, key);
+		keyed = PipelineKeyIds::KeyBySpirv(graphics.device, &info, key, by_identifiers);
 		if (keyed) {
 			if (writer != nullptr && PipelineKeyLog()) LogPipelineKey("tool", key, original);
 			// Another shard of this precompile holds it: no pipeline (see CreatePipelineInternal).

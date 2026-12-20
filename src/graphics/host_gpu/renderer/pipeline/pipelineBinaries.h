@@ -51,8 +51,13 @@ public:
 	static std::unique_ptr<PipelineBinaries> Open(vk::Device device, const std::filesystem::path& path,
 	                                              const std::string& signature);
 	// The signature binaries of this device carry: `device` (ShaderInputDeviceSignature) and the
-	// driver's global pipeline key; empty when the driver gives none.
-	static std::string Signature(vk::Device device, const std::string& device_signature);
+	// driver's global pipeline key; empty when the driver gives none. `get_key`: the device's vkGetPipelineKeyKHR, where
+	// the dispatcher's is not its own (a trial device's: vulkanWindow.cpp).
+	static std::string Signature(vk::Device device, const std::string& device_signature, PFN_vkGetPipelineKeyKHR get_key = nullptr);
+	// All of it but that key.
+	static std::string SignatureOfDevice(const std::string& device_signature);
+	// The signature the store at `path` was saved with; empty: no store there.
+	static std::string SavedSignature(const std::filesystem::path& path);
 	// The driver's key of a pipeline (a Vk*PipelineCreateInfo); false when it gives none.
 	static bool PipelineKey(vk::Device device, const void* create_info, Key& key);
 	~PipelineBinaries();

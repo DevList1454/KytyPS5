@@ -27,6 +27,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/pipeline/moduleStore.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
+#include "graphics/host_gpu/renderer/pipeline/pipelineKeyIds.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "local/anti-lag.h"
@@ -54,6 +55,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -171,6 +173,35 @@ static void AddSecondaryExtensions(const std::vector<vk::ExtensionProperties>& a
 		extensions.push_back(VK_KHR_MAINTENANCE_7_EXTENSION_NAME);
 	else
 		std::printf("Vulkan maintenance7 (KYTY_WEAVE_SECONDARIES): not offered by this device; the weave's strands replay\n");
+}
+
+// VK_EXT_shader_module_identifier, by which stored pipelines are found without their SPIR-V (pipelineKeyIds.h): wherever
+// the driver has it, with pipeline binaries and where the weave will run. KYTY_PIPELINE_KEY_IDS=0: not asked for, the
+// device as without it. DeviceForStores checks the device made with it.
+static void AddModuleIdentifierExtension(vk::PhysicalDevice physical_device, const std::vector<vk::ExtensionProperties>& available,
+                                         std::vector<const char*>& extensions, GraphicContext& graphics) {
+	graphics.module_identifiers_enabled = false;
+	const char* set                     = std::getenv("KYTY_PIPELINE_KEY_IDS");
+	if (set != nullptr && *set != '\0' && std::strtoll(set, nullptr, 10) == 0)
+		return PipelineKeyIds::Off("KYTY_PIPELINE_KEY_IDS=0");
+	if (!Weave::Predicted()) return PipelineKeyIds::Off("the weave is off");
+	if (!HasExtension(extensions, VK_KHR_PIPELINE_BINARY_EXTENSION_NAME))
+		return PipelineKeyIds::Off("the driver has no pipeline binaries, or KYTY_PIPELINE_BINARIES=0");
+	// (The statistics' second pipeline is compiled from the create info of the first, which then holds no SPIR-V.)
+	if (std::getenv("KYTY_PIPELINE_STATS") != nullptr) return PipelineKeyIds::Off("KYTY_PIPELINE_STATS is set");
+	if (!HasExtension(available, VK_EXT_SHADER_MODULE_IDENTIFIER_EXTENSION_NAME))
+		return PipelineKeyIds::Off("the driver has no VK_EXT_shader_module_identifier");
+	vk::PhysicalDeviceShaderModuleIdentifierFeaturesEXT identifier {};
+	vk::PhysicalDeviceVulkan13Features                  features13 {};
+	vk::PhysicalDeviceFeatures2                         features {};
+	features13.pNext = &identifier;
+	features.pNext   = &features13;
+	physical_device.getFeatures2(&features);
+	if (identifier.shaderModuleIdentifier != VK_TRUE || features13.pipelineCreationCacheControl != VK_TRUE)
+		return PipelineKeyIds::Off("the GPU gives no shader module identifiers");
+	if (!HasExtension(extensions, VK_EXT_SHADER_MODULE_IDENTIFIER_EXTENSION_NAME))
+		extensions.push_back(VK_EXT_SHADER_MODULE_IDENTIFIER_EXTENSION_NAME);
+	graphics.module_identifiers_enabled = true;
 }
 
 // VK_NV_copy_memory_indirect for the upload prologues' copies (one command for a submission's, by device address).
@@ -923,7 +954,8 @@ static void VulkanInitSubgroupSizeControl(vk::PhysicalDevice physical_device,
 static vk::Device VulkanCreateDevice(vk::PhysicalDevice physical_device, const VulkanExtensions& r,
                                      uint32_t                        queue_family,
                                      const std::vector<const char*>& device_extensions,
-                                     GraphicContext& graphics, vk::SurfaceKHR surface = nullptr) {
+                                     GraphicContext& graphics, vk::SurfaceKHR surface = nullptr,
+                                     PFN_vkCreateDevice trial = nullptr) {
 	EXIT_IF(physical_device == nullptr);
 	EXIT_IF(queue_family == static_cast<uint32_t>(-1));
 
@@ -1446,6 +1478,12 @@ static vk::Device VulkanCreateDevice(vk::PhysicalDevice physical_device, const V
 		extended_dynamic_state.pNext                = const_cast<void*>(create_info.pNext);
 		create_info.pNext                           = &extended_dynamic_state;
 	}
+	vk::PhysicalDeviceShaderModuleIdentifierFeaturesEXT module_identifier {};
+	if (graphics.module_identifiers_enabled) {
+		module_identifier.shaderModuleIdentifier = VK_TRUE;
+		module_identifier.pNext                  = const_cast<void*>(create_info.pNext);
+		create_info.pNext                        = &module_identifier;
+	}
 	create_info.flags                   = {};
 	create_info.pQueueCreateInfos       = queue_create_infos.data();
 	create_info.queueCreateInfoCount    = queue_create_count;
@@ -1458,6 +1496,13 @@ static vk::Device VulkanCreateDevice(vk::PhysicalDevice physical_device, const V
 	VkPhysicalDeviceAntiLagFeaturesAMD anti_lag {};
 	AntiLag::ChainFeature(physical_device, device_extensions, create_info, anti_lag);
 	// (Frame generation's device creation reserves host address space below 1 TiB: the range kept free for it, issue #45.)
+	// (`trial`: TrialForStores' device, made by the loader's own function; nothing is set up for it.)
+	if (trial != nullptr) {
+		VkDevice made = VK_NULL_HANDLE;
+		const auto refused = trial(static_cast<VkPhysicalDevice>(physical_device),
+		                           reinterpret_cast<const VkDeviceCreateInfo*>(&create_info), nullptr, &made) != VK_SUCCESS;
+		return refused ? vk::Device {} : vk::Device(made);
+	}
 	LibKernel::Memory::ReleaseFrameGenAddressHole();
 	auto result = physical_device.createDevice(&create_info, nullptr, &device);
 	if (result != vk::Result::eSuccess) {
@@ -1691,6 +1736,119 @@ static void VulkanCheckInstanceVersion() {
 		     VK_VERSION_MINOR(VULKAN_TARGET_API_VERSION), VK_VERSION_MAJOR(version),
 		     VK_VERSION_MINOR(version), VK_VERSION_PATCH(version));
 	}
+}
+
+// A device with VK_EXT_shader_module_identifier (AddModuleIdentifierExtension), kept only where this PC's pipeline stores
+// open on it: their signature holds the driver's global pipeline key, which may take the extensions enabled, and the stores
+// were made on a device without this one (the precompile's, an earlier version's). Where the saved signature differs, a
+// second device is made beside it without the extension and kept if the signature is that one's: the stores open, the keys
+// come from the SPIR-V. Neither's: a store out of date already, the first device kept. (Nothing is made on a device before
+// this returns; the dispatcher holds the returned one's functions.)
+static vk::Device DeviceForStores(const vk::Device first, const VulkanExtensions& r, uint32_t queue_family,
+                                  const std::vector<const char*>& extensions, GraphicContext& graphics, vk::SurfaceKHR surface) {
+	const auto get_device_proc = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+	graphics.device            = first;
+	VULKAN_HPP_DEFAULT_DISPATCHER.init(first);
+	if (!graphics.module_identifiers_enabled) return first;
+	const auto saved = PipelineCache::SavedStoreSignature(graphics);
+	const auto own   = PipelineCache::StoreSignature(graphics, first);
+	if (saved.empty() || own.empty() || saved == own) return first;
+	std::printf("Pipeline keys: this PC's pipeline store is not signed as this device: a device without "
+	            "VK_EXT_shader_module_identifier tried\n");
+	std::vector<const char*> without;
+	for (const auto* extension: extensions) {
+		if (strcmp(extension, VK_EXT_SHADER_MODULE_IDENTIFIER_EXTENSION_NAME) != 0) without.push_back(extension);
+	}
+	graphics.module_identifiers_enabled = false;
+	const auto second = VulkanCreateDevice(graphics.physical_device, r, queue_family, without, graphics, surface);
+	bool       opens  = false;
+	if (second) {
+		graphics.device = second;
+		VULKAN_HPP_DEFAULT_DISPATCHER.init(second);
+		opens = saved == PipelineCache::StoreSignature(graphics, second);
+	}
+	// (Each destroyed by its own function.)
+	if (const auto unused = static_cast<VkDevice>(opens ? first : second); unused != VK_NULL_HANDLE) {
+		const auto destroy = reinterpret_cast<PFN_vkDestroyDevice>(get_device_proc(unused, "vkDestroyDevice"));
+		if (destroy != nullptr) destroy(unused, nullptr);
+	}
+	if (opens) {
+		PipelineKeyIds::Off("this PC's pipeline store opens only on a device without VK_EXT_shader_module_identifier");
+		return second;
+	}
+	std::printf("Pipeline keys: the store is signed as neither (out of date): the device with the extension kept\n");
+	graphics.module_identifiers_enabled = true;
+	graphics.device                     = first;
+	VULKAN_HPP_DEFAULT_DISPATCHER.init(first);
+	if (HasExtension(extensions, VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) DeviceFault::Enable(first, get_device_proc);
+	return first;
+}
+
+// DeviceForStores' check where every call goes through NVIDIA's Streamline (DLSS): its library is the Vulkan loader then, and
+// may not take a second device. So a short trial device answers first, made and destroyed through vulkan-1.dll itself, with
+// what the real one asks for; the real one is made once, with the extension only where the trial opened the stores.
+struct StoreTrial {
+	std::string saved, signature; // the stores' (empty: none, no trial made) and the trial device's
+	const char* failed = nullptr; // why the trial gave no answer
+	double      ms     = 0.0;
+};
+
+static StoreTrial TrialForStores(const VulkanExtensions& r, uint32_t queue_family, std::vector<const char*>& extensions,
+                                 GraphicContext& graphics, vk::SurfaceKHR surface) {
+	StoreTrial trial;
+	if (!graphics.module_identifiers_enabled) return trial;
+	trial.saved = PipelineCache::SavedStoreSignature(graphics);
+	if (trial.saved.empty()) return trial;
+	const auto begin = std::chrono::steady_clock::now();
+#if defined(_WIN32)
+	const HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
+	const auto    create =
+	    loader == nullptr ? nullptr : reinterpret_cast<PFN_vkCreateDevice>(reinterpret_cast<void*>(GetProcAddress(loader, "vkCreateDevice")));
+	const auto get = loader == nullptr ? nullptr
+	                                   : reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+	                                         reinterpret_cast<void*>(GetProcAddress(loader, "vkGetDeviceProcAddr")));
+	if (create == nullptr || get == nullptr) {
+		trial.failed = "no vulkan-1.dll";
+	} else if (const auto device = static_cast<VkDevice>(
+	               VulkanCreateDevice(graphics.physical_device, r, queue_family, extensions, graphics, surface, create));
+	           device == VK_NULL_HANDLE) {
+		trial.failed = "the device refused";
+	} else {
+		const auto key     = reinterpret_cast<PFN_vkGetPipelineKeyKHR>(get(device, "vkGetPipelineKeyKHR"));
+		const auto destroy = reinterpret_cast<PFN_vkDestroyDevice>(get(device, "vkDestroyDevice"));
+		if (key != nullptr) trial.signature = PipelineCache::StoreSignature(graphics, device, key);
+		if (destroy != nullptr) destroy(device, nullptr);
+		if (trial.signature.empty() || destroy == nullptr) trial.failed = "the trial device gave no key, or could not be destroyed";
+	}
+#else
+	trial.failed = "Windows only";
+#endif
+	trial.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+	if (trial.failed == nullptr && trial.signature == trial.saved) return trial;
+	graphics.module_identifiers_enabled = false;
+	for (auto extension = extensions.begin(); extension != extensions.end(); ++extension) {
+		if (strcmp(*extension, VK_EXT_SHADER_MODULE_IDENTIFIER_EXTENSION_NAME) != 0) continue;
+		extensions.erase(extension);
+		break;
+	}
+	PipelineKeyIds::Off(trial.failed != nullptr ? "Streamline: the trial device gave no answer"
+	                                            : "Streamline: this PC's pipeline store did not open with VK_EXT_shader_module_identifier");
+	return trial;
+}
+
+// The real device after its trial: its signature compared too. One that is not the trial's ends the identifiers' use; the
+// device stays.
+static void CheckAfterTrial(const StoreTrial& trial, GraphicContext& graphics) {
+	if (trial.saved.empty()) return;
+	const bool with = graphics.module_identifiers_enabled;
+	const auto real = PipelineCache::StoreSignature(graphics, static_cast<VkDevice>(graphics.device));
+	std::printf("Pipeline keys: under Streamline, the pipeline store tried on a device of its own first (%.1f ms): %s; the device "
+	            "made %s VK_EXT_shader_module_identifier, the store %s on it\n",
+	            trial.ms, trial.failed != nullptr ? trial.failed : with ? "it opens" : "it does not open",
+	            with ? "with" : "without", real == trial.saved ? "opens" : with ? "does not open" : "does not open either (out of date)");
+	if (!with || real == trial.signature) return;
+	graphics.module_identifiers_enabled = false;
+	PipelineKeyIds::Off("Streamline: the device is not signed as its trial");
 }
 
 void WindowContext::CreateVulkan() {
@@ -1957,6 +2115,7 @@ void WindowContext::CreateVulkan() {
 		}
 		AddPipelineBinaryExtensions(available_extensions, device_extensions);
 		AddSecondaryExtensions(available_extensions, device_extensions);
+		AddModuleIdentifierExtension(graphic_ctx.physical_device, available_extensions, device_extensions, graphic_ctx);
 		AddCopyMemoryIndirectExtension(available_extensions, device_extensions);
 		AntiLag::AddDeviceExtension(available_extensions, device_extensions); // (KYTY_LOW_LATENCY)
 		// KYTY_FSR4=1 (Linux): the extensions AMD's FSR 4 shaders and Vulkan backend use (fsr4-linux.h).
@@ -2003,6 +2162,9 @@ void WindowContext::CreateVulkan() {
 
 	// (Streamline's own answer whether DLSS-G can run here, asked before the device: the refusal below gives it.)
 	const std::string frame_gen_problem = FrameGen::SupportProblem(graphic_ctx.physical_device);
+	const bool streamline = FrameGen::ThroughStreamline();
+	StoreTrial trial;
+	if (streamline) trial = TrialForStores(r, queue_family, device_extensions, graphic_ctx, surface);
 	graphic_ctx.device = VulkanCreateDevice(graphic_ctx.physical_device, r, queue_family,
 	                                        device_extensions, graphic_ctx, surface);
 	if (graphic_ctx.device == nullptr) {
@@ -2015,7 +2177,13 @@ void WindowContext::CreateVulkan() {
 		}
 		EXIT("Could not create device");
 	}
-	VULKAN_HPP_DEFAULT_DISPATCHER.init(graphic_ctx.device);
+	if (streamline) {
+		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphic_ctx.device);
+		CheckAfterTrial(trial, graphic_ctx);
+	} else {
+		graphic_ctx.device = DeviceForStores(graphic_ctx.device, r, queue_family, device_extensions, graphic_ctx, surface);
+	}
+	PipelineKeyIds::OnDevice(graphic_ctx);
 	AntiLag::OnDevice(graphic_ctx.device);
 	FrameGen::BypassCommandHooks(graphic_ctx.device);
 #ifdef KYTY_LOCAL_VULKAN_RECORDING

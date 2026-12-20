@@ -77,6 +77,9 @@ struct GraphicContext {
 	// device has it, so a render pass may hold its own commands and secondaries both (the weave's whole strands, recorded
 	// by their workers).
 	bool                               maintenance7_enabled                  = false;
+	// VK_EXT_shader_module_identifier is enabled (the window's device, where the weave will run): stored pipelines are
+	// found by their shaders' identifiers (pipelineKeyIds.h).
+	bool                               module_identifiers_enabled            = false;
 	// VK_NV_copy_memory_indirect: an upload prologue's copies are one command (BufferCache::UploadDirtyRanges).
 	bool                               copy_memory_indirect_enabled          = false;
 	// KYTY_PIPELINE_STATS (diagnostic): VK_KHR_pipeline_executable_properties, the driver's statistics of pipelines.

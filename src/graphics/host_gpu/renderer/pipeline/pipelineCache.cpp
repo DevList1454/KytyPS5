@@ -670,6 +670,7 @@ struct PipelineCache::ProgramCache {
 		size_t                                       spirv_bytes  = 0;
 		uint64_t                                     spirv_hash   = 0; // XXH3 of the SPIR-V (NotePipelineKeyModule)
 		bool                                         cached       = false; // from the prefetch cache: checked before use
+		PipelineKeyIds::Identifier                   identifier;           // of that SPIR-V, where it was in memory (not in the file)
 	};
 
 	// A table mode permutation a compile worker translates (Get): the next Get of its specialization and push data
@@ -1882,9 +1883,12 @@ struct PipelineCache::ProgramCache {
 		}
 		return XXH3_64bits(spirv.data(), bytes) == module.spirv_hash;
 	}
-	bool CachedModuleIntact(const PrefetchedModule& module) {
+	// (Its identifier taken from the bytes checked: its first pipeline need not read them again.)
+	bool CachedModuleIntact(PrefetchedModule& module) {
 		std::vector<uint32_t> spirv;
-		return ReadCachedSpirv(prefetch->spill, module, spirv);
+		if (!ReadCachedSpirv(prefetch->spill, module, spirv)) return false;
+		module.identifier = PipelineKeyIds::Of(spirv);
+		return true;
 	}
 
 	// A plan the cache holds, read back and checked; `linear`: whether it had a linear SRT plan (left to the caller).
@@ -2341,7 +2345,7 @@ struct PipelineCache::ProgramCache {
 				if (!LocalPlatform::WriteScratchFile(p.spill, offset, data, stored)) continue;
 				group.modules.push_back({std::move(record.specialization), std::move(result.program).TakeCompiledInfo(),
 				                         offset, result.spirv.size(), compressed ? stored : 0,
-				                         XXH3_64bits(result.spirv.data(), bytes)});
+				                         XXH3_64bits(result.spirv.data(), bytes), false, PipelineKeyIds::Of(result.spirv)});
 				ShaderRecompiler::RecycleSpirv(std::move(result.spirv));
 			} catch (const Common::RecoverableExit&) {
 			}
@@ -2561,7 +2565,7 @@ struct PipelineCache::ProgramCache {
 		const auto bytes  = place.spirv_words * sizeof(uint32_t);
 		const auto module = ModuleStore::AddFrom(file, place.spirv_offset,
 		                                         static_cast<uint32_t>(place.spirv_bytes != 0 ? place.spirv_bytes : bytes),
-		                                         static_cast<uint32_t>(place.spirv_words), place.spirv_bytes != 0);
+		                                         static_cast<uint32_t>(place.spirv_words), place.spirv_bytes != 0, place.identifier);
 		if (module == nullptr) return nullptr;
 		if (SlowLog::Threshold() > 0.0) {
 			std::printf("MODULE %s hash=0x%016llx spirv=%016llx\n", StageName(options.stage),
@@ -3386,6 +3390,7 @@ struct PipelineCache::ProgramCache {
 			if (linear == (plan.linear_srt != nullptr)) job.spilled = {cache.file, listed.plan.offset, listed.plan.bytes, listed.plan.raw};
 			else (void)SpillPlanBytes(plan, job.spilled);
 		}
+		module->identifier = PipelineKeyIds::Of(spirv);
 		job.module = StoredModule(cache.file, options, *module);
 		if (job.module == nullptr) job.module = CreateModule(device, options, spirv);
 		job.plan                  = std::move(plan);
@@ -3431,6 +3436,7 @@ struct PipelineCache::ProgramCache {
 		place.spirv_words  = spirv.size();
 		place.spirv_bytes  = compressed ? stored : 0;
 		place.spirv_hash   = XXH3_64bits(spirv.data(), bytes);
+		place.identifier   = PipelineKeyIds::Of(spirv);
 		if (!LocalPlatform::WriteScratchFile(cache.file, place.spirv_offset,
 		                                     compressed ? static_cast<const void*>(packed.data()) : spirv.data(), stored))
 			return nullptr;
@@ -4594,6 +4600,7 @@ void PipelineCache::ReportSession() {
 	                 m_program_cache->render_translations, m_program_cache->render_translate_ms, m_render_pipelines,
 	                 m_render_pipeline_ms);
 	ReportStaticStore();
+	PipelineCacheLog("{}", PipelineKeyIds::Summary());
 	if (m_played != nullptr) m_played->Report();
 	if (const auto kept = g_pipeline_evictions.kept.load(); kept != 0) {
 		PipelineCacheLog("Pipelines out of video memory while idle: {} evicted of {} that could be, {} made again ({:.0f} ms, at "
@@ -4665,6 +4672,7 @@ void PipelineCache::ReportObjects(uint64_t id) const {
 	            static_cast<unsigned long long>(m_program_cache->render_translations), m_program_cache->render_translate_ms,
 	            static_cast<unsigned long long>(m_render_pipelines), m_render_pipeline_ms,
 	            m_program_cache->warm_phase.load(std::memory_order_relaxed));
+	PipelineKeyIds::ReportLive(id, prefetch ? prefetch->claimed : size_t {0}, 0);
 }
 
 PipelineCache::PipelineCache(GraphicContext& graphics)
@@ -5423,7 +5431,7 @@ static std::filesystem::path StaticBinariesPath() {
 	return std::filesystem::path("_PipelineCache") / "static" / (PipelineCacheGameId() + ".binaries");
 }
 
-static std::string StaticBinariesSignature(GraphicContext& graphics) {
+static std::string StaticBinariesDevice(const GraphicContext& graphics) {
 	const auto& properties = graphics.GetPhysicalDeviceProperties();
 	auto        device     = ShaderInputDeviceSignature(properties);
 #ifdef _WIN32
@@ -5433,7 +5441,11 @@ static std::string StaticBinariesSignature(GraphicContext& graphics) {
 	constexpr uint32_t AmdVendor = 0x1002u;
 	if (properties.vendorID == AmdVendor) device += " made-as-kyty_emulator";
 #endif
-	return PipelineBinaries::Signature(graphics.device, device);
+	return device;
+}
+
+static std::string StaticBinariesSignature(GraphicContext& graphics) {
+	return PipelineBinaries::Signature(graphics.device, StaticBinariesDevice(graphics));
 }
 
 // Without pipeline binaries: each pipeline's own pipeline cache data (pipelineCacheBlobs.h), read when it is needed,
@@ -5452,6 +5464,39 @@ static std::filesystem::path StaticBlobsPath() {
 
 static std::string StaticBlobsSignature(const vk::PhysicalDeviceProperties& properties) {
 	return "KytyPCBlobs1" + ShaderInputDeviceSignature(properties);
+}
+
+// The driver cache's key where the launcher gives none (InitializeDriverCache).
+static constexpr const char* DefaultDriverCacheKey = "1f3c29b70e536c8f5a5e812e793b33ac2eb6858b4810ed98ca2a51b9fa5eed97";
+
+std::string PipelineCache::StoreSignature(const GraphicContext& graphics, vk::Device device, PFN_vkGetPipelineKeyKHR get_key) {
+	return PipelineBinaries::Signature(device, StaticBinariesDevice(graphics), get_key);
+}
+
+std::string PipelineCache::SavedStoreSignature(const GraphicContext& graphics) {
+	const auto title = PipelineCacheTitleId();
+	if (title.empty()) return {};
+	const auto device = PipelineBinaries::SignatureOfDevice(StaticBinariesDevice(graphics)); // (all but the global key)
+	std::vector<std::filesystem::path> stores;
+	const char* static_store = std::getenv("KYTY_STATIC_PIPELINE_CACHE");
+	if (static_store == nullptr || std::string_view(static_store) != "0") stores.push_back(StaticBinariesPath());
+	// (The played pipelines' files: beside the driver cache, as InitializeDriverCache places them.)
+	const char* key    = std::getenv("KYTY_DRIVER_CACHE_KEY");
+	const auto  name   = std::string_view(key != nullptr ? key : DefaultDriverCacheKey);
+	auto        folder = std::filesystem::path("_PipelineCache");
+	if (!name.empty()) folder = folder / "local" / name;
+	const char*     played = std::getenv("KYTY_PLAYED_PIPELINES");
+	std::error_code error;
+	if (played == nullptr || std::string_view(played) != "0") {
+		for (const auto& entry: std::filesystem::directory_iterator(folder, error)) {
+			const auto file = Common::PathToString(entry.path().filename());
+			if (file.starts_with(title + ".played.") && file.ends_with("binaries")) stores.push_back(entry.path());
+		}
+	}
+	for (const auto& store: stores) {
+		if (auto saved = PipelineBinaries::SavedSignature(store); saved.starts_with(device)) return saved;
+	}
+	return {};
 }
 
 // (As InitializeStaticCache takes them: none of the store's files, all.)
@@ -5609,7 +5654,7 @@ void PipelineCache::InitializeDriverCache() {
 	// alone. Keyed by the executable, every update compiled the ~3700 warmup pipelines again (2-2.5 minutes); it also
 	// enables the shader warmup, which a modified source tree runs without otherwise. KYTY_DRIVER_CACHE_KEY: another.
 	const char* cache_key = std::getenv("KYTY_DRIVER_CACHE_KEY");
-	if (cache_key == nullptr) cache_key = "1f3c29b70e536c8f5a5e812e793b33ac2eb6858b4810ed98ca2a51b9fa5eed97";
+	if (cache_key == nullptr) cache_key = DefaultDriverCacheKey;
 	if (*cache_key != '\0') {
 		if (!IsBinaryDriverCacheKey(cache_key)) {
 			PipelineCacheLog("Vulkan pipeline cache: disabled (invalid executable fingerprint)");

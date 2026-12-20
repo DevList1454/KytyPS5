@@ -189,6 +189,12 @@ public:
 	// precompile's stamp; all without a store), before the device is made: the emulator enables the pixel interlock's
 	// extension only where the store's translation may use it (vulkanWindow.cpp).
 	static uint32_t StaticStoreFeatures();
+	// What the pipeline stores opened on this device are signed with (PipelineBinaries::Signature: the GPU, the driver and
+	// its global pipeline key); and what this PC's are: the static store's, else the played pipelines', of this GPU and
+	// driver (empty: none). A store opens where the two are equal (vulkanWindow.cpp DeviceForStores). `get_key`:
+	// PipelineBinaries::Signature's. The saved one is read before any device is made.
+	static std::string StoreSignature(const GraphicContext& graphics, vk::Device device, PFN_vkGetPipelineKeyKHR get_key = nullptr);
+	static std::string SavedStoreSignature(const GraphicContext& graphics);
 
 	// A pipeline no cache holds, compiled without optimization so its draw or dispatch need not wait:
 	// a worker compiles the optimized one, which then replaces it (PromoteOptimized).
