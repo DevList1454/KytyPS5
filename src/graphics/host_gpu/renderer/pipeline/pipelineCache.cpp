@@ -2110,12 +2110,15 @@ struct PipelineCache::ProgramCache {
 		auto& p = *prefetch;
 		while (!p.stop.load(std::memory_order_relaxed)) {
 			// The recorded programs after those the game met first.
-			if (auto* group = p.Followed()) {
-				if (RunGroup(p, *group)) p.followed.fetch_add(1, std::memory_order_relaxed);
+			auto* met = p.Followed();
+			if (met == nullptr) {
+				if (worker >= p.gentle_threads && p.next.load(std::memory_order_relaxed) >= p.recorded_groups) break;
+				met = WaitForMemory(p); // (one that came up in the wait first)
+			}
+			if (met != nullptr) {
+				if (RunGroup(p, *met)) p.followed.fetch_add(1, std::memory_order_relaxed);
 				continue;
 			}
-			if (worker >= p.gentle_threads && p.next.load(std::memory_order_relaxed) >= p.recorded_groups) break;
-			if (WaitForMemory(p)) continue; // (a program play just met first)
 			const size_t n = p.next.fetch_add(1, std::memory_order_relaxed);
 			if (n >= p.groups.size()) break;
 			auto& group = *p.groups[n];
@@ -2151,8 +2154,10 @@ struct PipelineCache::ProgramCache {
 	// While the PC has less physical memory left than KYTY_PREFETCH_MIN_AVAIL_MB (default 1024 MiB), the prefetch makes
 	// none of the programs play has not met (they are for later): its translations, SPIR-V and plan file add to the paging
 	// the PC is doing then, the game loading beside it on 16 GB (issue #50: a bug check 0x1A in a protection change of the
-	// game's memory, while a level loaded with the prefetch translating 20,000 programs). True when one play met came up.
-	static bool WaitForMemory(Prefetch& p) {
+	// game's memory, while a level loaded with the prefetch translating 20,000 programs). Returns the group play met that
+	// came up meanwhile, the caller's to translate (Followed gives a window's program only once), or
+	// null once there is memory again.
+	static Prefetch::Group* WaitForMemory(Prefetch& p) {
 		static const uint64_t minimum = [] {
 			const char* value = std::getenv("KYTY_PREFETCH_MIN_AVAIL_MB");
 			return (value != nullptr && *value != '\0' ? std::strtoull(value, nullptr, 10) : uint64_t {1024}) << 20u;
@@ -2166,10 +2171,10 @@ struct PipelineCache::ProgramCache {
 				PipelineCacheLog("Shader prefetch: waits, {} MiB of physical memory left (below {} MiB)", available >> 20u,
 				                 minimum >> 20u);
 			waited = true;
-			if (p.Followed() != nullptr) return true;
+			if (auto* met = p.Followed()) return met;
 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
 		}
-		return false;
+		return nullptr;
 	}
 
 	// The group translated here unless another thread took it.
