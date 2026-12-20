@@ -351,6 +351,21 @@ public:
 	// A program entry that still holds its warm code is compared on the code copied before the lock only (params.code_unread
 	// clear), the entry left as it is; not copied, or another code: empty.
 	static inline thread_local bool t_find_only = false;
+	// KYTY_TABLE_NEEDED_ONLY (live table_needed_only; 1 with the weave, 0: off, the path before it): a table program is asked
+	// for only where what it is for will use it: not for a stand-in texture bound while the real one loads (table-further.h).
+	[[nodiscard]] static bool TableNeededOnly();
+	// (KYTY_TABLE_NEEDED_ONLY, the GPU thread's) What such a lookup in table mode says of a program it did not find, next to
+	// `want`, another table program of the same source (a dispatch pair's own); left as it is where the lookup failed before
+	// it could tell, or the program is refused in table mode. `form`, the program by its specialization's hash; `flat`: it
+	// binds a flat texture where the code declares a volume and `want` has one there (or the reverse); `images`: its images
+	// are not `want`'s, so the image words it was asked for with are none `want` is ever used with.
+	struct TableMiss {
+		const void* want    = nullptr;
+		uint64_t    form    = 0;
+		bool        flat    = false;
+		bool        images  = false;
+	};
+	static inline thread_local TableMiss* t_table_miss = nullptr;
 	// KYTY_SPEC_PAIR_PUSH_FIT: this thread's last table-mode GetGraphicsPrograms returned the retry's pair (the pixel
 	// program's reduced form); its caller marks the pair (TablePair::push_fit, spec_pair_push_fit_draws_n).
 	static inline thread_local bool t_push_fit_taken = false;

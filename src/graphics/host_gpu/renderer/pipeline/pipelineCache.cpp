@@ -584,6 +584,11 @@ static bool TableFormatIndexOn() {
 	return value >= 0 ? value != 0 : ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4;
 }
 
+bool PipelineCache::TableNeededOnly() {
+	static auto& on = LiveSwitch::FindBase("table_needed_only");
+	return on.load(std::memory_order_relaxed) != 0;
+}
+
 // KYTY_TABLE_DEAD_USER_DATA (live table_dead_user_data; mode-toggle.h: on under KYTY_SPECULATE=4, off otherwise): a
 // table mode translation whose user data do not fit the push constants laid out again without the registers only
 // handles the table module emits nothing for read (IR::AllocateBindings). Read where a table translation is asked for
@@ -2851,6 +2856,40 @@ struct PipelineCache::ProgramCache {
 		if (index != LocalShaderWarmup::NoShader) recorded_programs[found.handle.id] = index;
 	}
 
+	// (KYTY_TABLE_NEEDED_ONLY) A find-only lookup of `specialization` found no program of `entry`: PipelineCache::TableMiss
+	// filled where the caller asked for it. Returns the empty program that lookup gives.
+	ShaderProgram NoteTableMiss(std::unordered_map<ProgramKey, SourceEntry, ProgramKeyHash>::const_iterator entry, bool table_mode,
+	                            const ShaderRecompiler::IR::ResourceSpecialization& specialization) const {
+		auto* const miss = PipelineCache::t_table_miss;
+		if (miss == nullptr || !table_mode || entry == programs.end()) return {};
+		std::vector<uint32_t> words; // (field by field: the structures have padding)
+		words.reserve(specialization.buffers.size() * 4 + specialization.images.size() * 10 + 1);
+		words.push_back(static_cast<uint32_t>(specialization.buffers.size()));
+		for (const auto& buffer: specialization.buffers)
+			words.insert(words.end(), {buffer.packed_stride, static_cast<uint32_t>(buffer.descriptor_format), buffer.descriptor_swizzle,
+			                           uint32_t {buffer.byte_base_offset}});
+		for (const auto& image: specialization.images)
+			words.insert(words.end(), {static_cast<uint32_t>(image.numeric_class), static_cast<uint32_t>(image.dimension), image.mip_count,
+			                           static_cast<uint32_t>(image.conversion_format), image.shader_swizzle, image.indirect_root,
+			                           image.indirect_mapping_offset, image.indirect_search_iterations, uint32_t {image.cube},
+			                           uint32_t {image.fmask}});
+		miss->form = XXH3_64bits(words.data(), words.size() * sizeof(uint32_t));
+		const Permutation* want = nullptr;
+		for (const auto& candidate: entry->second.permutations)
+			if (&candidate.program == miss->want) want = &candidate;
+		if (want == nullptr) return {};
+		miss->images = specialization.images != want->specialization.images;
+		// (The plan's image keeps the dimension the code declares: MaterializeResources.)
+		constexpr auto Volume   = ShaderRecompiler::Decoder::ImageDimension::Dim3D;
+		const auto&    declared = entry->second.resource_plan.info.images;
+		const auto&    own      = want->specialization.images;
+		for (size_t i = 0; i < specialization.images.size() && i < own.size() && i < declared.size(); ++i) {
+			const bool volume = specialization.images[i].dimension == Volume;
+			if (volume != (own[i].dimension == Volume) && volume != (declared[i].dimension == Volume)) miss->flat = true;
+		}
+		return {};
+	}
+
 	// KYTY_SPEC_PIPECACHE_SPLIT (Get's translation on the GPU thread, normal mode; `split` held by this thread, the
 	// specialization of a known program materialized under it): the program built with `split` released, as the locked
 	// build makes it: TranslateProgram; for a new program its plan (ExtractResourcePlan) and its materialization over this
@@ -3200,7 +3239,7 @@ struct PipelineCache::ProgramCache {
 		// is not.)
 		const bool find_only  = PipelineCache::g_find_only_users.load(std::memory_order_relaxed) != 0 && PipelineCache::t_find_only;
 		const bool adopt_only = find_only && PipelineCache::t_adopt_only;
-		if (find_only && !adopt_only) return {};
+		if (find_only && !adopt_only) return NoteTableMiss(entry, table_mode, table_specialization);
 		// (A guest word this lookup, or the pixel program's before it, could not read made the specialization of a zero:
 		// nothing is adopted for it; the caller refuses the draw as a read.)
 		if (adopt_only && PipelineCache::t_no_fault_failed) return {};
@@ -4844,7 +4883,8 @@ void PipelineCache::ReportObjects(uint64_t id) const {
 	            "replaced_unoptimized=%zu optimizing=%zu programs=%zu jit_bytes=%zu stored_modules=%llu stored_spirv_mib=%llu "
 	            "store_file_mib=%llu store_loads=%llu store_load_misses=%llu plans_out=%zu plan_reloads=%llu plan_preloads=%llu plan_preload_uses=%llu prefetch_adopted=%zu "
 	            "prefetch_claimed=%zu prefetch_taken=%zu prefetch_take_early=%zu prefetch_finished=%zu prefetch_followed=%zu render_translations=%llu "
-	            "render_translate_ms=%.0f render_pipelines=%llu render_pipeline_ms=%.0f warmup_phase=%u\n",
+	            "render_translate_ms=%.0f render_pipelines=%llu render_pipeline_ms=%.0f warmup_phase=%u "
+	            "table_form_held=%llu table_form_waits=%llu table_form_asked=%llu table_form_settled=%llu\n",
 	            static_cast<unsigned long long>(id), m_graphics_pipelines.size(), m_compute_pipelines.size(), m_pending_graphics_pipelines.size(),
 	            m_pending_compute_pipelines.size(), m_replaced_pipelines.size(), m_optimizing.size(),
 	            m_program_cache->programs.size(), JitArena::Used(), static_cast<unsigned long long>(store.modules),
@@ -4858,7 +4898,11 @@ void PipelineCache::ReportObjects(uint64_t id) const {
 	            prefetch ? prefetch->finished.load() : size_t {0}, prefetch ? prefetch->followed.load() : size_t {0},
 	            static_cast<unsigned long long>(m_program_cache->render_translations), m_program_cache->render_translate_ms,
 	            static_cast<unsigned long long>(m_render_pipelines), m_render_pipeline_ms,
-	            m_program_cache->warm_phase.load(std::memory_order_relaxed));
+	            m_program_cache->warm_phase.load(std::memory_order_relaxed),
+	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormHeld)),
+	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormWaits)),
+	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormAsked)),
+	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormSettled)));
 	PipelineKeyIds::ReportLive(id, prefetch ? prefetch->claimed : size_t {0}, prefetch ? prefetch->claimed_run.load() : size_t {0},
 	                           m_program_cache->recorded_form.load(), m_program_cache->portable_form.load());
 }
@@ -4866,6 +4910,7 @@ void PipelineCache::ReportObjects(uint64_t id) const {
 PipelineCache::PipelineCache(GraphicContext& graphics)
     : m_graphics(graphics), m_program_cache(std::make_unique<ProgramCache>(graphics.device)) {
 	EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread());
+	(void)TableNeededOnly(); // (made here, so a live `set` finds it before its first use)
 	g_live_pipeline_cache          = this;
 	(void)LiveSwitch::FindBase("prefetch_forms"); // (made for the record: PrefetchForms reads the variable itself, once)
 	LiveCounters::g_objects_report = [](uint64_t id) {

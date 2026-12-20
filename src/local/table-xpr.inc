@@ -327,6 +327,8 @@ struct RenderExecutor::TablePair {
 	uint64_t used_frame = 0;
 	// The version of the view the scout evaluates its draws from (Scout::View, TableScoutPublish; 0: none).
 	uint64_t scout_version = 0;
+	// A dispatch's: the further forms its image sets wait for (KYTY_TABLE_NEEDED_ONLY; the GPU thread's).
+	TableFurther::Forms further;
 };
 
 struct RenderExecutor::TableXpr {
@@ -1366,6 +1368,101 @@ bool RenderExecutor::TableCompletePendingImages(TableImageSet& set) {
 	return ok;
 }
 
+// A program lookup that asks for nothing, filling `miss` for a program not in memory (PipelineCache::t_find_only).
+struct TableFindOnly {
+	explicit TableFindOnly(PipelineCache::TableMiss& miss) {
+		PipelineCache::g_find_only_users.fetch_add(1, std::memory_order_relaxed);
+		PipelineCache::t_find_only  = true;
+		PipelineCache::t_table_miss = &miss;
+	}
+	~TableFindOnly() {
+		PipelineCache::t_table_miss = nullptr;
+		PipelineCache::t_find_only  = false;
+		PipelineCache::g_find_only_users.fetch_sub(1, std::memory_order_relaxed);
+	}
+	TableFindOnly(const TableFindOnly&)            = delete;
+	TableFindOnly& operator=(const TableFindOnly&) = delete;
+};
+
+// A dispatch met a further form: whether it waits for it, counted.
+static bool TableFormHeld(TableFurther::Form& form, uint32_t frame) {
+	if (frame != form.frame || form.at_us == 0) TableFurther::Meet(form, frame, TableFurther::NowUs());
+	if (!TableFurther::Holds(form)) return false;
+	LiveCounters::Add(form.wait != nullptr ? LiveCounters::TableFormWaits : LiveCounters::TableFormHeld);
+	return true;
+}
+
+// The table program of a dispatch's image set (TableResolveSet; `words`, the set's key). One in memory as it is. A further
+// form that is not is asked for when TableFurther says so; `held` until then and while it is made: no set this time, and
+// the dispatch takes the normal path. KYTY_TABLE_NEEDED_ONLY off, or a speculation's (it reads its owner's pair only): the
+// plain lookup. Only a form of other images than the pair's own is held by its words: they
+// name the images alone, so one that differs by its buffers shares them with the pair's own dispatches (asked for as before).
+ShaderProgram RenderExecutor::TableDispatchForm(CommandBuffer& buffer, TablePair& pair, ShaderComputeInputInfo& info, uint32_t portable,
+                                                std::span<const uint32_t> words, bool& held) {
+	auto&       pipelines = m_context.GetPipelineCache();
+	const auto& cs        = buffer.GetShaders().GetCs();
+	const auto& sh        = buffer.GetRegisters().GetShaderRegisters();
+	if (Role() != 0 || Spec::Current() != nullptr) return pipelines.GetComputeProgram(cs, sh, info, nullptr, true, portable);
+	if (!PipelineCache::TableNeededOnly()) {
+		if (!pair.further.empty()) pair.further.clear(); // (set to 0 live)
+		return pipelines.GetComputeProgram(cs, sh, info, nullptr, true, portable);
+	}
+	const auto hash  = XXH3_64bits(words.data(), words.size_bytes());
+	const auto frame = static_cast<uint32_t>(m_context.FrameNumber());
+	if (auto* const known = TableFurther::Find(pair.further, hash); known != nullptr && TableFormHeld(*known, frame))
+		return held = true, ShaderProgram {};
+	const bool               threads = info.dispatch_thread_dimensions;
+	PipelineCache::TableMiss miss {.want = pair.programs[0]};
+	ShaderProgram            handle;
+	{
+		const TableFindOnly find_only(miss);
+		handle = pipelines.GetComputeProgram(cs, sh, info, nullptr, true, portable);
+	}
+	if (handle) return TableFurther::Drop(pair.further, hash), handle;
+	if (miss.images) {
+		auto& form = TableFurther::Take(pair.further, miss.form, hash, miss.flat, TableFurther::NowUs());
+		if (TableFormHeld(form, frame)) return held = true, ShaderProgram {};
+		if (form.wait == nullptr) {
+			LiveCounters::Add(LiveCounters::TableFormAsked);
+			if (form.flat) {
+				LiveCounters::Add(LiveCounters::TableFormSettled);
+				static std::atomic<uint32_t> reports {0};
+				if (reports.fetch_add(1, std::memory_order_relaxed) < 64)
+					std::printf("Table: CS 0x%llx (0x%016llx): a flat texture where its code declares a volume, met for %llu ms: its program asked for\n",
+					            static_cast<unsigned long long>(pair.vs), static_cast<unsigned long long>(pair.programs[0]->shader_hash),
+					            static_cast<unsigned long long>(form.met_us / 1000));
+			}
+		}
+	}
+	// The lookup that asks: a job made, or a done one's program taken; one refused in table mode found again.
+	ResetNativeStageInput(info);
+	info.dispatch_thread_dimensions = threads;
+	handle = pipelines.GetComputeProgram(cs, sh, info, nullptr, true, portable);
+	if (!pipelines.TablePending()) {
+		TableFurther::Drop(pair.further, hash);
+	} else if (miss.images) {
+		TableFurther::Take(pair.further, miss.form, hash, miss.flat, TableFurther::NowUs()).wait = pipelines.TableWaiting();
+		LiveCounters::Add(LiveCounters::TableFormWaits);
+		held = true;
+	}
+	return handle;
+}
+
+bool RenderExecutor::TableFormWaits(bool held) const {
+	return held || m_context.GetPipelineCache().TablePending();
+}
+
+void RenderExecutor::TableFormPipelineWaits(TablePair& pair, std::span<const uint32_t> words) {
+	auto waiting = m_context.GetPipelineCache().PipelineWaiting(); // (asked again once it is done)
+	if (!PipelineCache::TableNeededOnly()) {
+		pair.waiting = std::move(waiting);
+		return;
+	}
+	// (The sets that need the form wait, not the pair's others.)
+	const auto hash = XXH3_64bits(words.data(), words.size_bytes());
+	TableFurther::Take(pair.further, hash, hash, false, TableFurther::NowUs()).wait = std::move(waiting);
+}
+
 RenderExecutor::TableImageSet* RenderExecutor::TableResolveSet(CommandBuffer& buffer, TablePair& pair,
                                                                const TableVariant*       variant,
                                                                const NativeXprDrawState* draw_state,
@@ -1708,15 +1805,15 @@ RenderExecutor::TableImageSet* RenderExecutor::TableResolveSet(CommandBuffer& bu
 		// masks; its compute input, programs and pipeline with a TableReset, which moves the epoch.)
 		const bool outside   = unlocked && kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4;
 		if (outside) t_catalog_read->unlock();
-		const auto handle    = pipelines.GetComputeProgram(sh.GetCs(), ctx.GetShaderRegisters(), compute_info, nullptr, true,
-		                                                   *portable0);
+		bool       held      = false; // (KYTY_TABLE_NEEDED_ONLY)
+		const auto handle    = TableDispatchForm(buffer, pair, compute_info, *portable0, words, held);
 		if (outside) relock();
 		PipelineCache::t_no_fault_reads = false;
 		if (spec != nullptr && PipelineCache::t_no_fault_failed) return worker_refuse("worker set: program read");
 		if (unlocked && (CatalogTable() == nullptr || CatalogTable()->epoch != since))
 			return worker_refuse("worker set: catalog changed");
 		if (outside && pair.portable[0] != *held_portable) return worker_refuse("worker set: catalog changed");
-		if (pipelines.TablePending()) return spec != nullptr ? worker_refuse("worker set: program pending") : nullptr;
+		if (TableFormWaits(held)) return spec != nullptr ? worker_refuse("worker set: program pending") : nullptr;
 		if (compute_info.stage.program != pair.programs[0]) {
 			if (spec != nullptr) return worker_refuse("worker set: other specialization");
 			// Another specialization the table way alike (a particle simulation's texture 2D in one emitter and 3D in
@@ -1726,7 +1823,7 @@ RenderExecutor::TableImageSet* RenderExecutor::TableResolveSet(CommandBuffer& bu
 				return refuse("another specialization");
 			set->pipeline = pipelines.TryCreateComputePipeline(compute_info, handle);
 			if (set->pipeline == nullptr) {
-				pair.waiting = pipelines.PipelineWaiting(); // (asked again once it is done)
+				TableFormPipelineWaits(pair, words);
 				return nullptr;
 			}
 			set->program = other;

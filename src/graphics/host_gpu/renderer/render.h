@@ -666,6 +666,12 @@ private:
 	[[nodiscard]] bool           TableSetProven(const TableImageSet& set) const;
 	void                         TableRuns(TablePair& pair);
 	void                         TableReset(TablePair& pair);
+	// (KYTY_TABLE_NEEDED_ONLY) The table program of a dispatch's image set, one that is not the pair's own asked for as
+	// table-further.h says (`held`: not yet, or being made); whether the set waits for it; and for its pipeline.
+	ShaderProgram                TableDispatchForm(CommandBuffer& buffer, TablePair& pair, ShaderComputeInputInfo& info, uint32_t portable,
+	                                               std::span<const uint32_t> words, bool& held);
+	[[nodiscard]] bool           TableFormWaits(bool held) const;
+	void                         TableFormPipelineWaits(TablePair& pair, std::span<const uint32_t> words);
 	[[nodiscard]] bool           TableEvaluate(TablePair& pair, std::array<std::span<const uint32_t>, 2> user_data);
 	void                         TableGather(const TablePair& pair, std::array<std::span<const uint32_t>, 2> user_data);
 	[[nodiscard]] TableImageSet* TableSet(CommandBuffer& buffer, TablePair& pair, const TableVariant* variant,

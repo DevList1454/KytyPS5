@@ -43,6 +43,7 @@
 #include "frame-gen-hudless.h"
 #include "native-preparation-state.h"
 #include "slow-log.h"
+#include "table-further.h"
 #include "xpr-capture.h"
 #include "speculation-state.h"
 #include "draw-state-observer.h"
