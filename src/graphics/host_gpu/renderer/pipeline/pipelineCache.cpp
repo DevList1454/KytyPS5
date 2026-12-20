@@ -3005,6 +3005,18 @@ struct PipelineCache::ProgramCache {
 		return std::nullopt;
 	}
 
+	// A pair's vertex program, looked up after its pixel program: its push data start where the pixel program's end. While the
+	// pixel program's table translation is pending that is not known, and the vertex program was asked for at the start all the
+	// same: a translation no draw of the pair could use (about one in eight of those asked for coming into one hall of Demon's
+	// Souls), which the pair then waited for too. KYTY_TABLE_NEEDED_ONLY: not asked for until the pixel program is there; the
+	// answer is the pixel program's (Pending, Waiting).
+	ShaderProgram GetVertex(const ShaderParams& params, ShaderVertexInputInfo& input_info, uint32_t& push_data_cursor, bool table_mode,
+	                        uint32_t table_portable) {
+		if (table_mode && Pending() && TableNeededOnly()) [[unlikely]]
+			return LiveCounters::Add(LiveCounters::TableVertexWaits), ShaderProgram {};
+		return Get(params, input_info, push_data_cursor, table_mode, table_portable);
+	}
+
 	template <typename InputInfo>
 	// `table_mode`: the permutation compiled in table mode (ShaderRecompiler::IR::EnterTableMode), empty
 	// when the program does not allow it. `table_reduced` (table mode, KYTY_SPEC_PAIR_PUSH_FIT's retry only): its reduced
@@ -4884,7 +4896,8 @@ void PipelineCache::ReportObjects(uint64_t id) const {
 	            "store_file_mib=%llu store_loads=%llu store_load_misses=%llu plans_out=%zu plan_reloads=%llu plan_preloads=%llu plan_preload_uses=%llu prefetch_adopted=%zu "
 	            "prefetch_claimed=%zu prefetch_taken=%zu prefetch_take_early=%zu prefetch_finished=%zu prefetch_followed=%zu render_translations=%llu "
 	            "render_translate_ms=%.0f render_pipelines=%llu render_pipeline_ms=%.0f warmup_phase=%u "
-	            "table_form_held=%llu table_form_waits=%llu table_form_asked=%llu table_form_settled=%llu\n",
+	            "table_form_held=%llu table_form_waits=%llu table_form_asked=%llu table_form_settled=%llu "
+	            "table_vertex_waits=%llu\n",
 	            static_cast<unsigned long long>(id), m_graphics_pipelines.size(), m_compute_pipelines.size(), m_pending_graphics_pipelines.size(),
 	            m_pending_compute_pipelines.size(), m_replaced_pipelines.size(), m_optimizing.size(),
 	            m_program_cache->programs.size(), JitArena::Used(), static_cast<unsigned long long>(store.modules),
@@ -4902,7 +4915,8 @@ void PipelineCache::ReportObjects(uint64_t id) const {
 	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormHeld)),
 	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormWaits)),
 	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormAsked)),
-	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormSettled)));
+	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableFormSettled)),
+	            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::TableVertexWaits)));
 	PipelineKeyIds::ReportLive(id, prefetch ? prefetch->claimed : size_t {0}, prefetch ? prefetch->claimed_run.load() : size_t {0},
 	                           m_program_cache->recorded_form.load(), m_program_cache->portable_form.load());
 }
@@ -6299,7 +6313,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	// same inputs give the same programs on every call (TableStore's, a worker's, a set's), as each lookup does.
 	const bool push_fit = table_mode && pixel_active && result.pixel && PairPushFitOn();
 	if (push_fit) ProgramCache::t_push_overflow = false;
-	result.vertex = m_program_cache->Get(vertex_params, vertex_info, push_data_cursor, table_mode, table_portable[0]);
+	result.vertex = m_program_cache->GetVertex(vertex_params, vertex_info, push_data_cursor, table_mode, table_portable[0]);
 	if (push_fit && !result.vertex && ProgramCache::t_push_overflow) [[unlikely]] {
 		ProgramCache::t_push_overflow = false;
 		const auto* const plain_pixel = pixel_info.stage.program;

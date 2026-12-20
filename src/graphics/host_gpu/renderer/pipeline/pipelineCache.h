@@ -352,7 +352,8 @@ public:
 	// clear), the entry left as it is; not copied, or another code: empty.
 	static inline thread_local bool t_find_only = false;
 	// KYTY_TABLE_NEEDED_ONLY (live table_needed_only; 1 with the weave, 0: off, the path before it): a table program is asked
-	// for only where what it is for will use it: not for a stand-in texture bound while the real one loads (table-further.h).
+	// for only where what it is for will use it: not for a stand-in texture bound while the real one loads (table-further.h),
+	// nor a pair's vertex program while its pixel program is being made (ProgramCache::GetVertex).
 	[[nodiscard]] static bool TableNeededOnly();
 	// (KYTY_TABLE_NEEDED_ONLY, the GPU thread's) What such a lookup in table mode says of a program it did not find, next to
 	// `want`, another table program of the same source (a dispatch pair's own); left as it is where the lookup failed before
