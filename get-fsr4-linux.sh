@@ -26,9 +26,9 @@ SRC="$ROOT/_Build/deps/ffx-vk-linux"
 BUILD="$SRC/build"
 REPO="${FFX_VK_LINUX_REPO:-https://github.com/DuIslingr/ffx-vk-linux}"
 # The ffx-vk-linux commit this builds: code from outside this repository that loads AMD's DLLs into the emulator's process,
-# so it is pinned, not "whatever the default branch has today". This is the one the OpenSSL patch below was made against
-# and that was built with this emulator. FFX_VK_LINUX_REF=<full commit id, tag or branch> tries another (a newer one: then
-# the patch may not apply, and nothing here has been tested with it).
+# so it is pinned, not "whatever the default branch has today": the one built and run with this emulator (FSR 4 and FSR 4
+# Lite from the FSR SDK's two DLLs, the driver DLL optional). FFX_VK_LINUX_REF=<full commit id, tag or branch> tries another
+# (nothing here has been tested with it).
 PINNED_REF=e1d5a415ed78dd5db7c6d00258d06acccb424307
 REF="${FFX_VK_LINUX_REF:-$PINNED_REF}"
 
@@ -47,7 +47,7 @@ if ! printf '#include <spirv/unified1/spirv.hpp11>\n' | c++ -x c++ -std=c++20 -f
 fi
 
 # Fetch exactly REF (GitHub serves a full commit id as well as a branch or tag) and check it out detached; an existing
-# checkout is moved to it, its earlier patch dropped (applied again below). No pull: nothing moves on its own.
+# checkout is moved to it, any change to its files dropped. No pull: nothing moves on its own.
 if [ -d "$SRC/.git" ]; then
 	echo "Updating $SRC"
 	git -C "$SRC" checkout -q -- .
@@ -67,17 +67,6 @@ fi
 echo "ffx-vk-linux $HEAD_ID"
 if [ "$HEAD_ID" != "$PINNED_REF" ]; then
 	echo "NOTE: this is not the commit this was tested with ($PINNED_REF)." >&2
-fi
-
-# OpenSSL 4 made its ASN.1 structures opaque (and X509_get_X509_PUBKEY's result const): ffx-vk-linux's signature check read
-# their members directly and does not build there. The patch (kept here: tools/local/fsr4/ffx-vk-linux-openssl4.patch) uses
-# the accessor functions, which OpenSSL 1.1 and 3 have too. Skipped when the sources already have it.
-FIX="$ROOT/tools/local/fsr4/ffx-vk-linux-openssl4.patch"
-if [ -f "$FIX" ] && git -C "$SRC" apply --check "$FIX" 2>/dev/null; then
-	git -C "$SRC" apply "$FIX"
-	echo "Applied $(basename "$FIX") to ffx-vk-linux"
-else
-	echo "NOTE: $(basename "$FIX") not applied (the sources already have it, or differ from the pinned commit)." >&2
 fi
 
 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
