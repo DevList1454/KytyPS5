@@ -156,8 +156,8 @@ const Library& TheLibrary() {
 		}
 		if (load(dlls.c_str()) != 0) {
 			Report("FSR 4: AMD's DLLs could not be loaded from %s: %s (amd_fidelityfx_loader_vk.dll and "
-			       "amd_fidelityfx_upscaler_vk.dll from the FSR SDK 2.4's Kits/FidelityFX/signedbin, and amdvkffx64.dll "
-			       "from AMD's Windows driver); FSR 3 built in\n",
+			       "amd_fidelityfx_upscaler_vk.dll from the FSR SDK 2.4's Kits/FidelityFX/signedbin; amdvkffx64.dll "
+			       "from AMD's Windows driver is optional); FSR 3 built in\n",
 			       dlls.c_str(), error != nullptr ? error() : "?");
 			return result;
 		}
@@ -212,8 +212,8 @@ struct Upscaler {
 		return false;
 	}
 
-	// The id of the FSR 4 provider the SDK lists for this GPU (0: none: the DLLs do not take this GPU, or amdvkffx64.dll
-	// is missing and only the SDK's own FSR 3.1 providers are there).
+	// The id of the FSR 4 provider the SDK lists for this GPU (0: none: the DLLs do not take this GPU, or
+	// amd_fidelityfx_upscaler_vk.dll, which holds FSR 4 when amdvkffx64.dll is not there, is missing).
 	static uint64_t FindFsr4(GraphicContext& graphics) {
 		VkDeviceContext device {};
 		device.vkDevice         = static_cast<VkDevice>(graphics.device);
@@ -253,8 +253,8 @@ struct Upscaler {
 		}
 		if (fsr4 == 0) {
 			failed = true;
-			Report("Super resolution: FSR 4 is not offered for this GPU (Are SDK DLLs in fsr4 folder, and "
-			       "is the GPU an RX 6000 or newer?); FSR 3 built in\n");
+			Report("Super resolution: FSR 4 is not offered for this GPU (is amd_fidelityfx_upscaler_vk.dll from the FSR "
+			       "SDK 2.4 in the fsr4 folder, and is the GPU an RX 6000 or newer?); FSR 3 built in\n");
 			return false;
 		}
 		ffxCreateContextDescUpscaleVersion version {};
