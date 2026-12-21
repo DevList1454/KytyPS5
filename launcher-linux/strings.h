@@ -4,20 +4,20 @@
 #include <string>
 #include <vector>
 
-// The window's text in English, Simplified Chinese and Brazilian Portuguese (the launcher's own
+// The window's text in English, Simplified Chinese, Brazilian Portuguese and Russian (the launcher's own
 // language, not the console language the game is told). A key missing in a language shows the
 // English text. The keys follow launcher-windows' Strings.cs; the Linux ones (DLSS's runtime,
 // MangoHud, the terminal) are this launcher's own.
 namespace Strings {
 
-enum class Language { English, Chinese, Portuguese };
+enum class Language { English, Chinese, Portuguese, Russian };
 
 extern Language Current;
 
 // The language of the environment (LC_ALL, LC_MESSAGES, LANG): zh -> Chinese, pt -> Portuguese,
-// else English.
+// ru -> Russian, else English.
 Language SystemLanguage();
-// "en", "zh", "pt" or "" (the system's).
+// "en", "zh", "pt", "ru" or "" (the system's).
 Language FromCode(const std::string& code);
 
 const char* T(const char* key);

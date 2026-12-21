@@ -2,7 +2,8 @@
 // The Linux launcher's start-up skip (launcher-linux/skip_intro.h), the counterpart of LauncherSkipIntroTests.cs: off by
 // default, kept in launcher-settings.json, KYTY_SKIP_INTRO=2 in Play's variables only when on, nothing of it when a
 // KYTY_SKIP_INTRO is set for the game anyway (an extra option's pair, else the launcher's environment), which wins and
-// is not cleared; its text in English, Chinese and Portuguese.
+// is not cleared; its text in English, Chinese, Portuguese and Russian; ru as the window's
+// language.
 //
 //   cmake --build <build> --target kyty_launcher_skip_intro_tests && ctest -R launcher_skip_intro
 #include "commands.h"
@@ -119,6 +120,14 @@ int main() {
 	Check(Elsewhere(root, "KYTY_SKIP_INTRO=0") == std::optional<std::string>("0"), "the extra option does not beat it");
 	unsetenv("KYTY_SKIP_INTRO");
 
+	// Russian from its code (--lang, ui_language) and from the environment, as the other languages.
+	Check(Strings::FromCode("ru") == Strings::Language::Russian, "ru: not Russian");
+	unsetenv("LC_MESSAGES");
+	setenv("LC_ALL", "ru_RU.UTF-8", 1);
+	Check(Strings::FromCode("") == Strings::Language::Russian, "ru_RU.UTF-8: not Russian");
+	setenv("LC_ALL", "C", 1);
+	Check(Strings::FromCode("") == Strings::Language::English, "C: not English");
+
 	// The text, its own in each language (T falls back to English for a key a language lacks); the set line names the
 	// value that wins.
 	const char* keys[] = {"skipintro", "skipintro.desc", "skipintro.set", "summary.skipIntro"};
@@ -128,13 +137,14 @@ int main() {
 		english.emplace_back(Strings::T(key));
 		Check(english.back() != key, std::string("English: ") + key + " missing");
 	}
-	for (const auto language: {Strings::Language::Chinese, Strings::Language::Portuguese}) {
+	for (const auto language: {Strings::Language::Chinese, Strings::Language::Portuguese, Strings::Language::Russian}) {
 		Strings::Current = language;
 		for (size_t i = 0; i < std::size(keys); ++i)
 			Check(Strings::T(keys[i]) != english[i] && std::string(Strings::T(keys[i])) != keys[i],
 			      std::string(keys[i]) + " is not its own");
 	}
-	for (const auto language: {Strings::Language::English, Strings::Language::Chinese, Strings::Language::Portuguese}) {
+	for (const auto language: {Strings::Language::English, Strings::Language::Chinese, Strings::Language::Portuguese,
+	                           Strings::Language::Russian}) {
 		Strings::Current = language;
 		Check(Strings::F("skipintro.set", {"KYTY_SKIP_INTRO", "1"}).find("KYTY_SKIP_INTRO=1") != std::string::npos, "set");
 	}

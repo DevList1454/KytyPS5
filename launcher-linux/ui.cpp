@@ -1503,12 +1503,12 @@ void LauncherWindow::AdvancedPage() {
 	    T("extra.desc"));
 	Section("advanced.launcher");
 	Row("uilang", [&] {
-		const std::vector<std::string> codes {"", "en", "zh", "pt"};
+		const std::vector<std::string> codes {"", "en", "zh", "pt", "ru"};
 		int index = static_cast<int>(std::find(codes.begin(), codes.end(), S().Str("ui_language")) -
 		                             codes.begin());
-		if (index >= 4) index = 0;
+		if (index >= static_cast<int>(codes.size())) index = 0;
 		if (Combo("##uilang", &index,
-		          {T("uilang.auto"), "English", "中文（简体）", "Português (Brasil)"}, 240)) {
+		          {T("uilang.auto"), "English", "中文（简体）", "Português (Brasil)", "Русский"}, 240)) {
 			S().Set("ui_language", codes[static_cast<size_t>(index)]);
 			Strings::Current = Strings::FromCode(codes[static_cast<size_t>(index)]);
 			Changed();

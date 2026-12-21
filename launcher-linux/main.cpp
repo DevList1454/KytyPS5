@@ -33,7 +33,7 @@ void Usage() {
 	std::printf(
 	    "kyty_launcher: KytyPS5's settings window for Linux\n"
 	    "  --play                 start the game with the saved settings, without the window\n"
-	    "  --lang en|zh|pt        the window's language for this run\n"
+	    "  --lang en|zh|pt|ru     the window's language for this run\n"
 	    "  --dry-run              print the scripts the buttons run\n"
 	    "  --screenshot <folder>  save each page as a picture, then exit\n");
 }

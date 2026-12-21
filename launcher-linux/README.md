@@ -14,7 +14,7 @@ can ask y/N and for the sudo password.
 ```
 ./kyty_launcher                the window
 ./kyty_launcher --play         the game with the saved settings, no window (Steam: a non-Steam game); its exit code
-./kyty_launcher --lang pt      the window in English (en), Chinese (zh) or Portuguese (pt) for this run
+./kyty_launcher --lang pt      the window in English (en), Chinese (zh), Portuguese (pt) or Russian (ru) for this run
 ./kyty_launcher --dry-run      the scripts the buttons run, printed
 ./kyty_launcher --screenshot <folder>   each page as <n>-<page>.bmp
 ```

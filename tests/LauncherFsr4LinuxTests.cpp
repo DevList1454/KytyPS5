@@ -3,7 +3,7 @@
 // default and kept in launcher-settings.json; Play's FFXVK_FSR4_MODEL=lite only with FSR 4 chosen and in place and Lite
 // chosen, else the variable in the cleared list so that one exported in the shell does not reach the game; an extra
 // option's pair winning; get-fsr4-linux.sh found at the root and run for the emulator's folder; the texts in English,
-// Chinese and Portuguese.
+// Chinese, Portuguese and Russian.
 //
 //   cmake --build <build> --target kyty_launcher_fsr4_tests && ctest -R launcher_fsr4
 #include "commands.h"
@@ -182,7 +182,7 @@ int main() {
 	      "the missing-runtime note does not name the script");
 	Check(std::string(Strings::T("upscaler.fsr4ModelNote")).find("same quality") == std::string::npos,
 	      "the Lite note claims the same quality");
-	for (const auto language: {Strings::Language::Chinese, Strings::Language::Portuguese}) {
+	for (const auto language: {Strings::Language::Chinese, Strings::Language::Portuguese, Strings::Language::Russian}) {
 		Strings::Current = language;
 		for (size_t i = 0; i < std::size(keys); ++i)
 			Check(Strings::T(keys[i]) != english[i] && std::string(Strings::T(keys[i])) != keys[i],
