@@ -58,6 +58,7 @@ const nlohmann::ordered_json& Defaults() {
 		d["terminal"]         = "";
 		d["precompile_quick"] = false;
 		d["ui_scale"]         = 0; // percent; 0: automatic
+		d["fsr4_model"]       = "standard"; // (Graphics page, with FSR 4: "lite" FFXVK_FSR4_MODEL=lite)
 		return d;
 	}();
 	return defaults;
