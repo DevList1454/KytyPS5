@@ -293,7 +293,11 @@ struct Upscaler {
 		ffxQueryDescUpscaleGetGPUMemoryUsage memory_query {};
 		memory_query.header.type            = FFX_API_QUERY_DESC_TYPE_UPSCALE_GPU_MEMORY_USAGE;
 		memory_query.gpuMemoryUsageUpscaler = &memory_usage;
-		const auto memory_query_result = TheLibrary().query(&context, &memory_query.header);
+		ffxReturnCode_t memory_query_result = FFX_API_RETURN_OK;
+		{
+			DeviceQueuesGuard queues(graphics);
+			memory_query_result = TheLibrary().query(&context, &memory_query.header);
+		}
 		if (memory_query_result != FFX_API_RETURN_OK) {
 			Report("Super resolution: FSR 4 GPU memory query failed (%u)\n",
 			       static_cast<uint32_t>(memory_query_result));
