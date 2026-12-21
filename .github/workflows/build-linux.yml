@@ -51,10 +51,9 @@ jobs:
       # FSR 4 on Linux (src/local/fsr4-linux.cpp, KYTY_FSR4=1 on a Radeon): ffx-vk-linux's headers and the AMD FSR SDK
       # 2.4 API headers it carries (MIT: LICENSES/ffx-vk-linux-MIT.txt, LICENSES/FidelityFX-SDK-MIT.txt) at the commit
       # get-fsr4-linux.sh pins, where CMake looks for them. The library itself is loaded at run time: the package's
-      # get-fsr4-linux.sh builds it on the user's PC and downloads AMD's DLLs there. If this fails the package builds
-      # without FSR 4, as before.
+      # get-fsr4-linux.sh builds it on the user's PC and downloads AMD's DLLs there. If this fails the release build
+      # stops: no package is made without FSR 4.
       - name: ffx-vk-linux headers
-        continue-on-error: true
         run: |
           set -euo pipefail
           ref=$(sed -n 's/^PINNED_REF=\([0-9a-f]\{40\}\)$/\1/p' get-fsr4-linux.sh)
