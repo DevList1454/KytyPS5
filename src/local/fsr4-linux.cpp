@@ -28,6 +28,7 @@
 
 #include <cfloat>
 #include <cmath>
+#include <cstdarg>
 #include <vector>
 
 // (AMD's headers use MSVC pragmas: clang skips them.)
@@ -68,8 +69,12 @@ bool Requested() {
 #if KYTY_FSR4_AVAILABLE
 namespace {
 
-void Report(const char* format, auto... args) {
-	std::printf(format, args...);
+// (printf's checks on every call: the format is a literal at each.)
+[[gnu::format(printf, 1, 2)]] void Report(const char* format, ...) {
+	va_list args;
+	va_start(args, format);
+	std::vprintf(format, args);
+	va_end(args);
 	std::fflush(stdout);
 }
 
