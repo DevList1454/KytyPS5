@@ -39,6 +39,7 @@ public:
 	fs::path precompile_tool;   // kyty_shader_precompile, or empty
 	fs::path precompile_script; // precompile-linux.sh, or empty
 	fs::path dlss_script;       // get-dlss-linux.sh, or empty
+	fs::path fsr4_script;       // get-fsr4-linux.sh, or empty
 	std::unique_ptr<Settings> settings;
 
 	std::vector<GpuInfo> gpus; // the Vulkan devices, dedicated ones first, then by video memory

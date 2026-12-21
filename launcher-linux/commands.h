@@ -76,6 +76,8 @@ public:
 	// mode: "" (every shader), "--export-hints".
 	[[nodiscard]] Launch Precompile(const std::string& mode) const;
 	[[nodiscard]] Launch GetDlss() const;
+	// get-fsr4-linux.sh for the emulator's folder (the package's: libffx_vk_linux.so built, AMD's two DLLs downloaded).
+	[[nodiscard]] Launch GetFsr4() const;
 
 	// The bash script that runs a launch (it deletes itself when it starts).
 	[[nodiscard]] static std::string Script(const Launch& launch);

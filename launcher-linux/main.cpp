@@ -110,11 +110,12 @@ int main(int argc, char* argv[]) {
 		            context.ChosenTerminal() != nullptr ? context.ChosenTerminal()->name.c_str()
 		                                                : "none",
 		            game.title_id.c_str(), game.version.c_str(), game.name.c_str());
-		std::printf("==== play\n%s\n==== precompile\n%s\n==== hints\n%s\n==== dlss\n%s",
+		std::printf("==== play\n%s\n==== precompile\n%s\n==== hints\n%s\n==== dlss\n%s\n==== fsr4\n%s",
 		            Commands::Script(commands.Play(game, false)).c_str(),
 		            Commands::Script(commands.Precompile("")).c_str(),
 		            Commands::Script(commands.Precompile("--export-hints")).c_str(),
-		            Commands::Script(commands.GetDlss()).c_str());
+		            Commands::Script(commands.GetDlss()).c_str(),
+		            Commands::Script(commands.GetFsr4()).c_str());
 		return 0;
 	}
 	if (play) {

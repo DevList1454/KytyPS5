@@ -50,6 +50,7 @@ const Table& English() {
 	    {"button.root", "Emulator folder"},
 	    {"button.cheats", "Choose…"},
 	    {"button.getdlss", "Download and build DLSS…"},
+	    {"button.getfsr4", "Download and build FSR 4…"},
 	    {"game.none", "No game chosen: choose the folder with eboot.bin and sce_sys (the game "
 	                  "dump), or a .zar archive of it."},
 	    {"game.bad", "Not a game: no sce_sys/param.json there (a .zar needs kyty_shader_precompile "
@@ -160,9 +161,10 @@ const Table& English() {
 	    {"upscaler.fsr4Note", "AMD FSR 4 (4.1.2) in place of Sony's PS5 Pro upscaler, from AMD's own DLLs run natively "
 	                          "(ffx-vk-linux): the RX 6000 series and newer. If it cannot start, the emulator says why "
 	                          "in its log and uses FSR 3."},
-	    {"upscaler.fsr4Missing", "FSR 4 needs libffx_vk_linux.so (run get-fsr4-linux.sh) and AMD's DLLs in the "
-	                             "emulator's fsr4 folder: amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll "
-	                             "(FSR SDK 2.4); amdvkffx64.dll (AMD's Windows driver) is optional. Until then FSR 3 runs."},
+	    {"upscaler.fsr4Missing", "FSR 4 needs libffx_vk_linux.so and AMD's amd_fidelityfx_loader_vk.dll and "
+	                             "amd_fidelityfx_upscaler_vk.dll (FSR SDK 2.4) in the emulator's fsr4 folder: "
+	                             "get-fsr4-linux.sh (FSR 4 runtime, below) builds the one and downloads the others. "
+	                             "Until then FSR 3 runs."},
 	    {"upscaler.fsr4NoAmd", "FSR 4 is for AMD Radeon graphics cards; FSR 3 runs here."},
 	    {"summary.fsr4", "FSR 4"},
 	    {"summary.fsr4lite", "FSR 4 Lite"},
@@ -249,6 +251,15 @@ const Table& English() {
 	    {"dlssruntime.found", "found in {0}"},
 	    {"dlssruntime.none", "not built yet"},
 	    {"dlssruntime.noScript", "get-dlss-linux.sh is not next to the launcher"},
+	    {"fsr4runtime", "FSR 4 runtime"},
+	    {"fsr4runtime.desc",
+	     "Runs get-fsr4-linux.sh in a terminal: it builds ffx-vk-linux's libffx_vk_linux.so on this PC and "
+	     "downloads AMD's two FSR SDK 2.4 DLLs (about 36 MB) from AMD's GitHub, both into the emulator's fsr4 folder. "
+	     "It needs git, cmake, a C++ compiler and the development packages it names when they are missing. "
+	     "Nothing of AMD's comes with the emulator. (In a source checkout it builds the library only.)"},
+	    {"fsr4runtime.found", "found in {0}"},
+	    {"fsr4runtime.none", "not built yet"},
+	    {"fsr4runtime.noScript", "get-fsr4-linux.sh is not next to the launcher"},
 	    {"fsr", "AMD FSR 3 frame generation (2x, any graphics card; instead of DLSS frame generation)"},
 	    {"fsr.desc", "One generated frame between two of the game's, from its depth and motion. "
 	                 "With VSync the shown "

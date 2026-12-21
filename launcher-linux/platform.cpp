@@ -508,6 +508,8 @@ LauncherContext::LauncherContext() {
 			break;
 		}
 	}
+	// (The package's, and a checkout's, at its root.)
+	if (Exists(root / "get-fsr4-linux.sh")) fsr4_script = root / "get-fsr4-linux.sh";
 	// The settings next to run_ds.sh (as the Windows launcher keeps them next to run-windows.ps1);
 	// in the user's configuration folder when that folder is read-only (a system-wide install).
 	fs::path settings_path = root / "launcher-settings.json";

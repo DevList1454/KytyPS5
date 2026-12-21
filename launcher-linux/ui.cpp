@@ -1110,6 +1110,27 @@ void LauncherWindow::GraphicsPage() {
 		    },
 		    T("upscaler.fsr4ModelNote"));
 	}
+	// (FSR 4's runtime on a Radeon, as DLSS's below: get-fsr4-linux.sh in a terminal; the page sees the result within
+	// two seconds, Poll.)
+	if (context_.amd) {
+		Row(
+		    "fsr4runtime",
+		    [&] {
+			    if (FlatButton(T("button.getfsr4"), !context_.fsr4_script.empty()))
+				    StartInTerminal(commands_.GetFsr4());
+			    ImGui::SameLine();
+			    ImGui::AlignTextToFramePadding();
+			    const auto        folder = context_.Fsr4Folder();
+			    const std::string state =
+			        context_.fsr4_script.empty() && folder.empty() ? T("fsr4runtime.noScript")
+			        : folder.empty()                               ? T("fsr4runtime.none")
+			                                                       : F("fsr4runtime.found", {folder.string()});
+			    ImGui::PushStyleColor(ImGuiCol_Text, V(folder.empty() ? TextDimColor : GoodColor));
+			    ImGui::TextUnformatted(state.c_str());
+			    ImGui::PopStyleColor();
+		    },
+		    T("fsr4runtime.desc"));
+	}
 
 	const auto allowed  = AllowedRenderHeights();
 	const int  selected = SelectedRender();

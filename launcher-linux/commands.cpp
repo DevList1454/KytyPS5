@@ -495,6 +495,21 @@ Launch Commands::GetDlss() const {
 	return launch;
 }
 
+Launch Commands::GetFsr4() const {
+	Launch launch;
+	launch.title     = "KytyPS5 FSR 4";
+	launch.directory = context_.root;
+	launch.pause     = Launch::Pause::Always;
+	launch.argv      = {context_.fsr4_script.string()};
+	// (Its fsr4 folder next to the emulator, where both look.)
+	if (!context_.emulator.empty()) {
+		std::error_code error;
+		const auto      real = fs::canonical(context_.emulator, error);
+		launch.argv.push_back((error ? context_.emulator : real).parent_path().string());
+	}
+	return launch;
+}
+
 // A word of the command as typed: quoted only when it has to be.
 static std::string Word(const std::string& text) {
 	const bool plain = !text.empty() && std::all_of(text.begin(), text.end(), [](char c) {
