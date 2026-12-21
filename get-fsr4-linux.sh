@@ -17,11 +17,11 @@
 # Then pick "FSR 4" as the upscaler (launcher: Graphics page, with its model, Standard or Lite; or
 # KYTY_UPSCALER=fsr KYTY_FSR4=1, with FFXVK_FSR4_MODEL=lite for Lite).
 #
-# Needs git, cmake, a C++20 compiler, python3, pkg-config and the development packages of Vulkan (headers, loader and
-# vk.xml), OpenSSL 3 or newer, libdrm with libdrm_amdgpu, SPIRV-Tools and the SPIR-V headers, e.g.
-#   Debian, Ubuntu: sudo apt-get install git cmake g++ python3 pkg-config libvulkan-dev libssl-dev libdrm-dev \
+# Needs git, cmake with ninja or make, a C++20 compiler, python3, pkg-config and the development packages of Vulkan
+# (headers, loader and vk.xml), OpenSSL 3 or newer, libdrm with libdrm_amdgpu, SPIRV-Tools and the SPIR-V headers, e.g.
+#   Debian, Ubuntu: sudo apt-get install git cmake make g++ python3 pkg-config libvulkan-dev libssl-dev libdrm-dev \
 #                   spirv-tools spirv-headers  (and spirv-tools-dev where the distribution has it)
-#   Arch:           sudo pacman -S --needed git cmake gcc python pkgconf vulkan-headers vulkan-icd-loader openssl \
+#   Arch:           sudo pacman -S --needed git cmake make gcc python pkgconf vulkan-headers vulkan-icd-loader openssl \
 #                   libdrm spirv-tools spirv-headers
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -57,6 +57,15 @@ BUILD="$SRC/build"
 for tool in git cmake c++ python3 pkg-config; do
 	command -v "$tool" >/dev/null 2>&1 || { echo "$tool not found (see the top of this script)." >&2; exit 1; }
 done
+# CMake's build tool: Ninja where it is installed, else make.
+if command -v ninja >/dev/null 2>&1; then
+	GENERATOR=Ninja
+elif command -v make >/dev/null 2>&1; then
+	GENERATOR="Unix Makefiles"
+else
+	echo "neither ninja nor make found (see the top of this script)." >&2
+	exit 1
+fi
 if [ "$(uname -m)" != "x86_64" ]; then
 	echo "ffx-vk-linux loads x86-64 Windows DLLs: this needs Linux on x86-64." >&2
 	exit 1
@@ -105,7 +114,9 @@ if [ "$HEAD_ID" != "$PINNED_REF" ]; then
 	echo "NOTE: this is not the commit this was tested with ($PINNED_REF)." >&2
 fi
 
-cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+# (Configured afresh each time: an earlier configuration may name another build tool or compiler.)
+rm -rf "$BUILD"
+cmake -S "$SRC" -B "$BUILD" -G "$GENERATOR" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build "$BUILD" --target ffx_vk_linux --parallel
 
 mkdir -p "$EMU/fsr4"
