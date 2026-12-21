@@ -1092,8 +1092,8 @@ void LauncherWindow::GraphicsPage() {
 		    }
 	    },
 	    note);
-	// (FSR 4 model: the Lite neural network is the same quality for most content, faster; the
-	// Standard model is the default. Only shown when FSR 4 is chosen and available.)
+	// (FSR 4's model: Standard, the graphics card's own, the default; Lite, AMD's smaller model: faster, with a
+	// picture of its own. Only shown when FSR 4 is chosen and available.)
 	if (chosen == "fsr4" && fsr4_available_) {
 		std::vector<std::string> models {"standard", "lite"};
 		std::vector<std::string> model_labels {T("upscaler.fsr4ModelStandard"), T("upscaler.fsr4ModelLite")};

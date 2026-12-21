@@ -169,8 +169,8 @@ const Table& English() {
 	    {"upscaler.fsr4Model", "FSR 4 model"},
 	    {"upscaler.fsr4ModelStandard", "Standard"},
 	    {"upscaler.fsr4ModelLite", "Lite"},
-	    {"upscaler.fsr4ModelNote", "The Lite model runs the same quality for most content, faster (the same model "
-	                               "that runs on integrated GPUs). Standard is the default."},
+	    {"upscaler.fsr4ModelNote", "Lite is AMD's smaller FSR 4 model, the one AMD gives integrated GPUs: faster, with "
+	                               "a picture of its own. Standard, the graphics card's own model, is the default."},
 	    {"fsr.native", "Native AA"},
 	    {"upscaler.off", "Off (no anti-aliasing)"},
 	    {"upscaler.offNote", "Demon's Souls without its own anti-aliasing (TAA) and the camera "

@@ -319,8 +319,8 @@ Launch Commands::Play(const GameInfo& game, bool direct) const {
 		convars += "r_aaMethod=0;r_aaEnableTemporalProjectMatrixJitter=false";
 	}
 	if (!convars.empty()) Put(set, "KYTY_GAME_CONVARS", convars);
-	// FSR 4 Lite model: passes FFXVK_FSR4_MODEL=lite to ffx-vk-linux (AMD's DLLs: the "Lite"
-	// neural network, same quality for most content, faster).
+	// FSR 4 Lite: FFXVK_FSR4_MODEL=lite has ffx-vk-linux run AMD's smaller FSR 4 model (faster, with a picture of
+	// its own); Standard sets nothing, and one exported in the shell is cleared (GameVariables).
 	if (Fsr4() && Fsr4ModelLite())
 		Put(set, "FFXVK_FSR4_MODEL", "lite");
 	// Frame generation: FSR 3's (built in, any graphics card), else DLSS's (KYTY_FRAMEGEN =
