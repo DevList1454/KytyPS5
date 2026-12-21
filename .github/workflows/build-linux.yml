@@ -48,6 +48,25 @@ jobs:
             libxi-dev libxrandr-dev libxss-dev libxkbcommon-dev \
             libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libwayland-dev wayland-protocols
 
+      # FSR 4 on Linux (src/local/fsr4-linux.cpp, KYTY_FSR4=1 on a Radeon): ffx-vk-linux's headers and the AMD FSR SDK
+      # 2.4 API headers it carries (MIT: LICENSES/ffx-vk-linux-MIT.txt, LICENSES/FidelityFX-SDK-MIT.txt) at the commit
+      # get-fsr4-linux.sh pins, where CMake looks for them. The library itself is loaded at run time: the package's
+      # get-fsr4-linux.sh builds it on the user's PC and downloads AMD's DLLs there. If this fails the package builds
+      # without FSR 4, as before.
+      - name: ffx-vk-linux headers
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          ref=$(sed -n 's/^PINNED_REF=\([0-9a-f]\{40\}\)$/\1/p' get-fsr4-linux.sh)
+          [ -n "$ref" ]
+          src=_Build/deps/ffx-vk-linux
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/DuIslingr/ffx-vk-linux
+          git -C "$src" fetch -q --depth 1 origin "$ref"
+          git -C "$src" checkout -q --detach FETCH_HEAD
+          [ "$(git -C "$src" rev-parse HEAD)" = "$ref" ]
+          ls "$src/include" "$src/third_party/ffx/api/include" "$src/third_party/ffx/upscalers/include"
+
       # x86-64-v3 (AVX2, FMA, BMI2), not the runner CPU's extensions: the exe must run on other PCs.
       - name: Build
         env:
@@ -69,11 +88,12 @@ jobs:
           out="_Build/package/$PACKAGE"
           mkdir -p "$out/tools/local/static-precompile"
           cp "$build/kyty_emulator" "$build/kyty_shader_precompile" "$build/kyty_launcher" "$out"/
-          cp tools/local/run_ds.sh precompile-linux.sh tools/local/dlss-bridge/get-dlss-linux.sh "$out"/
+          cp tools/local/run_ds.sh precompile-linux.sh tools/local/dlss-bridge/get-dlss-linux.sh get-fsr4-linux.sh "$out"/
           # The Steam Deck's launch script and its guide (docs/STEAM-DECK.md).
           cp tools/local/deck/run-deck.sh docs/STEAM-DECK.md docs/STEAM-DECK.zh-CN.md "$out"/
           # DLSS: the bridge's source only (MIT); get-dlss-linux.sh downloads NVIDIA's SDK and builds it on the user's PC,
-          # so the package carries none of NVIDIA's files.
+          # so the package carries none of NVIDIA's files. FSR 4 the same way: get-fsr4-linux.sh builds ffx-vk-linux and
+          # downloads AMD's two DLLs on the user's PC, so the package carries none of AMD's.
           mkdir -p "$out/dlss-bridge"
           cp tools/local/dlss-bridge/kyty_dlss_bridge.cpp tools/local/dlss-bridge/LICENSE.txt src/local/kyty-dlss-bridge.h \
             "$out/dlss-bridge/"
@@ -84,7 +104,7 @@ jobs:
           cp tools/local/static-precompile/pass-states.json "$out/tools/local/static-precompile/"
           cp tools/local/static-precompile/hints-*.hints "$out/tools/local/static-precompile/" 2>/dev/null || true
           chmod +x "$out/kyty_emulator" "$out/kyty_shader_precompile" "$out/kyty_launcher" "$out/run_ds.sh" \
-            "$out/precompile-linux.sh" "$out/get-dlss-linux.sh" "$out/run-deck.sh"
+            "$out/precompile-linux.sh" "$out/get-dlss-linux.sh" "$out/get-fsr4-linux.sh" "$out/run-deck.sh"
           cat > "$out/README.md" <<'EOF'
           # KytyPS5 (Linux x64) for Demon's Souls (PPSA01341)
 
@@ -103,10 +123,10 @@ jobs:
           or as a ZArchive (`.zar`).
 
           `./kyty_launcher` opens the settings window (the Windows package's KytyLauncher.exe): choose the
-          game, the resolution, the upscaler (DLSS, FSR 3), frame generation, the graphics preset and the
-          rest, then PLAY. It saves them in `launcher-settings.json` and starts the game through `run_ds.sh`
+          game, the resolution, the upscaler (DLSS, FSR 3, FSR 4), frame generation, the graphics preset and
+          the rest, then PLAY. It saves them in `launcher-settings.json` and starts the game through `run_ds.sh`
           in a terminal window with its log. The Shaders page runs the precompile, the Graphics page builds
-          DLSS (below). `./kyty_launcher --play` starts the game with the saved settings without the window
+          DLSS and FSR 4 (below). `./kyty_launcher --play` starts the game with the saved settings without the window
           (Steam: add it as a non-Steam game). It needs nothing installed: SDL2 and Dear ImGui are built in.
 
           `run_ds.sh` starts the game from a terminal; point it at the game:
@@ -121,7 +141,8 @@ jobs:
           `GAMEMODE=1` runs the game through `gamemoderun` when GameMode is installed (off by default).
 
           If the unpacker dropped the files' execute permission ("Permission denied"): `chmod +x kyty_emulator
-          kyty_shader_precompile kyty_launcher run_ds.sh precompile-linux.sh get-dlss-linux.sh run-deck.sh`.
+          kyty_shader_precompile kyty_launcher run_ds.sh precompile-linux.sh get-dlss-linux.sh get-fsr4-linux.sh
+          run-deck.sh`.
 
           On a Steam Deck, take the Steam Deck package from [chenxiao07's releases](https://github.com/chenxiao07/KytyPS5/releases)
           (`KytyPS5-steamdeck-*.zip`, built for it), or start the game from this one with `run-deck.sh` (the Deck's fastest
@@ -157,7 +178,19 @@ jobs:
           upscales the game's 3D on its PS5 Pro path in place of Sony's upscaler (sharpness `KYTY_FSR_SHARPNESS`, 0.0-1.0,
           default 0.6), and `KYTY_FRAMEGEN_BACKEND=fsr` turns on FSR 3 frame generation (2x), for example
           `KYTY_UPSCALER=fsr KYTY_FRAMEGEN_BACKEND=fsr ./run_ds.sh`.
-          AMD's FSR SDK DLLs are Windows files: there is nothing to add here, and FSR 4 is not available on Linux.
+
+          ## FSR 4 (optional, AMD Radeon, experimental)
+
+          `./get-fsr4-linux.sh` (once) builds [ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux) (MIT: a
+          small loader that runs AMD's Windows FSR DLLs natively, no Wine) on this PC and downloads AMD's two FSR SDK
+          2.4 DLLs from AMD's GitHub (about 36 MB, with AMD's licence), all into the `fsr4` folder: nothing of AMD's
+          comes with this package. It needs git, cmake, a C++ compiler and the development packages of Vulkan,
+          OpenSSL, libdrm and SPIRV-Tools; it names what is missing, and its first lines give the packages for
+          Debian, Ubuntu and Arch. The launcher's Graphics page runs it too ("Download and build FSR 4").
+          Then choose FSR 4 as the upscaler, and its model: Standard, or Lite (AMD's smaller model: faster, with a
+          picture of its own); or `KYTY_UPSCALER=fsr KYTY_FSR4=1 ./run_ds.sh`, with `FFXVK_FSR4_MODEL=lite` for Lite.
+          The log says which upscaler runs ("Super resolution: AMD FSR 4 ..."); when FSR 4 cannot start it says why,
+          and FSR 3 takes over. AMD's Windows driver DLL (`amdvkffx64.dll`) is not needed.
 
           Sizeable parts of this program are under the third-party licenses in `LICENSES/` and
           `LICENSE`.
