@@ -621,6 +621,18 @@ const Table& Chinese() {
 	    {"upscaler.fsrNote", "用 AMD FSR 3 替代索尼的 PS5 Pro "
 	                         "超分，任何显卡都能用（已内置，无需下载）：比游戏自带的拉伸更清晰。渲"
 	                         "染高度列表标出了每个高度在所选游戏输出下对应的模式。"},
+	    {"upscaler.fsr4", "FSR 4（PS5 Pro 路径，AMD Radeon）"},
+	    {"upscaler.fsr4Note", "用 AMD FSR 4（4.1.2）替代索尼的 PS5 Pro 超分辨率，由 ffx-vk-linux 原生运行 AMD 自己的 "
+	                          "DLL：适用于 RX 6000 系列及更新显卡。无法启动时，模拟器会在日志中说明原因并改用 FSR 3。"},
+	    {"upscaler.fsr4Missing", "FSR 4 需要模拟器 fsr4 文件夹中的 libffx_vk_linux.so 以及 AMD 的 "
+	                             "amd_fidelityfx_loader_vk.dll 和 amd_fidelityfx_upscaler_vk.dll（FSR SDK 2.4）："
+	                             "get-fsr4-linux.sh（下方的 FSR 4 运行库）会构建前者并下载后两者。在此之前使用 FSR 3。"},
+	    {"upscaler.fsr4NoAmd", "FSR 4 仅适用于 AMD Radeon 显卡；此处使用 FSR 3。"},
+	    {"upscaler.fsr4Model", "FSR 4 模型"},
+	    {"upscaler.fsr4ModelStandard", "标准"},
+	    {"upscaler.fsr4ModelLite", "轻量（Lite）"},
+	    {"upscaler.fsr4ModelNote", "Lite 是 AMD 较小的 FSR 4 模型，AMD 将其用于集成显卡：速度更快，画面有其自身特点。"
+	                               "标准为显卡自身的模型，也是默认选项。"},
 	    {"fsr.native", "原生抗锯齿"},
 	    {"upscaler.off", "关闭（无抗锯齿）"},
 	    {"upscaler.offNote", "关闭《恶魔之魂》自带的抗锯齿（TAA）及随之而来的镜头抖动：画面更锐利、更稳定，"
@@ -686,6 +698,15 @@ const Table& Chinese() {
 	    {"dlssruntime.found", "位于 {0}"},
 	    {"dlssruntime.none", "尚未构建"},
 	    {"dlssruntime.noScript", "启动器所在文件夹中没有 get-dlss-linux.sh"},
+	    {"button.getfsr4", "下载并构建 FSR 4…"},
+	    {"fsr4runtime", "FSR 4 运行库"},
+	    {"fsr4runtime.desc",
+	     "在终端中运行 get-fsr4-linux.sh：在本机构建 ffx-vk-linux 的 libffx_vk_linux.so，并从 AMD 的 GitHub 下载 "
+	     "AMD 的两个 FSR SDK 2.4 DLL（约 36 MB），都放入模拟器的 fsr4 文件夹。需要 git、cmake、C++ "
+	     "编译器，以及缺少时脚本列出的开发包。模拟器本身不附带任何 AMD 文件。（在源码检出中只构建该库。）"},
+	    {"fsr4runtime.found", "位于 {0}"},
+	    {"fsr4runtime.none", "尚未构建"},
+	    {"fsr4runtime.noScript", "启动器所在文件夹中没有 get-fsr4-linux.sh"},
 	    {"fsr", "AMD FSR 3 帧生成（2 倍，任意显卡；替代 DLSS 帧生成）"},
 	    {"fsr.desc",
 	     "根据游戏的深度与运动，在两帧之间生成一帧。开启垂直同步时显示帧数不超过显示器刷新率。"},
@@ -1022,6 +1043,20 @@ const Table& Portuguese() {
 	                         "a baixar): mais nítido que o esticado do jogo. Cada altura mostra o "
 	                         "modo em que roda com a saída "
 	                         "escolhida."},
+	    {"upscaler.fsr4", "FSR 4 (caminho do PS5 Pro, AMD Radeon)"},
+	    {"upscaler.fsr4Note", "AMD FSR 4 (4.1.2) no lugar do upscaler do PS5 Pro da Sony, com as próprias DLLs da AMD "
+	                          "rodando nativamente (ffx-vk-linux): a série RX 6000 e mais novas. Se não puder iniciar, o "
+	                          "emulador diz o porquê no log e usa o FSR 3."},
+	    {"upscaler.fsr4Missing", "O FSR 4 precisa da libffx_vk_linux.so e das DLLs amd_fidelityfx_loader_vk.dll e "
+	                             "amd_fidelityfx_upscaler_vk.dll da AMD (FSR SDK 2.4) na pasta fsr4 do emulador: o "
+	                             "get-fsr4-linux.sh (Runtime do FSR 4, abaixo) compila a primeira e baixa as outras. "
+	                             "Até lá roda o FSR 3."},
+	    {"upscaler.fsr4NoAmd", "O FSR 4 é para placas AMD Radeon; aqui roda o FSR 3."},
+	    {"upscaler.fsr4Model", "Modelo do FSR 4"},
+	    {"upscaler.fsr4ModelStandard", "Padrão"},
+	    {"upscaler.fsr4ModelLite", "Lite (leve)"},
+	    {"upscaler.fsr4ModelNote", "Lite é o modelo menor do FSR 4, o que a AMD dá às GPUs integradas: mais rápido, com "
+	                               "uma imagem própria. O Padrão, o modelo da própria placa, vem escolhido."},
 	    {"fsr.native", "AA nativo"},
 	    {"upscaler.off", "Desligado (sem anti-aliasing)"},
 	    {"upscaler.offNote", "Demon's Souls sem o seu anti-aliasing (TAA) e sem o tremor de câmera "
@@ -1103,6 +1138,16 @@ const Table& Portuguese() {
 	    {"dlssruntime.found", "encontrado em {0}"},
 	    {"dlssruntime.none", "ainda não compilado"},
 	    {"dlssruntime.noScript", "o get-dlss-linux.sh não está ao lado do launcher"},
+	    {"button.getfsr4", "Baixar e compilar o FSR 4…"},
+	    {"fsr4runtime", "Runtime do FSR 4"},
+	    {"fsr4runtime.desc",
+	     "Roda o get-fsr4-linux.sh num terminal: compila a libffx_vk_linux.so do ffx-vk-linux neste PC e baixa as duas "
+	     "DLLs do FSR SDK 2.4 da AMD (cerca de 36 MB) do GitHub da AMD, ambas na pasta fsr4 do emulador. Precisa de "
+	     "git, cmake, um compilador C++ e dos pacotes de desenvolvimento que ele lista quando faltam. Nada da AMD vem "
+	     "com o emulador. (Num checkout do código-fonte só compila a biblioteca.)"},
+	    {"fsr4runtime.found", "encontrado em {0}"},
+	    {"fsr4runtime.none", "ainda não compilado"},
+	    {"fsr4runtime.noScript", "o get-fsr4-linux.sh não está ao lado do launcher"},
 	    {"fsr", "Geração de quadros AMD FSR 3 (2x, qualquer placa de vídeo; no lugar da geração de quadros DLSS)"},
 	    {"fsr.desc", "Um quadro gerado entre dois do jogo, a partir da profundidade e do "
 	                 "movimento. Com VSync os quadros "
