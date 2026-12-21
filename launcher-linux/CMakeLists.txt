@@ -138,4 +138,29 @@ if(BUILD_TESTING)
 	target_link_libraries(kyty_launcher_skip_intro_tests PRIVATE nlohmann_json::nlohmann_json Vulkan::Headers
 		Threads::Threads ${CMAKE_DL_LIBS})
 	add_test(NAME launcher_skip_intro COMMAND $<TARGET_FILE:kyty_launcher_skip_intro_tests>)
+
+	# The Graphics page's FSR 4 model and runtime (tests/LauncherFsr4LinuxTests.cpp), the same way: the model's default,
+	# Play's FFXVK_FSR4_MODEL only with FSR 4 and Lite, cleared otherwise, an extra option's pair winning, the
+	# get-fsr4-linux.sh command, and the texts.
+	#   cmake --build <build> --target kyty_launcher_fsr4_tests && ctest -R launcher_fsr4
+	add_executable(kyty_launcher_fsr4_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/LauncherFsr4LinuxTests.cpp"
+		commands.cpp
+		game.cpp
+		platform.cpp
+		settings.cpp
+		strings.cpp
+		bytes.cpp
+		keyboard_layout.cpp
+		keyboard_layout_settings.cpp
+		keyboard_prompts.cpp
+		page_marks.cpp
+		prompt_assets.cpp
+		prompt_texture.cpp
+	)
+	target_include_directories(kyty_launcher_fsr4_tests PRIVATE "${KYTY_THIRD_PARTY_DIR}/stb")
+	target_compile_options(kyty_launcher_fsr4_tests PRIVATE -fexceptions "-iquote${CMAKE_CURRENT_SOURCE_DIR}")
+	target_link_libraries(kyty_launcher_fsr4_tests PRIVATE nlohmann_json::nlohmann_json Vulkan::Headers
+		Threads::Threads ${CMAKE_DL_LIBS})
+	add_test(NAME launcher_fsr4 COMMAND $<TARGET_FILE:kyty_launcher_fsr4_tests>)
 endif()
