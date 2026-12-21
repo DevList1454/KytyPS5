@@ -7,6 +7,7 @@ using System.Windows;
 [assembly: AssemblyProduct("KytyPS5")]
 [assembly: AssemblyCopyright("KytyPS5 developers; MIT license")]
 [assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+// The release's date, brought to each new tag: Windows shows it in the file's properties (v20261221: 2026.12.21.0).
+[assembly: AssemblyFileVersion("2026.12.21.0")]
 [assembly: ComVisible(false)]
 [assembly: ThemeInfo(ResourceDictionaryLocation.None, ResourceDictionaryLocation.SourceAssembly)]
