@@ -680,6 +680,8 @@ static bool PrefetchForms() {
 //   (AdoptForm, ClaimForm), and the unmade one the fewest places after any such place is the next (Nearest). At 0 it follows
 //   the program's first place (at half of the first meetings play was at another) and works through the newest of 8 windows
 //   (the frame's programs stood in one pushed out).
+// - Every worker stays until each recorded input is made, whoever recorded it (StartPrefetch: recorded_groups). At 0 those
+//   past the gentle half go once this PC's own recorded play is done: at once for a new player.
 // 0: a group a program, as before. Read once, at the start: a live `set` changes nothing.
 static bool PrefetchPiecesAsked() {
 	const char* set = std::getenv("KYTY_PREFETCH_PIECES");
@@ -2562,6 +2564,9 @@ struct PipelineCache::ProgramCache {
 			// threads as without it.)
 			p.recorded_groups = static_cast<size_t>(
 			    std::ranges::count_if(p.groups, [&](const auto& group) { return group->recorded < own; }));
+			// (With single inputs the release's play is worked on by all of them too: half the work of whole programs, and what
+			// play meets next.)
+			if (PrefetchPieces()) p.recorded_groups = p.recorded_inputs;
 			PipelineCacheLog("Shader prefetch: {} programs ({} inputs, {} of them recorded play's; {} recorded first) to "
 			                 "translate on {} threads ({} after the recorded ones), loaded in {} ms",
 			                 programs_listed, p.inputs.records.size(), added, ranked, threads, p.gentle_threads,
