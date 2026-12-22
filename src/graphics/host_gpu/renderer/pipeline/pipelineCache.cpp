@@ -676,6 +676,10 @@ static bool PrefetchForms() {
 //   a program no play recorded is one, as at 0. What a program's groups share, its plan above all, is a Prefetch::Program.
 // - A lookup waits for a form being made (WaitPlanned, AdoptForm), not for all of its program's, and marks the form it makes
 //   itself (Claim): the program's others stay on the list, at their own places.
+// - What comes next follows the form a lookup used, at its own place in the recorded play, once its specialization is known
+//   (AdoptForm, ClaimForm), and the unmade one the fewest places after any such place is the next (Nearest). At 0 it follows
+//   the program's first place (at half of the first meetings play was at another) and works through the newest of 8 windows
+//   (the frame's programs stood in one pushed out).
 // 0: a group a program, as before. Read once, at the start: a live `set` changes nothing.
 static bool PrefetchPiecesAsked() {
 	const char* set = std::getenv("KYTY_PREFETCH_PIECES");
@@ -1466,6 +1470,7 @@ struct PipelineCache::ProgramCache {
 				return value != nullptr && std::string_view(value) == "0";
 			}();
 			if (off || record >= by_record.size()) return;
+			if (PrefetchPieces()) return OpenNearest(record);
 			{
 				std::lock_guard lock(follow_mutex);
 				for (const auto& window: windows)
@@ -1474,6 +1479,81 @@ struct PipelineCache::ProgramCache {
 				generation++;
 			}
 			follow_cv.notify_all();
+		}
+		// (KYTY_PREFETCH_PIECES, all under follow_mutex) The next place of each window: `distance` places after the one play
+		// used that opened it (the `opened`th). A heap, the nearest on top; of equals, the newest. A window ends FollowWindow
+		// places on, or where another begins: from there on that one is nearer (one past that place already goes on; most of what
+		// it meets is made by then). None is dropped.
+		struct NextPlace {
+			uint32_t distance = 0, opened = 0, place = 0;
+		};
+		struct Further {
+			bool operator()(const NextPlace& a, const NextPlace& b) const {
+				return a.distance != b.distance ? a.distance > b.distance : a.opened < b.opened;
+			}
+		};
+		static constexpr uint32_t FollowNearby = 32;  // (the reach where the PC is short of memory: FollowReach)
+		static constexpr uint32_t FollowSteps  = 64;  // (places looked at in one hold of the lock, which Follow takes)
+		std::vector<NextPlace>    nearest;
+		std::vector<uint8_t>      used; // by place: one play used
+		uint32_t                  opened = 0;
+		void PushPlace(const NextPlace& next) {
+			if (next.distance >= FollowWindow || next.place >= by_record.size() || used[next.place] != 0) return;
+			nearest.push_back(next);
+			std::push_heap(nearest.begin(), nearest.end(), Further {});
+		}
+		void OpenNearest(uint32_t record) {
+			{
+				std::lock_guard lock(follow_mutex);
+				if (used.empty()) used.resize(by_record.size());
+				if (used[record] != 0) return; // (followed already)
+				used[record] = 1;
+				PushPlace({1, ++opened, record + 1});
+				generation++;
+			}
+			follow_cv.notify_all();
+		}
+		// (KYTY_PREFETCH_PIECES) A lookup used a form of `program`, `piece`'s, or one nobody recorded (null). What follows its place
+		// comes next. Without one: what follows the program's first, and its other inputs (its guesses, all of a program never
+		// recorded) once nothing is followed, before the base order, as the claimed groups at 0.
+		void FollowForm(const Program& program, const Group* piece) {
+			Follow(piece != nullptr ? piece->first_record : program.first_record);
+			auto* const others = program.groups.empty() ? nullptr : program.groups.back(); // (they are its last group)
+			if (piece != nullptr || others == nullptr || others->piece || others->state.load(std::memory_order_relaxed) != Pending)
+				return;
+			{
+				std::lock_guard lock(follow_mutex);
+				claimed_groups.push_back(others);
+				generation++;
+			}
+			follow_cv.notify_all();
+		}
+		// (Under follow_mutex) The next of those, or null.
+		Group* NextAsked() {
+			while (!claimed_groups.empty()) {
+				auto* const group = claimed_groups.front();
+				claimed_groups.pop_front();
+				if (group->state.load(std::memory_order_relaxed) == Pending) return group;
+			}
+			return nullptr;
+		}
+		// The pending group the fewest places after any place play used, at most `reach`; else one FollowForm asked for; null:
+		// none.
+		Group* Nearest(uint64_t* seen, uint32_t reach) {
+			for (;;) {
+				std::lock_guard lock(follow_mutex);
+				if (seen != nullptr) *seen = generation;
+				for (uint32_t step = 0; step < FollowSteps; ++step) {
+					if (nearest.empty() || nearest.front().distance > reach) return NextAsked();
+					const auto next = nearest.front();
+					std::pop_heap(nearest.begin(), nearest.end(), Further {});
+					nearest.pop_back();
+					if (used[next.place] != 0) continue; // (a window opened there since)
+					PushPlace({next.distance + 1, next.opened, next.place + 1});
+					auto* group = by_record[next.place];
+					if (group != nullptr && group->state.load(std::memory_order_relaxed) == Pending) return group;
+				}
+			}
 		}
 		// The state the GPU thread claims a pending group with.
 		static uint8_t ClaimState() { return PrefetchForms() ? Claimed : Taken; }
@@ -1511,7 +1591,9 @@ struct PipelineCache::ProgramCache {
 		// (`seen`: the windows opened and the groups claimed by then). The claimed ones last of these: with every worker at
 		// them first, or one, too few ran ahead of play, and a new player's first seconds had two frames of 140-250 ms more
 		// (programs the GPU thread translated itself, or waited for while a worker did all their forms; KytyPS5 v3 S369).
-		Group* Followed(uint64_t* seen = nullptr) {
+		// (KYTY_PREFETCH_PIECES: Nearest; `reach`: how many places after one play used, FollowReach.)
+		Group* Followed(uint64_t* seen = nullptr, uint32_t reach = FollowWindow) {
+			if (PrefetchPieces()) return Nearest(seen, reach);
 			std::lock_guard lock(follow_mutex);
 			if (seen != nullptr) *seen = generation;
 			for (uint32_t age = 0; age < FollowWindows; ++age) {
@@ -2485,8 +2567,8 @@ struct PipelineCache::ProgramCache {
 			                 programs_listed, p.inputs.records.size(), added, ranked, threads, p.gentle_threads,
 			                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count());
 			if (PrefetchPieces()) {
-				PipelineCacheLog("Shader prefetch: single forms (KYTY_PREFETCH_PIECES=1): {} programs, {} recorded inputs ({} more make "
-				                 "the same forms), {} groups of guesses, {} programs never recorded, {} workers ({} for the guesses)",
+				PipelineCacheLog("Shader prefetch: single forms, nearest first (KYTY_PREFETCH_PIECES=1): {} programs, {} recorded inputs ({} more "
+				                 "make the same forms), {} groups of guesses, {} programs never recorded, {} workers ({} for the guesses)",
 				                 programs_listed, p.recorded_inputs, p.same_forms, p.guess_groups, p.never_recorded, threads, p.gentle_threads);
 				p.started = std::chrono::steady_clock::now();
 				if (p.recorded_inputs != 0) p.ReportRecorded(p.recorded_done.load(std::memory_order_relaxed) == p.recorded_inputs);
@@ -2529,7 +2611,7 @@ struct PipelineCache::ProgramCache {
 		auto& p = *prefetch;
 		while (!p.stop.load(std::memory_order_relaxed)) {
 			// The recorded programs after those the game met first.
-			auto* met = p.Followed();
+			auto* met = p.Followed(nullptr, FollowReach());
 			if (met == nullptr) {
 				if (worker >= p.gentle_threads && p.next.load(std::memory_order_relaxed) >= p.recorded_groups) break;
 				met = WaitForMemory(p); // (one that came up in the wait first)
@@ -2590,10 +2672,23 @@ struct PipelineCache::ProgramCache {
 				PipelineCacheLog("Shader prefetch: waits, {} MiB of physical memory left (below {} MiB)", available >> 20u,
 				                 minimum >> 20u);
 			waited = true;
-			if (auto* met = p.Followed()) return met;
+			if (auto* met = p.Followed(nullptr, Prefetch::FollowNearby)) return met;
 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
 		}
 		return nullptr;
+	}
+
+	// (KYTY_PREFETCH_PIECES) How far after a place play used the groups followed go: none is dropped, so there are always
+	// some, and with too little memory (WaitForMemory's) only the nearest are worth the paging.
+	static uint64_t PrefetchMinimumMemory() {
+		const char* value = std::getenv("KYTY_PREFETCH_MIN_AVAIL_MB");
+		return (value != nullptr && *value != '\0' ? std::strtoull(value, nullptr, 10) : uint64_t {1024}) << 20u;
+	}
+	static uint32_t FollowReach() {
+		if (!PrefetchPieces()) return Prefetch::FollowWindow;
+		static const uint64_t minimum   = PrefetchMinimumMemory();
+		const uint64_t        available = LocalPlatform::AvailablePhysicalMemory();
+		return available != 0 && available < minimum ? Prefetch::FollowNearby : Prefetch::FollowWindow;
 	}
 
 	// The group translated here unless another thread took it.
@@ -2680,7 +2775,7 @@ struct PipelineCache::ProgramCache {
 		auto& p = *prefetch;
 		while (!p.stop.load(std::memory_order_relaxed) && p.finished.load(std::memory_order_relaxed) < p.groups.size()) {
 			uint64_t seen = 0;
-			if (auto* group = p.Followed(&seen)) {
+			if (auto* group = p.Followed(&seen, FollowReach())) {
 				if (RunGroup(p, *group)) p.followed.fetch_add(1, std::memory_order_relaxed);
 				continue;
 			}
@@ -2898,7 +2993,6 @@ struct PipelineCache::ProgramCache {
 		if (!PrefetchPieces()) return PrefetchedGroup(params, adopt_only);
 		auto* const program = PieceProgram(params);
 		if (program == nullptr || program->taken) return nullptr;
-		if (!adopt_only) prefetch->Follow(program->first_record);
 		auto* const planned = WaitPlanned(*program, adopt_only);
 		if (planned == nullptr || !LoadSpilledPlan(*planned)) return nullptr;
 		program->taken = true;
@@ -2920,6 +3014,7 @@ struct PipelineCache::ProgramCache {
 		const auto found = live->piece_programs.find(key);
 		if (found == live->piece_programs.end()) return;
 		auto* const piece = Prefetch::PieceOf(found->second, FormDigest(key, specialization), push_data_cursor);
+		live->FollowForm(found->second, piece);
 		if (piece != nullptr && piece->push_cursor == push_data_cursor) (void)live->Claim(*piece);
 	}
 
@@ -3008,6 +3103,7 @@ struct PipelineCache::ProgramCache {
 		auto* const program = PieceProgram(params);
 		if (program == nullptr) return AdoptPrefetchedModule(source, options, specialization, push_data_cursor);
 		auto* const piece = Prefetch::PieceOf(*program, FormDigest(lookup_key, specialization), push_data_cursor);
+		if (!adopt_only) prefetch->FollowForm(*program, piece);
 		TakeDoneModules(source, *program);
 		if (piece == nullptr || HoldsForm(source, specialization, push_data_cursor))
 			return AdoptPrefetchedModule(source, options, specialization, push_data_cursor);
