@@ -39,9 +39,12 @@ bool UseStatsOn() {
 	return on;
 }
 
+void WakeReclaimerToFold();
+
 class BufferReclaimer {
 public:
 	~BufferReclaimer() {
+		DeviceFault::g_notes.wake.store(nullptr, std::memory_order_release);
 		{
 			std::lock_guard lock(m_mutex);
 			m_stop = true;
@@ -52,8 +55,19 @@ public:
 	void Push(VmaAllocator allocator, VkBuffer buffer, VmaAllocation allocation) {
 		{
 			std::lock_guard lock(m_mutex);
-			if (!m_thread.joinable()) m_thread = std::thread([this] { Run(); });
+			if (!m_thread.joinable()) {
+				m_thread = std::thread([this] { Run(); });
+				DeviceFault::g_notes.wake.store(&WakeReclaimerToFold, std::memory_order_release);
+			}
 			m_pending.push_back({allocator, buffer, allocation});
+		}
+		m_wake.notify_one();
+	}
+	// (KYTY_FAULT_NOTE_LOG) The device fault report's buffer notes folded into their map on this thread.
+	void FoldNotes() {
+		{
+			std::lock_guard lock(m_mutex);
+			m_fold = true;
 		}
 		m_wake.notify_one();
 	}
@@ -104,8 +118,16 @@ private:
 		std::vector<Item> batch;
 		std::unique_lock  lock(m_mutex);
 		for (;;) {
-			m_wake.wait(lock, [this] { return m_stop || !m_pending.empty(); });
-			if (m_pending.empty() && m_stop) return;
+			m_wake.wait(lock, [this] { return m_stop || m_fold || !m_pending.empty(); });
+			if (std::exchange(m_fold, false)) {
+				lock.unlock();
+				DeviceFault::FoldNotesLocked();
+				lock.lock();
+			}
+			if (m_pending.empty()) {
+				if (m_stop) return;
+				continue;
+			}
 			batch.swap(m_pending);
 			m_busy = true;
 			lock.unlock();
@@ -126,7 +148,7 @@ private:
 	std::mutex              m_mutex;
 	std::condition_variable m_wake, m_idle;
 	std::vector<Item>       m_pending;
-	bool                    m_busy = false, m_stop = false;
+	bool                    m_busy = false, m_stop = false, m_fold = false;
 	std::thread             m_thread;
 	std::mutex              m_free_mutex; // (held over each free: TryHold)
 	std::vector<Item>       m_held;
@@ -136,6 +158,10 @@ private:
 BufferReclaimer& Reclaimer() {
 	static BufferReclaimer reclaimer;
 	return reclaimer;
+}
+
+void WakeReclaimerToFold() {
+	Reclaimer().FoldNotes();
 }
 
 constexpr size_t WATCHES_INITIAL_RESERVE = 0x4000;

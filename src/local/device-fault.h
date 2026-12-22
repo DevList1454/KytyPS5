@@ -12,6 +12,7 @@
 
 #include "common/assert.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "live-switch.h"
 
 #include <algorithm>
 #include <array>
@@ -47,6 +48,26 @@ struct Registry {
 	std::atomic<int>                       report_state {0}; // 0 none, 1 being written, 2 written
 };
 inline Registry g_registry;
+
+// KYTY_FAULT_NOTE_LOG (live fault_note_log): a buffer made or destroyed is appended here, 40 bytes, and goes into the
+// registry's map later: past FoldAt notes on the buffer reclaimer's thread (`wake`; where there is none, by the thread
+// that notes), and before a report reads the map. Each note went into the map at once: up to 65,536 entries, ~1 us, 0.9 ms
+// of the frame in which a hall's 873 buffers are made (KytyPS5 v3 S391). 0: at once, as before, what waits first.
+// `mutex` is held for an append or a swap, never with the map's work; taken inside the registry's (FoldNotes), never the
+// other way round.
+struct NoteLog {
+	struct Note {
+		uint64_t device = 0, size = 0, cpu = 0, at_ns = 0;
+		bool     destroyed = false;
+	};
+	static constexpr size_t    FoldAt = 4096;
+	std::mutex                 mutex;
+	std::vector<Note>          notes;
+	std::vector<Note>          folding; // (under the registry's mutex: the notes being folded, its room the log's next)
+	std::atomic<bool>          waiting {false};
+	std::atomic<void (*)()>    wake {nullptr};
+};
+inline NoteLog g_notes;
 
 // Every pipeline bind goes through BindPipelineHook (installed at device creation): it keeps, per command buffer, the
 // pipelines bound in it (a plain append on the binding thread), and NoteSubmit files them under the submission's
@@ -182,9 +203,8 @@ inline void NoteDiscard(VkCommandBuffer command) {
 	if (const auto found = g_breadcrumbs.open.find(command); found != g_breadcrumbs.open.end()) found->second.clear();
 }
 
-inline void NoteCreated(uint64_t device, uint64_t size, uint64_t cpu) {
-	if (device == 0 || g_registry.device.load(std::memory_order_relaxed) == VK_NULL_HANDLE) return;
-	std::lock_guard lock(g_registry.mutex);
+// (Under the registry's mutex, as the next two.) A buffer made, in the map.
+inline void AddBuffer(uint64_t device, uint64_t size, uint64_t cpu, uint64_t at_ns) {
 	if (g_registry.buffers.size() >= g_registry.buffer_limit) {
 		// The older half of the destroyed ones leave.
 		std::vector<uint64_t> destroyed;
@@ -200,18 +220,69 @@ inline void NoteCreated(uint64_t device, uint64_t size, uint64_t cpu) {
 		}
 		g_registry.buffer_limit = std::max(Registry::BufferHistory, g_registry.buffers.size() * 2);
 	}
-	g_registry.buffers.emplace(device, BufferSpan {size, cpu, NowNs(), 0});
+	g_registry.buffers.emplace(device, BufferSpan {size, cpu, at_ns, 0});
 }
 
-inline void NoteDestroyed(uint64_t device) {
-	if (device == 0 || g_registry.device.load(std::memory_order_relaxed) == VK_NULL_HANDLE) return;
-	std::lock_guard lock(g_registry.mutex);
+// A buffer destroyed, in the map.
+inline void EndBuffer(uint64_t device, uint64_t at_ns) {
 	const auto [first, last] = g_registry.buffers.equal_range(device);
 	for (auto it = first; it != last; ++it)
 		if (it->second.destroyed_ns == 0) {
-			it->second.destroyed_ns = NowNs();
+			it->second.destroyed_ns = at_ns;
 			break;
 		}
+}
+
+// The notes that wait, in the map, in their order.
+inline void FoldNotes() {
+	auto& folding = g_notes.folding;
+	{
+		std::lock_guard lock(g_notes.mutex);
+		folding.swap(g_notes.notes);
+		g_notes.waiting.store(false, std::memory_order_relaxed);
+	}
+	for (const auto& note: folding) {
+		if (note.destroyed) EndBuffer(note.device, note.at_ns);
+		else AddBuffer(note.device, note.size, note.cpu, note.at_ns);
+	}
+	folding.clear();
+}
+
+inline void FoldNotesLocked() {
+	std::lock_guard lock(g_registry.mutex);
+	FoldNotes();
+}
+
+inline void NoteBuffer(uint64_t device, uint64_t size, uint64_t cpu, bool destroyed) {
+	if (device == 0 || g_registry.device.load(std::memory_order_relaxed) == VK_NULL_HANDLE) return;
+	// (Read at each note: the first buffers are made before the weave's values stand.)
+	static auto& log = LiveSwitch::FindBase("fault_note_log");
+	if (log.load(std::memory_order_relaxed) == 0) {
+		std::lock_guard lock(g_registry.mutex);
+		if (g_notes.waiting.load(std::memory_order_relaxed)) FoldNotes(); // (the switch was on)
+		if (destroyed) EndBuffer(device, NowNs());
+		else AddBuffer(device, size, cpu, NowNs());
+		return;
+	}
+	size_t waiting = 0;
+	{
+		std::lock_guard lock(g_notes.mutex);
+		g_notes.notes.push_back({device, size, cpu, NowNs(), destroyed});
+		waiting = g_notes.notes.size();
+		g_notes.waiting.store(true, std::memory_order_relaxed);
+	}
+	if (waiting < NoteLog::FoldAt) return;
+	const auto wake = g_notes.wake.load(std::memory_order_acquire);
+	if (wake == nullptr) FoldNotesLocked();
+	else if (waiting == NoteLog::FoldAt) wake(); // (once a fold)
+}
+
+inline void NoteCreated(uint64_t device, uint64_t size, uint64_t cpu) {
+	NoteBuffer(device, size, cpu, false);
+}
+
+inline void NoteDestroyed(uint64_t device) {
+	NoteBuffer(device, 0, 0, true);
 }
 
 inline const char* AddressType(VkDeviceFaultAddressTypeEXT type) {
@@ -417,6 +488,7 @@ inline void AppendFault(std::string& text, VkDevice device) {
 	}
 	const auto      now = NowNs();
 	std::lock_guard lock(g_registry.mutex);
+	FoldNotes(); // (KYTY_FAULT_NOTE_LOG: what waits, first)
 	for (uint32_t i = 0; i < unique.size(); ++i) {
 		const auto& [address, count] = unique[i];
 		// (The precision is a power of two: the fault is somewhere in the aligned range of that size.)
