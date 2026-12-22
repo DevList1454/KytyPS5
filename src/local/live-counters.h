@@ -591,6 +591,8 @@ enum Id : uint32_t {
 	FilesAheadHeld,  // KYTY_FILE_FOLLOW_LOADS: the game's first reads that queued nothing, no load under way
 	FilesAheadLetGo, // ... files a load had queued and not reached, let go at its end
 	BdaFullRebuilds, // BDA preparations rebuilt over the whole address space: more changes than KYTY_BDA_SPAN_CAP, or too far apart
+	ArgsBackingReads, // KYTY_ARGS_BACKING: indirect draws' arguments read from the backing on a read-watched page
+	ArgsFaults,       // ... read on such a page the plain way, a fault: GPU work wrote them
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -613,7 +615,7 @@ inline constexpr const char* Names[Count] = {
     "light_ahead_gone", "light_ahead_verified_bytes", "light_ahead_unjudged_bytes", "light_ahead_mismatch", "light_ahead_planted",
     "light_ahead_caught",
     "files_ahead", "files_ahead_play", "files_ahead_held", "files_ahead_let_go",
-    "bda_full_rebuilds",
+    "bda_full_rebuilds", "args_backing_reads", "args_faults",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 

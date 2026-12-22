@@ -3697,6 +3697,23 @@ uint32_t CommandProcessor::TryNativeIndirectAutoDraw(std::span<const uint32_t> p
 #endif
 }
 
+// The arguments of an indirect draw or dispatch, or a draw count (`address`: the game's, synchronized by the caller).
+// KYTY_ARGS_BACKING (live args_backing): where the GPU wrote elsewhere on their page a plain read faults, and that fault
+// waits for every readback under way and brings 512 KiB back: 0.4-4.5 ms for 16 or 20 bytes the GPU never wrote (KytyPS5
+// v3 S366). Read from the backing then, as every word a shader's tables are evaluated with is, where no GPU work wrote
+// them; the plain read where some did. 0: always the plain read, as before.
+static void ReadIndirectArgs(void* args, uint64_t address, uint64_t size) {
+	static auto& backing = LiveSwitch::FindBase("args_backing");
+	if (backing.load(std::memory_order_relaxed) != 0) {
+		if (Libs::LibKernel::Memory::TryReadGpuCleanBackingOnWatchedPage(address, args, size)) {
+			LiveCounters::Add(LiveCounters::ArgsBackingReads);
+			return;
+		}
+		if (Libs::LibKernel::Memory::ReadFaults(address, size)) LiveCounters::Add(LiveCounters::ArgsFaults);
+	}
+	std::memcpy(args, reinterpret_cast<const void*>(address), size);
+}
+
 uint32_t CommandProcessor::TryDrawIndirectRun(std::span<const uint32_t> packets) {
 	constexpr uint32_t max_draws = DrawIndirectRunMax;
 	if (FrameCapture::Active()) return 0; // one record per draw while a frame is recorded
@@ -3732,7 +3749,7 @@ uint32_t CommandProcessor::TryDrawIndirectRun(std::span<const uint32_t> packets)
 		    !LibKernel::Memory::SyncGpuCleanBacking(address, sizeof(DrawIndexedIndirectArgs)))
 			return 0;
 		DrawIndexedIndirectArgs args {};
-		std::memcpy(&args, reinterpret_cast<const void*>(address), sizeof(args));
+		ReadIndirectArgs(&args, address, sizeof(args));
 		last_instances         = args.instance_count;
 		const uint32_t indices = m_index_buffer_size
 		                             ? std::min(args.index_count_per_instance, m_index_buffer_size)
@@ -3767,8 +3784,7 @@ void CommandProcessor::DrawIndirect(uint32_t data_offset, uint32_t draw_initiato
 	EXIT_NOT_IMPLEMENTED((draw_initiator & ~0x20u) != 2u);
 	EXIT_NOT_IMPLEMENTED(m_draw_indirect_args_base_addr == 0);
 
-	const auto* args_addr =
-	    reinterpret_cast<const void*>(m_draw_indirect_args_base_addr + data_offset);
+	const uint64_t args_addr = m_draw_indirect_args_base_addr + data_offset;
 	if (TryGpuIndirectDraw(m_draw_indirect_args_base_addr + data_offset, 1,
 	                       indexed ? sizeof(DrawIndexedIndirectArgs) : sizeof(DrawIndirectArgs), indexed))
 		return;
@@ -3785,7 +3801,7 @@ void CommandProcessor::DrawIndirect(uint32_t data_offset, uint32_t draw_initiato
 
 	if (!indexed) {
 		DrawIndirectArgs args {};
-		std::memcpy(&args, args_addr, sizeof(args));
+		ReadIndirectArgs(&args, args_addr, sizeof(args));
 		m_num_instances = args.instance_count;
 		DrawIndexAuto({.vertex_count   = args.vertex_count_per_instance,
 		               .instance_count = args.instance_count,
@@ -3796,7 +3812,7 @@ void CommandProcessor::DrawIndirect(uint32_t data_offset, uint32_t draw_initiato
 	}
 
 	DrawIndexedIndirectArgs args {};
-	std::memcpy(&args, args_addr, sizeof(args));
+	ReadIndirectArgs(&args, args_addr, sizeof(args));
 
 	uint64_t index_size = 0;
 	switch (m_index_type_and_size) {
@@ -3848,7 +3864,7 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 				     reinterpret_cast<uint64_t>(count_addr));
 			}
 		}
-		draw_count = *count_addr;
+		ReadIndirectArgs(&draw_count, reinterpret_cast<uint64_t>(count_addr), sizeof(draw_count));
 		if (draw_count > max_count_or_count) {
 			draw_count = max_count_or_count;
 		}
@@ -3878,7 +3894,9 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		                       static_cast<uint64_t>(i) * stride_in_bytes;
 
 		if (!indexed) {
-			auto* args = reinterpret_cast<const DrawIndirectArgs*>(args_addr);
+			DrawIndirectArgs read {};
+			ReadIndirectArgs(&read, args_addr, sizeof(read));
+			const auto* args = &read;
 			m_num_instances = args->instance_count;
 			DrawIndexAuto({.vertex_count   = args->vertex_count_per_instance,
 			               .instance_count = args->instance_count,
@@ -3888,7 +3906,9 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 			continue;
 		}
 
-		auto* args = reinterpret_cast<const DrawIndexedIndirectArgs*>(args_addr);
+		DrawIndexedIndirectArgs read {};
+		ReadIndirectArgs(&read, args_addr, sizeof(read));
+		const auto* args = &read;
 
 		uint64_t index_size = 0;
 		switch (m_index_type_and_size) {
@@ -4007,7 +4027,7 @@ void CommandProcessor::DispatchIndirectAddress(uint64_t args_addr, uint32_t mode
 		}
 	}
 	DispatchIndirectArgs args {};
-	std::memcpy(&args, reinterpret_cast<const void*>(args_addr), sizeof(args));
+	ReadIndirectArgs(&args, args_addr, sizeof(args));
 
 	DispatchDirect(args.thread_group_x, args.thread_group_y, args.thread_group_z, mode, args_addr);
 }
