@@ -5,6 +5,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,9 @@
 #include <wintrust.h>
 
 #include "core-reserve.h"
+#include "live-counters.h"
+#include "live-switch.h"
+#include "slow-log.h"
 #pragma comment(lib, "wintrust.lib")
 #pragma comment(lib, "crypt32.lib")
 #include <atomic>
@@ -945,15 +949,24 @@ struct FileFollow {
 	std::condition_variable                   ready;
 	std::unordered_map<std::string, uint32_t> index; // host path -> place in the recording
 	std::vector<const std::string*>           paths; // index's keys in recorded order
-	std::vector<uint8_t>                      queued; // per place: queued, opened or opened by the game
+	std::vector<uint8_t>                      queued; // per place: 0, or FollowWaiting in the queue, 1 past it or opened by the game
 	std::vector<uint64_t>                     closed; // per place: when KeptFileCloser closed it (GetTickCount64), or 0
 	std::deque<uint32_t>                      queue;
 	std::string                               root; // (with its separator)
 	FILE*                                     out       = nullptr;
 	uint32_t                                  unflushed = 0;
 	bool                                      on        = false;
+	std::array<uint64_t, 32>                  recent {}; // GetTickCount64 at the game's last first reads, the oldest at [reads % 32]
+	uint64_t                                  reads      = 0; // the game's first reads
+	uint64_t                                  load       = 0; // when the last map's load began (GetTickCount64), 0: none yet
+	uint64_t                                  load_reads = 0; // `reads` then
+	bool                                      loading    = true; // (from the start: until the first map's load ends)
+	float                                     player[2] {};   // where the player was last (FollowPlayer), `placed`
+	bool                                      placed = false;
+	uint32_t                                  steps  = 0; // ... and how often in a row they had moved a step
 };
-FileFollow g_follow;
+FileFollow            g_follow;
+std::atomic<uint64_t> g_follow_ask {0}; // when FollowAsksPlayer next says yes (GetTickCount64), 0: no load under way
 // The opens wait (metadata, the antivirus), each thread one at a time: the 1-1 fog took 28.5-30.7 s with 4 threads and
 // windows of 256, 24.3 s with 8 and 512, 17.6-20.6 s with 16 and 1024, 18.8 s with 32 and 2048. (KYTY_FILE_FOLLOW_WINDOW,
 // KYTY_FILE_FOLLOW_THREADS: other counts.)
@@ -967,17 +980,88 @@ constexpr uint64_t FollowAgainMs = 5 * 60 * 1000;
 // on a drive whose file system or driver takes no more, it seems), and went through with the read-ahead off (issue
 // #249); this desktop peaked at 42 thousand. Lowered when an open of the game's fails (CloseFilesOpenedAhead).
 std::atomic<size_t> g_kept_open_max {48 * 1024};
+constexpr uint8_t   FollowWaiting = 2; // (FileFollow::queued)
+
+// KYTY_FILE_FOLLOW_LOADS (live file_follow_loads; 0: files are opened ahead at any time): at 1 only while the game
+// loads. Past a load no more are (the few opens under way end), and those queued and not reached are let go, to be
+// queued anew by the next. The recording is a tour of every world, so in play the windows held files of worlds the
+// player was not in, and Microsoft Defender scans each file as it is opened: without an exclusion for the game's
+// folder, a walk at the Inner Ward had a p99 of 33-35 ms with the read-ahead and 24-25 ms without it (issue #240).
+// A load begins at the start-up and wherever the game reads a map's list of what to load (FollowLoad). It is over once
+// the game's own first reads fall away, fewer than FileFollow::recent holds in FollowLoadEndsMs, or once the player walks
+// (FollowPlayer: walking at the Inner Ward the game made 123 first reads a second, loading it 400). The start-up lasts
+// until the first map's load is over: the title screen's own reads come in two bursts, seconds apart. Reads in play begin
+// none; a game that reads no such list stays in its start-up. (The game's 3D view, FrameGen::TakeScene, does not tell a
+// load: it was noted all through the loading fog after Continue.)
+constexpr uint64_t FollowLoadEndsMs = 5000;
+// The player is asked for from this long after the map's list (one still walking as the game reads it ends no load), this
+// often; a step between two answers is a walker's or a runner's (metres; more is the game putting them somewhere, or a
+// runner after a gap in the reads: the count starts again), so many of them in a row a walk. (On a trip to 2-1 with the
+// stick held, the player was there from 4 s after the list and stood still until the loading fog had gone.)
+constexpr uint64_t FollowPlayerFromMs = 5000, FollowPlayerEachMs = 100;
+constexpr float    FollowStepMin = 0.05f, FollowStepMax = 3.0f;
+constexpr uint32_t FollowStepsWalk = 5;
+
+std::atomic<int64_t>& FollowLoadsSwitch() {
+	static auto& loads = LiveSwitch::FindBase("file_follow_loads");
+	return loads;
+}
+
+// (g_follow.mutex held) A load's beginning or end in the log (KYTY_HITCH_LOG_MS=0: not).
+void LogFollowLoad(const char* what, double seconds, uint64_t reads) {
+	if (SlowLog::HitchThreshold() <= 0.0) return;
+	const auto count = [](LiveCounters::Id id) { return static_cast<unsigned long long>(LiveCounters::Value(id)); };
+	std::printf("[tsc %llu] Files: %s, %.1f s and %llu first reads after the last map's list; since the start %llu opened ahead, "
+	            "%llu of them past a load, %llu let go, %llu first reads held (file_follow_loads=%lld)\n",
+	            static_cast<unsigned long long>(__rdtsc()), what, seconds, static_cast<unsigned long long>(reads),
+	            count(LiveCounters::FilesAhead), count(LiveCounters::FilesAheadPlay), count(LiveCounters::FilesAheadLetGo),
+	            count(LiveCounters::FilesAheadHeld), static_cast<long long>(FollowLoadsSwitch().load(std::memory_order_relaxed)));
+	std::fflush(stdout);
+}
+
+// (g_follow.mutex held) The map's load ends: `what` for the log, `at` when (GetTickCount64).
+void EndFollowLoad(const char* what, uint64_t at) {
+	g_follow.loading = false;
+	g_follow_ask.store(0, std::memory_order_relaxed);
+	LogFollowLoad(what, static_cast<double>(at - g_follow.load) / 1000.0, g_follow.reads - g_follow.load_reads);
+}
+
+// (g_follow.mutex held) Whether the game loads at `now` (GetTickCount64). A load whose reads fell away ends here, when it
+// is next asked about: the log's seconds are those to the last read but 31, its reads all until now.
+bool FollowLoading(uint64_t now) {
+	if (!g_follow.loading || g_follow.load == 0) return g_follow.loading;
+	const uint64_t since = std::max(g_follow.load, g_follow.recent[g_follow.reads % g_follow.recent.size()]);
+	if (now - since < FollowLoadEndsMs) return true;
+	EndFollowLoad("a map's load over, its reads fallen away", since);
+	return false;
+}
 
 void FollowOpenThread() {
 	SetThreadName("Kyty.FileOpen");
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 	for (;;) {
 		std::string path;
+		bool        loading = true;
 		{
 			std::unique_lock lock(g_follow.mutex);
 			g_follow.ready.wait(lock, [] { return !g_follow.queue.empty(); });
-			path = *g_follow.paths[g_follow.queue.front()];
+			loading = FollowLoading(GetTickCount64());
+			if (!loading && FollowLoadsSwitch().load(std::memory_order_relaxed) != 0) {
+				// (Not those the game has opened itself since they were queued: FollowAgainMs is theirs.)
+				uint64_t let_go = 0;
+				for (const auto place: g_follow.queue)
+					if (g_follow.queued[place] == FollowWaiting) {
+						g_follow.queued[place] = 0;
+						++let_go;
+					}
+				LiveCounters::Add(LiveCounters::FilesAheadLetGo, let_go);
+				g_follow.queue.clear();
+				continue;
+			}
+			const auto place = g_follow.queue.front();
 			g_follow.queue.pop_front();
+			g_follow.queued[place] = 1;
+			path                   = *g_follow.paths[place];
 		}
 		{
 			const std::lock_guard lock(g_kept_files_mutex);
@@ -1001,6 +1085,8 @@ void FollowOpenThread() {
 			continue;
 		}
 		QueueIdleLocked(g_idle_ahead, kept->second, path);
+		LiveCounters::Add(LiveCounters::FilesAhead);
+		if (!loading) LiveCounters::Add(LiveCounters::FilesAheadPlay);
 	}
 }
 
@@ -1047,9 +1133,12 @@ void KeptFileCloser() {
 		paths.clear();
 		if (now - reported >= 60000) {
 			std::printf("Files: in the last %.0f s %llu of the game's closed %.0f s after its last read (the data stays cached "
-			            "as available memory), %llu opened ahead and not read; %zu open\n",
+			            "as available memory), %llu opened ahead and not read; %zu open; since the start %llu opened ahead, %llu "
+			            "of them past a load\n",
 			            static_cast<double>(now - reported) / 1000.0, static_cast<unsigned long long>(read),
-			            static_cast<double>(IdleCloseMs()) / 1000.0, static_cast<unsigned long long>(ahead), open);
+			            static_cast<double>(IdleCloseMs()) / 1000.0, static_cast<unsigned long long>(ahead), open,
+			            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::FilesAhead)),
+			            static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::FilesAheadPlay)));
 			read = ahead = 0;
 			reported     = now;
 		}
@@ -1060,7 +1149,10 @@ void KeptFileCloser() {
 void FollowFrom(const std::string& path) {
 	std::lock_guard lock(g_follow.mutex);
 	if (!g_follow.on) return;
-	const auto found = g_follow.index.find(path);
+	const uint64_t now = GetTickCount64();
+	g_follow.recent[g_follow.reads++ % g_follow.recent.size()] = now;
+	const bool loading = FollowLoading(now);
+	const auto found   = g_follow.index.find(path);
 	if (found == g_follow.index.end()) {
 		const auto place = static_cast<uint32_t>(g_follow.paths.size());
 		const auto added = g_follow.index.emplace(path, place).first;
@@ -1079,13 +1171,16 @@ void FollowFrom(const std::string& path) {
 	}
 	g_follow.queued[found->second] = 1;
 	g_follow.closed[found->second] = 0;
+	if (!loading && FollowLoadsSwitch().load(std::memory_order_relaxed) != 0) {
+		LiveCounters::Add(LiveCounters::FilesAheadHeld);
+		return;
+	}
 	// Ahead of the windows queued before (the game left them, or is past them): the next file first.
-	const auto     end = std::min<size_t>(size_t {found->second} + 1 + g_follow_window, g_follow.paths.size());
-	const uint64_t now = GetTickCount64();
-	bool           any = false;
+	const auto end = std::min<size_t>(size_t {found->second} + 1 + g_follow_window, g_follow.paths.size());
+	bool       any = false;
 	for (auto place = end; place-- > size_t {found->second} + 1;)
 		if (g_follow.queued[place] == 0 || (g_follow.closed[place] != 0 && now - g_follow.closed[place] >= FollowAgainMs)) {
-			g_follow.queued[place] = 1;
+			g_follow.queued[place] = FollowWaiting;
 			g_follow.closed[place] = 0;
 			g_follow.queue.push_front(static_cast<uint32_t>(place));
 			any = true;
@@ -1199,6 +1294,7 @@ void FollowKeptFiles(const std::string& recording, const std::string& root) {
 		// KYTY_FILE_OPEN_MAX=<n>: the files kept open before the openers stop (g_kept_open_max).
 		if (const char* value = std::getenv("KYTY_FILE_OPEN_MAX"); value != nullptr && *value != '\0')
 			g_kept_open_max.store(std::max<size_t>(std::strtoull(value, nullptr, 10), 256), std::memory_order_relaxed);
+		(void)FollowLoadsSwitch(); // (made here, before g_follow.mutex is held; a `set` finds it from now on)
 		std::lock_guard lock(g_follow.mutex);
 		g_follow.root = root;
 		if (!g_follow.root.empty() && g_follow.root.back() != '/' && g_follow.root.back() != '\\') g_follow.root += '/';
@@ -1230,6 +1326,40 @@ void FollowKeptFiles(const std::string& recording, const std::string& root) {
 		g_follow.on  = true;
 		for (uint32_t t = 0; t < g_follow_threads; ++t) std::thread(FollowOpenThread).detach();
 	});
+}
+
+void FollowLoad() {
+	const std::lock_guard lock(g_follow.mutex);
+	if (!g_follow.on) return;
+	const uint64_t now = GetTickCount64();
+	(void)FollowLoading(now); // (the last load's end, if nothing was read or opened since)
+	LogFollowLoad("a map's load begins", g_follow.load != 0 ? static_cast<double>(now - g_follow.load) / 1000.0 : 0.0,
+	              g_follow.reads - g_follow.load_reads);
+	g_follow.load       = now;
+	g_follow.load_reads = g_follow.reads;
+	g_follow.loading    = true;
+	g_follow.placed     = false;
+	g_follow.steps      = 0;
+	g_follow_ask.store(now + FollowPlayerFromMs, std::memory_order_relaxed);
+}
+
+bool FollowAsksPlayer() {
+	uint64_t ask = g_follow_ask.load(std::memory_order_relaxed);
+	if (ask == 0) return false;
+	const uint64_t now = GetTickCount64();
+	return now >= ask && g_follow_ask.compare_exchange_strong(ask, now + FollowPlayerEachMs, std::memory_order_relaxed);
+}
+
+void FollowPlayer(float x, float z) {
+	const std::lock_guard lock(g_follow.mutex);
+	if (!g_follow.loading || g_follow.load == 0) return;
+	const float step   = std::hypot(x - g_follow.player[0], z - g_follow.player[1]);
+	const bool  walked = g_follow.placed && step >= FollowStepMin && step <= FollowStepMax;
+	g_follow.player[0] = x;
+	g_follow.player[1] = z;
+	g_follow.placed    = true;
+	g_follow.steps     = walked ? g_follow.steps + 1 : 0;
+	if (g_follow.steps >= FollowStepsWalk) EndFollowLoad("a map's load over, the player walks", GetTickCount64());
 }
 
 void PrefetchKeptFile(const std::string& path) {
@@ -2644,6 +2774,14 @@ void DoneKeptReadFile(const std::string& /*path*/) {}
 void PrefetchKeptFile(const std::string& /*path*/) {}
 
 void FollowKeptFiles(const std::string& /*recording*/, const std::string& /*root*/) {}
+
+void FollowLoad() {}
+
+bool FollowAsksPlayer() {
+	return false;
+}
+
+void FollowPlayer(float /*x*/, float /*z*/) {}
 
 std::vector<std::pair<uint32_t, std::string>> ProcessThreads() {
 	return {};

@@ -110,6 +110,14 @@ void PrefetchKeptFile(const std::string& path);
 // new ones appended). Each one the game opens, or first reads after it was opened here, has the 1024 recorded after it
 // opened on threads of their own, ahead of the game's reads.
 void FollowKeptFiles(const std::string& recording, const std::string& root);
+// Any thread: the game begins to load a map (it reads the map's list of what to load). With KYTY_FILE_FOLLOW_LOADS=1 files
+// are opened ahead only from here, or the start-up, until the game's own first reads fall away or the player walks
+// (Windows).
+void FollowLoad();
+// Any thread: whether to say where the player is (FollowPlayer): a map's load may be over, and it was not asked for
+// 100 ms. Then their place on the ground, in metres: once they walk, the load is over.
+bool FollowAsksPlayer();
+void FollowPlayer(float x, float z);
 
 // Stack bounds of the calling thread; false when unknown.
 bool CurrentThreadStack(uint64_t* low, uint64_t* high);

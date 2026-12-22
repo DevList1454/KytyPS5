@@ -10,6 +10,7 @@
 #include "kernel/memory.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "loader/demonsSoulsWarp.h"
 #include "loader/startupMovies.h"
 #include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
@@ -1357,7 +1358,8 @@ static int ReadHostFileToGuest(const std::string& host_path, uint64_t file_offse
                                uint64_t destination, uint64_t size, uint64_t* bytes_read);
 
 // Demon's Souls loads a map: its .arealoadlist first (/map/m02_00_00_00/m02_00_00_00.arealoadlist). The map is the
-// scene the pipeline warmup makes the recorded pipelines of (local/scene-tags.h).
+// scene the pipeline warmup makes the recorded pipelines of (local/scene-tags.h), and a load of the read-ahead's begins
+// (LocalPlatform::FollowLoad; the same map's again too: Enter passes it over).
 static void NoteSceneRead(const std::string& path) {
 	constexpr std::string_view Suffix = ".arealoadlist";
 	constexpr size_t           Name   = 12; // m02_00_00_00
@@ -1370,6 +1372,7 @@ static void NoteSceneRead(const std::string& path) {
 		else if (c != '_') return;
 	}
 	SceneTags::Enter(id != 0 ? id : 0x80000000u);
+	LocalPlatform::FollowLoad();
 }
 
 static int ExecuteAprCommandBuffer(uint64_t command_buffer, int32_t* execution_result,
@@ -1587,6 +1590,11 @@ static int ReadHostFileToGuest(const std::string& host_path, uint64_t file_offse
 	}
 	if (!AprShared::IsValidGuestRange(destination, size, true)) {
 		return LibKernel::KERNEL_ERROR_EFAULT;
+	}
+	// (A map's load is over once the player walks: 01.007.000; another build's ends by its reads alone.)
+	if (LocalPlatform::FollowAsksPlayer()) {
+		float at[3] {}, yaw = 0;
+		if (Loader::DemonsSoulsWarp::PlayerPlace(at, &yaw)) LocalPlatform::FollowPlayer(at[0], at[2]);
 	}
 
 	// A slow read's phases (a 16 KiB read took 221 ms in play): opening the file, reading it, copying into guest memory
