@@ -581,14 +581,25 @@ int GpuResourceManager::UnmappedSinceLogged(uint64_t epoch, uint64_t vaddr, uint
 	return 2; // (no entry as old as `epoch`: UnmappedSince's walk answers)
 }
 
-// KYTY_BDA_SPAN_CAP (live bda_span_cap; -1, the default: 4096 under KYTY_SPECULATE=4, else 0; 0: 256 as before; N: N): the
-// registration spans one refresh takes incrementally; past them it rebuilds the requests over the whole address space
-// (a commit's batch of registrations in an area's first frame passed 64 / 256 and paid the full rebuild, ~1 ms).
+// KYTY_BDA_SPAN_CAP (live bda_span_cap, a weave base switch: LiveSwitch::BaseValues; N: N; 0: 4096 under KYTY_SPECULATE=4,
+// else 256 as before): the registration spans one refresh takes incrementally; past them it rebuilds the requests over the
+// whole address space (an area's first frame passed 64 / 256 again and again and paid the full rebuild each time: ~1 ms a
+// commit's batch in mode 4, 1.0-1.7 ms of a hall's frame of 957 registrations with the weave, KytyPS5 v3 S391).
 static size_t BdaSpanCap() {
-	static auto& span_cap = LiveSwitch::Find("bda_span_cap", -1);
+	static auto& span_cap = LiveSwitch::FindBase("bda_span_cap");
 	const auto   cap      = span_cap.load(std::memory_order_relaxed);
-	if (cap >= 0) return cap > 0 ? static_cast<size_t>(cap) : 256u;
+	if (cap > 0) return static_cast<size_t>(cap);
 	return kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4 ? 4096u : 256u;
+}
+
+// (KYTY_BDA_SPAN_CAP above 0) Each window moves the requests after it twice: with more apart than a refresh took without the
+// switch, one walk of the whole address space costs no more (a hall's changes lie together, ~900 of them; a level's
+// unmapped may not).
+static void BoundBdaWindows(std::vector<std::pair<uint64_t, uint64_t>>& windows) {
+	static auto& span_cap = LiveSwitch::FindBase("bda_span_cap");
+	if (windows.size() <= 256u || span_cap.load(std::memory_order_relaxed) <= 0) return;
+	LiveCounters::Add(LiveCounters::BdaFullRebuilds);
+	windows.assign(1, {0, UINT64_MAX});
 }
 
 void GpuResourceManager::NoteBdaSpan(uint64_t vaddr, uint64_t size) {
@@ -606,6 +617,7 @@ void GpuResourceManager::RefreshBdaRanges() {
 	// The tracker regions to collect again, as merged [begin, end) windows (requests lie in one region each).
 	std::vector<std::pair<uint64_t, uint64_t>> windows;
 	if (m_bda_rebuild) {
+		LiveCounters::Add(LiveCounters::BdaFullRebuilds);
 		windows.emplace_back(0, UINT64_MAX);
 	} else {
 		std::ranges::sort(m_bda_spans, {}, &GuestRange::address);
@@ -619,6 +631,7 @@ void GpuResourceManager::RefreshBdaRanges() {
 			}
 		}
 	}
+	BoundBdaWindows(windows);
 	m_bda_spans.clear();
 	m_bda_rebuild = false;
 	std::vector<RangeSet::Range> ranges;

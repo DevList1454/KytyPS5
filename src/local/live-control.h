@@ -130,7 +130,7 @@ inline void Flip() {
 		                                     C::TableDraws, C::TableStores, C::TableStoreVariant, C::TableStoreTargets,
 		                                     C::TableRefusedSets, C::TableNoSet, C::TableDrawNative, C::TableEvaluations,
 		                                     C::TableStoreDeferred, C::AddressSpaceBusyWaitKt, C::AddressSpaceUnmapCallKt,
-		                                     C::AddressSpaceTrimKt};
+		                                     C::AddressSpaceTrimKt, C::BdaFullRebuilds};
 		static constexpr const char* waits[] = {"gpu_wait", "readback_wait", "download_wait", "compile", "record_wait"};
 		static std::chrono::steady_clock::time_point     last {};
 		static int64_t                                   last_idle = 0;
