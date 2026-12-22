@@ -668,10 +668,11 @@ static bool PrefetchForms() {
 	return on;
 }
 
-// KYTY_PREFETCH_PIECES (0 by default): the shader prefetch works by single recorded inputs, not by whole programs. A new
-// player met one frame of 326-352 ms as the loading fog lifted: 40-52 programs translated by the GPU thread, whose inputs
-// the prefetch had had 4-5 s to make; it made the programs' guessed inputs with the recorded ones (16,192 of 38,018), and
-// a lookup waited for all of a program's, up to 24 (KytyPS5 v3 S389). With 1:
+// KYTY_PREFETCH_PIECES (prefetch_pieces, 1 with the weave): the shader prefetch works by single recorded inputs, not by
+// whole programs. A new player met one frame of 326-352 ms as the loading fog lifted: 40-52 programs translated by the GPU
+// thread, whose inputs the prefetch had had 4-5 s to make; it made the programs' guessed inputs with the recorded ones
+// (16,192 of 38,018), and a lookup waited for all of a program's, up to 24 (KytyPS5 v3 S389). None translated there now,
+// the longest frame of that moment 25 ms (S390, one launch). With 1:
 // - Each recorded input is a group of its own (SplitGroups); a program's guessed inputs are one, after every recorded one;
 //   a program no play recorded is one, as at 0. What a program's groups share, its plan above all, is a Prefetch::Program.
 // - A lookup waits for a form being made (WaitPlanned, AdoptForm), not for all of its program's, and marks the form it makes
@@ -682,10 +683,10 @@ static bool PrefetchForms() {
 //   (the frame's programs stood in one pushed out).
 // - Every worker stays until each recorded input is made, whoever recorded it (StartPrefetch: recorded_groups). At 0 those
 //   past the gentle half go once this PC's own recorded play is done: at once for a new player.
-// 0: a group a program, as before. Read once, at the start: a live `set` changes nothing.
+// 0: a group a program, as before. Read once, at the start: a live `set` changes nothing, as KYTY_PREFETCH_FORMS.
 static bool PrefetchPiecesAsked() {
 	const char* set = std::getenv("KYTY_PREFETCH_PIECES");
-	return set != nullptr && *set != '\0' && std::strtoll(set, nullptr, 10) != 0;
+	return set != nullptr && *set != '\0' ? std::strtoll(set, nullptr, 10) != 0 : Weave::Predicted();
 }
 static bool PrefetchPieces() {
 	static const bool on = PrefetchPiecesAsked();
@@ -5458,6 +5459,7 @@ PipelineCache::PipelineCache(GraphicContext& graphics)
 	(void)TableNeededOnly(); // (made here, so a live `set` finds it before its first use)
 	g_live_pipeline_cache          = this;
 	(void)LiveSwitch::FindBase("prefetch_forms"); // (made for the record: PrefetchForms reads the variable itself, once)
+	(void)LiveSwitch::FindBase("prefetch_pieces"); // (the same: PrefetchPieces)
 	LiveCounters::g_objects_report = [](uint64_t id) {
 		if (g_live_pipeline_cache != nullptr) g_live_pipeline_cache->ReportObjects(id);
 	};

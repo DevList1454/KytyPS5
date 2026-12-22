@@ -86,8 +86,8 @@ inline bool Set(const char* name, int64_t value) {
 // Set in the environment, the value set holds either way. weave_secondaries is 0 here: off with the weave too, turned
 // on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's and light_ahead's verify value, 2, is their variable's or
 // a `set`'s.
-// prefetch_forms is here for the record: the pipeline cache reads its variable once, at the start, and no `set` or
-// FollowWeave reaches it after.
+// prefetch_forms and prefetch_pieces are here for the record: the pipeline cache reads their variables once, at the start,
+// and no `set` or FollowWeave reaches them after.
 struct BaseValue {
 	const char* name;
 	int64_t     value;
@@ -98,7 +98,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"weave_draw_indirect", 1}, {"weave_contract", 1},    {"weave_secondaries", 0}, {"weave_lean_make", 5},
     {"hot_constants", 1},     {"result_snapshots", 2},    {"args_upload", 1},       {"self_serve", 1},
     {"table_upload", 1},      {"plan_preload_use", 1},    {"pipeline_key_ids", 1},
-    {"prefetch_forms", 1},
+    {"prefetch_forms", 1},    {"prefetch_pieces", 1},
     {"table_needed_only", 1}, {"light_ahead", 1},         {"file_follow_loads", 1},
 };
 
