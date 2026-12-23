@@ -130,7 +130,7 @@ inline void Flip() {
 		                                     C::TableDraws, C::TableStores, C::TableStoreVariant, C::TableStoreTargets,
 		                                     C::TableRefusedSets, C::TableNoSet, C::TableDrawNative, C::TableEvaluations,
 		                                     C::TableStoreDeferred, C::AddressSpaceBusyWaitKt, C::AddressSpaceUnmapCallKt,
-		                                     C::AddressSpaceTrimKt, C::BdaFullRebuilds, C::ArgsBackingReads, C::ArgsFaults,
+		                                     C::AddressSpaceTrimKt, C::BdaFullRebuilds, C::ArgsBackingReads,
 		                                     C::HiddenAheadTaken, C::HiddenAheadTakenBytes, C::HiddenAheadWrittenPages,
 		                                     C::HiddenAheadMissed, C::HiddenAheadLate, C::HiddenAheadBusy, C::HiddenAheadRefused,
 		                                     C::HiddenAheadTakeNs, C::HiddenAheadImageTaken, C::HiddenAheadImagePartly,

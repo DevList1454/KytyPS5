@@ -3710,7 +3710,6 @@ static void ReadIndirectArgs(void* args, uint64_t address, uint64_t size) {
 			LiveCounters::Add(LiveCounters::ArgsBackingReads);
 			return;
 		}
-		if (Libs::LibKernel::Memory::ReadFaults(address, size)) LiveCounters::Add(LiveCounters::ArgsFaults);
 	}
 	std::memcpy(args, reinterpret_cast<const void*>(address), size);
 }

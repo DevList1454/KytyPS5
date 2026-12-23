@@ -592,7 +592,6 @@ enum Id : uint32_t {
 	FilesAheadLetGo, // ... files a load had queued and not reached, let go at its end
 	BdaFullRebuilds, // BDA preparations rebuilt over the whole address space: more changes than KYTY_BDA_SPAN_CAP, or too far apart
 	ArgsBackingReads, // KYTY_ARGS_BACKING: indirect draws' arguments read from the backing on a read-watched page
-	ArgsFaults,       // ... read on such a page the plain way, a fault: GPU work wrote them
 	HiddenAheadMade, // KYTY_HIDDEN_AHEAD: buffers the helper made and filled
 	HiddenAheadMadeBytes, // ... their bytes
 	HiddenAheadLetGo, // ... of them (or not finished), let go unused
@@ -679,7 +678,7 @@ inline constexpr const char* Names[Count] = {
     "light_ahead_gone", "light_ahead_verified_bytes", "light_ahead_unjudged_bytes", "light_ahead_mismatch", "light_ahead_planted",
     "light_ahead_caught",
     "files_ahead", "files_ahead_play", "files_ahead_held", "files_ahead_let_go",
-    "bda_full_rebuilds", "args_backing_reads", "args_faults",
+    "bda_full_rebuilds", "args_backing_reads",
     "hidden_ahead_made", "hidden_ahead_made_bytes", "hidden_ahead_let_go", "hidden_ahead_taken",
     "hidden_ahead_taken_bytes", "hidden_ahead_written_pages", "hidden_ahead_missed", "hidden_ahead_late",
     "hidden_ahead_busy", "hidden_ahead_refused", "hidden_ahead_held", "hidden_ahead_held_ns", "hidden_ahead_take_ns", "hidden_ahead_calm_ns",
