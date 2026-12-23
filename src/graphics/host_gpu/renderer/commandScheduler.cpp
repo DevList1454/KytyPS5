@@ -1056,7 +1056,7 @@ uint64_t CommandScheduler::SubmitRecorded(Recorder& recorder, size_t count) {
 		uint64_t tick = 0;
 		for (size_t i = 0; i < count; ++i) {
 			if (m_batched + 2 >= MaxSubmitEntries) {
-				(void)SubmitBuffers({m_batch.data(), m_batched}, {});
+				(void)SubmitBuffers({m_batch.data(), m_batched}, AfterCopies({}));
 				m_batched = 0;
 			}
 			const auto& recorded = recorder.recorded[i];
@@ -1064,7 +1064,7 @@ uint64_t CommandScheduler::SubmitRecorded(Recorder& recorder, size_t count) {
 			tick = recorder.buffers[recorded.index].second = m_master.CurrentTick();
 		}
 		if (m_batched + 2 > MaxSubmitEntries) {
-			(void)SubmitBuffers({m_batch.data(), m_batched}, {});
+			(void)SubmitBuffers({m_batch.data(), m_batched}, AfterCopies({}));
 			m_batched = 0;
 		}
 		recorder.recorded.erase(recorder.recorded.begin(), recorder.recorded.begin() + static_cast<ptrdiff_t>(count));
@@ -1076,13 +1076,13 @@ uint64_t CommandScheduler::SubmitRecorded(Recorder& recorder, size_t count) {
 		const auto& recorded = recorder.recorded[i];
 		entries[n++]         = {recorder.buffers[recorded.index].first, recorded.ended, recorded.timestamp_slot};
 		if (n == MaxSubmitEntries || i + 1 == count) {
-			tick = SubmitBuffers({entries.data(), n}, {});
+			tick = SubmitBuffers({entries.data(), n}, AfterCopies({}));
 			for (size_t j = first; j <= i; ++j) recorder.buffers[recorder.recorded[j].index].second = tick;
 			first = i + 1;
 			n     = 0;
 		}
 	}
-	if (n != 0) (void)SubmitBuffers({entries.data(), n}, {}); // (the open buffer alone: nothing recorded)
+	if (n != 0) (void)SubmitBuffers({entries.data(), n}, AfterCopies({})); // (the open buffer alone: nothing recorded)
 	recorder.recorded.erase(recorder.recorded.begin(), recorder.recorded.begin() + static_cast<ptrdiff_t>(count));
 	if (open) BeginNext();
 	return tick;
