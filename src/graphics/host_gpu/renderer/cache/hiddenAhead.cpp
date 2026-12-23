@@ -4,6 +4,7 @@
 #include "graphics/host_gpu/renderer/cache/hiddenAhead.h"
 
 #include "common/assert.h"
+#include "common/guardedCopy.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/pageManager.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
@@ -181,6 +182,18 @@ void HiddenAhead::Unwatch(uint64_t address, uint64_t size) {
 
 // --- The helper ---
 
+// (Windows) Through the game's own view first. Its pages are in the working set, where the game wrote them; read through the second
+// view, each came into it once more: 400 MiB of a hall's walk (KytyPS5 v3 S401). A page the GPU wrote can't be read there (asked
+// first, or the copy would stop at each), nor can one whose mapping goes meanwhile: the copy stops, and the backing answers, or says
+// no. Bytes that change under the copy are the watch's to tell, as they were.
+static bool ReadGame(uint64_t address, uint8_t* to, uint64_t size) {
+#if defined(_WIN32)
+	if (address >> 40u == 0 && !LibKernel::Memory::ReadFaults(address, size) &&
+	    Common::GuardedCopy(to, reinterpret_cast<const void*>(address), size) == 0) return true;
+#endif
+	return LibKernel::Memory::TryReadBackingToHost(address, to, size);
+}
+
 bool HiddenAhead::Backing::Read(uint64_t address, void* data, uint64_t size) {
 	auto* to = static_cast<uint8_t*>(data);
 	if (++reads >= 256 && size <= PieceBytes) { // (some 50 us of small ones)
@@ -189,7 +202,7 @@ bool HiddenAhead::Backing::Read(uint64_t address, void* data, uint64_t size) {
 	}
 	for (uint64_t done = 0; done < size;) {
 		const uint64_t bytes = std::min(size - done, PieceBytes);
-		if (!LibKernel::Memory::TryReadBackingToHost(address + done, to + done, bytes)) return false;
+		if (!ReadGame(address + done, to + done, bytes)) return false;
 		done += bytes;
 	}
 	return true;

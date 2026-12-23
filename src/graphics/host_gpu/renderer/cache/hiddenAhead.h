@@ -42,7 +42,7 @@
 // Which processor time. The helper runs off the GPU thread's core, and only while the weave's workers have no parcel to make
 // (Weave::WorkLeft), which it asks between two pieces of a batch and as it reads. At the priority of the game's threads: nearly all
 // it does holds something others wait for, a lock, or the slot of a reader of the memory's second view, which keeps every writer
-// of it waiting, the GPU thread's too. Below it, on a PC whose processors are busy, it would be put aside holding that for some 15 ms.
+// of it waiting, the GPU thread's too (on Windows it reads there only what the game's own view can't show it). Below it, on a PC whose processors are busy, it would be put aside holding that for some 15 ms.
 // How many protections. Each changes the page tables of a process whose other threads run (the game's and the emulator's own are some
 // 900 a frame at the Inner Ward). While the game runs below its limit the helper makes, or ends, at most three a frame (Pace): a
 // zone's 2,300 buffers take some 10 s then, the nearest first. Not so held at the limit, where frames have time to spare, while
@@ -167,6 +167,7 @@ public:
 	[[nodiscard]] uint64_t    Reached() const { return m_reached.load(std::memory_order_acquire); }
 
 private:
+	// The game's bytes, without a fault served: through its own view, as the uploads' worker reads them, else the backing.
 	struct Backing final: SectionLists::Memory {
 		explicit Backing(HiddenAhead& ahead): owner(ahead) {}
 		bool         Read(uint64_t address, void* data, uint64_t size) override;
