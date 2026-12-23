@@ -19,8 +19,8 @@
 //   memory is asked after part by part, never of the whole texture. One that can't be made now is asked for again, soon and then less and less often.
 //   Their images belong to both queues (made so, concurrent: nothing to hand over at the first use).
 // - then what its shaders need (KYTY_PLAN_AHEAD, pipeline/shaderAhead.h): the technique sets of what would be seen name them, for
-//   the passes that draw scenery. All of them are asked for again every 10 s while the scenery stays hidden: a plan in
-//   memory now may be swept out before its draw.
+//   the passes that draw scenery. A plan in memory now may be swept out before its draw: the shader cache's count of such news
+//   (PipelineCache::AheadNews) says when the names are worth asking for again, at most every 10 s, so that at rest its lock isn't taken.
 // What is finished waits in a table of its own. No cache knows of it, so a frame that uses none of it pays nothing. The first
 // draw that would have made a buffer (BufferCache::NewBuffer) takes the finished one: registered, its watch handed to the
 // memory tracker, pages the game wrote since left CPU-dirty for that draw's own upload. So does the first lookup that would
@@ -329,6 +329,8 @@ private:
 	bool                                      m_asks = false, m_asked = false; // under way; one with names has been
 	ShaderAhead::Walk                         m_walk; // (its end: what it didn't name let go)
 	Clock::time_point                         m_next_asking {};
+	bool                                      m_names_moved = false; // since the last asking began: a name more or less, or its scenery shown
+	uint64_t                                  m_news = 0;            // the shader cache's count of news then
 	std::array<std::deque<std::shared_ptr<ShaderAhead::Job>>, ShaderAhead::Asked::Lanes> m_jobs;
 	uint64_t                                  m_pace_flip = 0; // Pace: the flip it looked at last, and what is left of the frames' share
 	uint32_t                                  m_pace_left = 0;

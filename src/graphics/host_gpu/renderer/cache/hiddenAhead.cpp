@@ -58,7 +58,7 @@ constexpr uint64_t StagingBytes = 512 * 1024;       // (a batch and its slices' 
 constexpr size_t   BatchSlices  = 64;
 constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
 constexpr auto     LookEvery = 100ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 250ms;
-constexpr auto     AskEvery = 10s; // (the shaders of all that is hidden, from the first; a plan nobody uses is swept out after 30 s)
+constexpr auto     AskEvery = 10s; // (at most: the shaders of all that is hidden, where the cache has news; new names at once)
 constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's lock is held for some 5 us (the first ones longer: cold)
 constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
@@ -312,10 +312,10 @@ void HiddenAhead::Look(Clock::time_point now) {
 		entry.met     = m_looks;
 		entry.package = package;
 		if (shown) {
-			if (entry.shown == Clock::time_point {}) entry.shown = now;
+			if (entry.shown == Clock::time_point {}) entry.shown = now, m_names_moved = true;
 			continue;
 		}
-		entry.shown = {};
+		if (entry.shown != Clock::time_point {}) entry.shown = {}, m_names_moved = true;
 		if (entry.sure || now < entry.read + SureAfter) continue;
 		SectionLists::Contents contents;
 		if (!Quiet() || !reader.ReadContents(package.part, contents)) continue;
@@ -549,7 +549,7 @@ void HiddenAhead::AddNames(Entry& entry, const std::vector<SectionLists::Choice:
 		entry.names.push_back(name);
 		added = true;
 	}
-	if (added) m_next_asking = {};
+	if (added) m_next_asking = {}, m_names_moved = true;
 }
 
 // What the shaders of all that is hidden need: asked of the pipeline cache a few names at a time, the nearest package's first; then
@@ -569,7 +569,11 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 			return true;
 		}
 		if (now < m_next_asking) return false;
-		m_next_asking = now + AskEvery;
+		m_next_asking   = now + AskEvery;
+		const auto news = pipelines->AheadNews();
+		if (!m_names_moved && news == m_news && !pipelines->AheadRoomMoved()) return false; // (they would give what they gave)
+		m_names_moved = false;
+		m_news        = news;
 		std::vector<const Entry*> order;
 		for (const auto& [object, entry]: m_entries)
 			if (!entry.names.empty()) order.push_back(&entry);
@@ -609,7 +613,8 @@ void HiddenAhead::ForgetShaders() {
 	auto* const pipelines = m_pipelines.load(std::memory_order_acquire);
 	for (auto& lane: m_jobs) lane.clear();
 	m_names.clear();
-	m_asks = false;
+	m_asks        = false;
+	m_names_moved = true;
 	if (!m_asked || pipelines == nullptr) return;
 	std::vector<std::shared_ptr<ShaderAhead::Job>> gone;
 	ShaderAhead::Walk                              walk;
@@ -752,6 +757,7 @@ void HiddenAhead::Forget(std::map<uint64_t, Entry>::iterator entry) {
 	};
 	forget(m_runs, m_buffers);
 	forget(m_textures, m_images);
+	m_names_moved |= !entry->second.names.empty();
 	m_entries.erase(entry);
 }
 
@@ -786,6 +792,7 @@ void HiddenAhead::ForgetAll() {
 	m_waiting_textures.clear();
 	m_later.clear();
 	m_there.clear();
+	m_names_moved |= !m_entries.empty();
 	m_entries.clear();
 }
 

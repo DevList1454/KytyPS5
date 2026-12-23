@@ -412,6 +412,11 @@ public:
 	// it didn't name, its to free. False: the cache's lock wasn't free, nothing was done.
 	[[nodiscard]] bool AskAhead(std::span<const ShaderAhead::Name> names, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs);
 	[[nodiscard]] bool LetGoAhead(uint32_t asking, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone);
+	// Whether an asking could give what the last one didn't: a count that moves as a named shader's plan leaves memory, a plan or a shader is made that
+	// wasn't there, room comes where there was none, or a switch is set; and whether the PC's memory is short now, or no longer. Both
+	// without the lock: the helper asks the same names again only then.
+	[[nodiscard]] uint64_t AheadNews() const noexcept;
+	[[nodiscard]] bool     AheadRoomMoved() const;
 	// The session's numbers in the log (shader prefetch, unoptimized first builds, shader plans), once: at the window's
 	// close, before the process may end without this cache's destructor.
 	void ReportSession();
@@ -677,6 +682,7 @@ private:
 	bool                      m_evict_pressure = false;
 	bool                      m_idle_evict_off = false;
 	// (AskAhead, the helper's) Its last asking, and whether the PC had memory for pipelines made ahead at its start.
+	[[nodiscard]] static bool AheadRoom(bool had);
 	uint32_t                  m_ahead_asking = 0;
 	bool                      m_ahead_room   = true;
 	// (EvictIdlePipelines) A check came due and a speculation was live: tried again at every flip until none is.

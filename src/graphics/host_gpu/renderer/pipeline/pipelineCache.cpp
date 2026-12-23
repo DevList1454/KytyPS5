@@ -1033,9 +1033,21 @@ struct PipelineCache::ProgramCache {
 	std::unordered_multimap<uint64_t, SourceEntry*> by_hash;
 	std::unordered_map<SourceEntry*, uint32_t>      sources_ahead;
 	bool                                            ahead_late = false; // (TakeAheadPlan's last answer: a job that wasn't done)
-	// A program just made (or erased: ForgetAhead, UnnoteProgram).
+	// (PipelineCache::AheadNews: moved under the lock, or by a worker; read without it.) `ahead_turned`: a plan was turned down for want of room.
+	mutable std::atomic<uint64_t>                   ahead_news {1};
+	bool                                            ahead_turned = false;
+	std::unordered_set<uint64_t>                    named_hashes; // the shaders the last asking named, and that asking
+	uint32_t                                        named_asking = 0;
+	void AheadNew() const noexcept { ahead_news.fetch_add(1, std::memory_order_release); }
+	void AheadRoomMade() {
+		if (std::exchange(ahead_turned, false)) AheadNew();
+	}
+	// A program just made (or erased: ForgetAhead, UnnoteProgram). (One whose shader was named before it was there counts as named: its
+	// plan is in memory now, and may be sent out before its draw.)
 	void NoteProgram(const ProgramKey& key, SourceEntry& source) {
-		if (plans_by_hash) by_hash.emplace(key.hash, &source);
+		if (!plans_by_hash) return;
+		by_hash.emplace(key.hash, &source);
+		source.plan_named |= named_hashes.contains(key.hash);
 	}
 	void UnnoteProgram(const ProgramKey& key, const SourceEntry& source) {
 		const auto [first, last] = by_hash.equal_range(key.hash);
@@ -1044,7 +1056,10 @@ struct PipelineCache::ProgramCache {
 	}
 	// The source's job, no longer its own; null: none.
 	std::shared_ptr<EntryPlanJob> ForgetAhead(SourceEntry& source) {
-		if (source.plan_job != nullptr) sources_ahead.erase(&source);
+		if (source.plan_job != nullptr) {
+			sources_ahead.erase(&source);
+			AheadRoomMade();
+		}
 		return std::move(source.plan_job);
 	}
 	// TakeLoadedPlan, the helper's plan first.
@@ -1328,6 +1343,7 @@ struct PipelineCache::ProgramCache {
 		}
 		idle.resize(std::min(idle.size(), in_memory - budget));
 		uint32_t writes = 0;
+		bool     named  = false; // (KYTY_PLAN_AHEAD: one of a shader the helper named goes: it asks again)
 		auto     freed  = std::make_shared<std::vector<ShaderRecompiler::IR::ResourcePlan>>();
 		for (auto* entry: idle) {
 			auto& source = *entry;
@@ -1339,12 +1355,14 @@ struct PipelineCache::ProgramCache {
 			freed->push_back(std::move(source.resource_plan));
 			source.resource_plan = {};
 			source.plan_out       = true;
+			named |= source.plan_named;
 			if (unused_first && source.plan_preloaded && source.plan_use < previous_sweep) source.preload_shunned = true;
 			source.plan_preloaded = false;
 			plans_out++;
 			ListOut(source);
 		}
 		if (freed->empty()) return;
+		ahead_news.fetch_add(static_cast<uint64_t>(named), std::memory_order_release);
 		if (freed->size() >= 256)
 			PipelineCacheLog("Shader plans: {} out of memory ({} now), {} brought back so far ({} beside the render thread, "
 			                 "{} of those used)",
@@ -1813,6 +1831,7 @@ struct PipelineCache::ProgramCache {
 	}
 	// A recorded input's translation offered to the pipelines recorded of it (before its group is done, or its worker goes on).
 	void OfferPiece(const Prefetch::Group& group) const {
+		AheadNew(); // (its plan too: PublishPlan, just before)
 		auto* const pipelines = RecordedPipelines();
 		if (pipelines == nullptr || !group.piece || group.unwritten || group.modules.size() != 1 ||
 		    !pipelines->Wants(group.form, group.push_cursor))
@@ -1840,6 +1859,7 @@ struct PipelineCache::ProgramCache {
 		place.module  = made.handle.module;
 		place.content = ModuleStore::Of(made.handle.module);
 		pipelines->Offer(form, push_data_cursor, made.program, place);
+		AheadNew();
 	}
 	// The warmup's translations offered, on its thread once it has made them (their permutations stay while `warming`).
 	void OfferWarm(const std::atomic<bool>& stop) const {
@@ -1864,6 +1884,7 @@ struct PipelineCache::ProgramCache {
 			place.content = ModuleStore::Of(permutation->handle.module);
 			pipelines->Offer(form, record.push_cursor, permutation->program, place);
 		}
+		AheadNew();
 	}
 	// `prefetch` for threads without the pipeline cache's lock (GetPrefetchProgress, the live report): a warmup beside
 	// the game starts the prefetch once done.
@@ -2491,6 +2512,7 @@ struct PipelineCache::ProgramCache {
 			release.pipelines = std::move(recorded);
 		}
 		release.whole.store(true, std::memory_order_release);
+		AheadNew();
 	}
 	// (KYTY_PIPELINE_AHEAD, ReadRelease) The form of the `index`th record, as a lookup has it; `record` is used up.
 	static void AddRecordedForm(PipelineAhead::Recorded* recorded, std::vector<uint32_t>& forms, size_t index,
@@ -2775,6 +2797,7 @@ struct PipelineCache::ProgramCache {
 			}
 			IndexPrograms(p);
 			p.ready.store(true, std::memory_order_release);
+			AheadNew();
 			// (Nothing spins while it translates beside the weave, until the "all" line: spin-gate.h's Quiet.)
 			if (!p.groups.empty()) SpinGate::Quiet(SpinGate::QuietPrefetch, true);
 			// (No program at all, every input the warmup's: no worker reaches the "all" line, so it is written here.)
@@ -3132,8 +3155,11 @@ struct PipelineCache::ProgramCache {
 	// plan in memory now may be swept out before its draw.
 	void AskPlans(uint64_t hash, bool shown, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs) {
 		if (hash == 0 || !plans_by_hash) return;
+		if (std::exchange(named_asking, asking) != asking) named_hashes.clear();
+		named_hashes.insert(hash);
 		const auto room = [this] {
 			if (sources_ahead.size() + named_plans.size() < MaxPlansAhead) return true;
+			ahead_turned = true;
 			LiveCounters::Add(LiveCounters::PlanAheadRefused);
 			return false;
 		};
@@ -3198,6 +3224,7 @@ struct PipelineCache::ProgramCache {
 			}
 		}
 		LiveCounters::Add(LiveCounters::PlanAheadLetGo, gone.size() - before);
+		if (gone.size() != before) AheadRoomMade();
 	}
 	// LoadSpilledPlan, for a program's planned group: the helper's plan where one is ready, else this thread's own read.
 	bool BringPlan(Prefetch::Group& group) {
@@ -3207,6 +3234,7 @@ struct PipelineCache::ProgramCache {
 		if (const auto held = named_plans.find(group.program); held != named_plans.end()) {
 			const auto job = std::move(held->second.job);
 			named_plans.erase(held);
+			AheadRoomMade();
 			// (The linear SRT plan is the group's where it was kept, as LoadSpilledPlan has it.)
 			if (job->Now() == ShaderAhead::Job::Done && (group.plan_linear_dropped || job->linear == (group.plan_linear != nullptr))) {
 				if (!group.plan_linear_dropped) job->plan.linear_srt = std::move(group.plan_linear);
@@ -5361,18 +5389,29 @@ void PipelineCache::BuildOptimized(Pipeline& pipeline, std::function<void(Pipeli
 	});
 }
 
+// (Pipelines made ahead: none, and those there let go, while the PC's memory is below what the shader prefetch waits at (WaitForMemory).
+// Not short again only with room for all that would then be fetched again, ~320 MB on NVIDIA (scene-tags.h), or near the line
+// they would be made and let go over and over. `had`: the last answer.)
+bool PipelineCache::AheadRoom(bool had) {
+	constexpr uint64_t    Spare     = uint64_t {512} << 20u;
+	static const uint64_t minimum   = ProgramCache::PrefetchMinimumMemory();
+	const uint64_t        available = LocalPlatform::AvailablePhysicalMemory();
+	return available == 0 || available >= minimum + (had ? 0 : Spare);
+}
+
+uint64_t PipelineCache::AheadNews() const noexcept {
+	const uint64_t switches = (PlanAheadOn() ? 4u : 0u) | static_cast<uint64_t>(PipelineAheadMode() & 3);
+	return m_program_cache->ahead_news.load(std::memory_order_acquire) << 3u | switches;
+}
+
+bool PipelineCache::AheadRoomMoved() const {
+	return PipelineAheadMode() != 0 && AheadRoom(m_ahead_room) != m_ahead_room;
+}
+
 bool PipelineCache::AskAhead(std::span<const ShaderAhead::Name> names, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs) {
 	const bool plans = PlanAheadOn(), pipelines = PipelineAheadMode() != 0;
 	if (!plans && !pipelines) return true;
-	if (std::exchange(m_ahead_asking, asking) != asking) {
-		// (Pipelines: none, and those there let go, while the PC's memory is below what the shader prefetch waits at (WaitForMemory).
-		// Not short again only with room for all that would then be fetched again, ~320 MB on NVIDIA (scene-tags.h), or near the line
-		// they would be made and let go over and over.)
-		constexpr uint64_t    Spare     = uint64_t {512} << 20u;
-		static const uint64_t minimum   = ProgramCache::PrefetchMinimumMemory();
-		const uint64_t        available = LocalPlatform::AvailablePhysicalMemory();
-		m_ahead_room                    = available == 0 || available >= minimum + (m_ahead_room ? 0 : Spare);
-	}
+	if (std::exchange(m_ahead_asking, asking) != asking) m_ahead_room = AheadRoom(m_ahead_room);
 	// (Only tried, and not where a lookup reads a plan with the lock released: the GPU thread's lookups take this lock.)
 	if (!m_mutex.TryLock()) return false;
 	const auto  begin    = ShaderAhead::NowNs();
@@ -5399,8 +5438,10 @@ bool PipelineCache::LetGoAhead(uint32_t asking, ShaderAhead::Walk& walk, std::ve
 		m_program_cache->LetGoPlans(asking, walk, gone);
 	} else if (now) {
 		const bool room = m_ahead_room && PipelineAheadMode() != 0;
+		const auto before = gone.size();
 		if (auto* const recorded = m_program_cache->RecordedPipelines(); recorded != nullptr) recorded->LetGo(asking, room, walk, gone);
 		else walk.map = ShaderAhead::Walk::Maps;
+		if (gone.size() != before && room) m_program_cache->AheadNew(); // (one turned down for want of room has it now)
 	}
 	m_mutex.Unlock();
 	LiveCounters::Add(LiveCounters::ShadersAheadLockNs, static_cast<uint64_t>(ShaderAhead::NowNs() - begin));
@@ -5461,6 +5502,7 @@ bool PipelineCache::MakeGraphics(Pipeline& pipeline, const GraphicsPipelineKey& 
 		drawn  = ahead->Graphics(key.rendering, key.vertex_input, key.static_params, vs_input_info, vertex_program.module, ps_input_info,
 		                         pixel_program.module);
 		answer = ahead->Take(drawn, helped);
+		if (answer.outcome != PipelineAhead::Outcome::NotAsked) m_program_cache->AheadNew(); // (one fewer held, or one to be asked for again)
 		if (answer.outcome == PipelineAhead::Outcome::Taken && mode != 2) {
 			pipeline             = std::move(helped);
 			pipeline.ahead_noted = true;
