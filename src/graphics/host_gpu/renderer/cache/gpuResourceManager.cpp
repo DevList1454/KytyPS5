@@ -603,7 +603,7 @@ int GpuResourceManager::UnmappedSinceLogged(uint64_t epoch, uint64_t vaddr, uint
 static size_t BdaSpanCap() {
 	static auto& span_cap = LiveSwitch::FindBase("bda_span_cap");
 	const auto   cap      = span_cap.load(std::memory_order_relaxed);
-	if (cap > 0) return static_cast<size_t>(cap);
+	if (cap >= 1) return cap > 0 ? static_cast<size_t>(cap) : 256u; // (the shape the PGO profile knows it by)
 	return kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4 ? 4096u : 256u;
 }
 
