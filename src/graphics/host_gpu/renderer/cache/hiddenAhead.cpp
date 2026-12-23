@@ -44,6 +44,9 @@ extern volatile std::atomic<uint32_t> kyty_local_unmap_protect_skip_mode; // (gp
 }
 
 namespace Libs::Graphics {
+
+bool AheadImagesWait() noexcept; // (vma.cpp: whether GraphicContext::FreeAheadImages has any)
+
 namespace {
 
 using namespace std::chrono_literals;
@@ -236,6 +239,10 @@ bool HiddenAhead::Quiet() {
 	return false;
 }
 
+void HiddenAhead::Rest(bool rest) {
+	if (std::exchange(m_resting, rest) != rest) LocalPlatform::SetResting(rest);
+}
+
 void HiddenAhead::Main() {
 	LocalPlatform::SetThreadName("Kyty.Ahead");
 	const LocalPlatform::NormalPriority normal;
@@ -243,15 +250,18 @@ void HiddenAhead::Main() {
 	while (!m_stop.load(std::memory_order_acquire)) {
 		const auto manager = SectionLists::g_manager.load(std::memory_order_acquire);
 		if (manager != m_manager) { // (another world)
+			Rest(false);
 			ForgetAll();
 			m_manager   = manager;
 			m_next_look = {};
 			m_reader.emplace(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
+			m_world.packages.reserve(1024);
 		}
 		if (m_manager == 0 || m_lane_failed || m_switch->load(std::memory_order_relaxed) == 0) {
 			ForgetAll();
 			ForgetShaders();
 			LetGo(true);
+			Rest(true);
 			std::this_thread::sleep_for(LookEvery);
 			continue;
 		}
@@ -282,6 +292,7 @@ void HiddenAhead::Main() {
 			// (Some may wait for room.)
 			const bool more = !m_waiting.empty() || (!m_waiting_textures.empty() && !m_full) || m_buffers.AnyGone() || m_images.AnyGone();
 			const auto next = more ? now + (m_paced ? 4ms : 20ms) : std::min(m_next_look, m_next_asking);
+			Rest(!more);
 			std::this_thread::sleep_for(std::clamp<Clock::duration>(next - Clock::now(), 1ms, LookEvery));
 		}
 	}
@@ -307,6 +318,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 		const auto known = m_entries.find(package.object);
 		if (package.part == 0 || !(hidden || shown)) continue;
 		if (shown && known == m_entries.end()) continue; // (shown before it was met: its first uses are over)
+		if (known == m_entries.end()) Rest(false);
 		auto& entry = known != m_entries.end() ? known->second : m_entries[package.object];
 		if (known == m_entries.end()) entry.serial = ++m_serials;
 		entry.met     = m_looks;
@@ -317,6 +329,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 		}
 		if (entry.shown != Clock::time_point {}) entry.shown = {}, m_names_moved = true;
 		if (entry.sure || now < entry.read + SureAfter) continue;
+		Rest(false);
 		SectionLists::Contents contents;
 		if (!Quiet() || !reader.ReadContents(package.part, contents)) continue;
 		entry.sure = entry.read != Clock::time_point {} && contents == entry.contents;
@@ -345,6 +358,7 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	m_next_choice = now + ChooseEvery;
 	if (std::ranges::none_of(m_entries, [](const auto& entry) { return entry.second.sure; })) return;
 	if (!sure && !m_lost && m_reader->Still(m_marks)) return; // (nothing else would choose anew)
+	Rest(false);
 	SectionLists::View view;
 	m_marks.marks.clear();
 	if (!m_reader->Fit(m_world, view)) return;
@@ -398,6 +412,7 @@ uint64_t HiddenAhead::Undrawn() const {
 // (`caches`: of those taken over in a wait too. They are the texture cache's: no longer kept from going stale there, which frees
 // nothing yet, so they don't count.)
 void HiddenAhead::GiveBack(uint64_t bytes, float beyond, bool caches) {
+	Rest(false);
 	std::vector<Texture*> farthest;
 	for (const auto& [begin, texture]: m_textures)
 		if (texture->begun && texture->distance > beyond &&
@@ -466,7 +481,8 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 
 // The textures not asked for before, or no longer (Unask).
 void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects) {
-	if (!m_textures_on) return;
+	if (!m_textures_on || objects.empty()) return;
+	Rest(false);
 	auto& reader = *m_reader;
 	for (const auto object: objects) {
 		if (!entry.asked_textures.insert(object).second) continue;
@@ -576,6 +592,7 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 		m_next_asking   = now + AskEvery;
 		const auto news = pipelines->AheadNews();
 		if (!m_names_moved && news == m_news && !pipelines->AheadRoomMoved()) return false; // (they would give what they gave)
+		Rest(false);
 		m_names_moved = false;
 		m_news        = news;
 		std::vector<const Entry*> order;
@@ -615,6 +632,7 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 // The switch is off, or the world gone: an asking without names.
 void HiddenAhead::ForgetShaders() {
 	auto* const pipelines = m_pipelines.load(std::memory_order_acquire);
+	if (m_asked || m_asks) Rest(false);
 	for (auto& lane: m_jobs) lane.clear();
 	m_names.clear();
 	m_asks        = false;
@@ -656,6 +674,7 @@ void HiddenAhead::FollowLevels() {
 		uint32_t          first = 0;
 		if (!there || !AheadTextureInfo(m_graphics, read.descriptor, info, surface, first) ||
 		    !SameTexture(info, texture->info)) { // (gone, or another by now)
+			Rest(false);
 			Refuse(texture->object);
 			m_images.GiveUp(*texture, Why::Unwanted);
 			at = m_textures.erase(at);
@@ -668,6 +687,7 @@ void HiddenAhead::FollowLevels() {
 				++at;
 				continue;
 			}
+			Rest(false);
 			texture->wanted = wanted;
 			texture->queued = true;
 			m_waiting_textures.push_back(texture);
@@ -728,6 +748,7 @@ void HiddenAhead::FindLost() {
 			++at;
 			continue;
 		}
+		Rest(false);
 		Unask(run);
 		at     = m_runs.erase(at);
 		m_lost = true;
@@ -738,6 +759,7 @@ void HiddenAhead::FindLost() {
 			++at;
 			continue;
 		}
+		Rest(false);
 		Unask(texture.object);
 		at     = m_textures.erase(at);
 		m_lost = true;
@@ -745,6 +767,7 @@ void HiddenAhead::FindLost() {
 }
 
 void HiddenAhead::Forget(std::map<uint64_t, Entry>::iterator entry) {
+	Rest(false);
 	const auto serial = entry->second.serial;
 	const auto forget = [serial](auto& pieces, Ahead::Table& table) {
 		for (auto at = pieces.begin(); at != pieces.end();) {
@@ -782,6 +805,7 @@ void HiddenAhead::Again() {
 }
 
 void HiddenAhead::ForgetAll() {
+	if (!m_entries.empty() || !m_runs.empty() || !m_textures.empty()) Rest(false);
 	for (const auto& [begin, run]: m_runs) {
 		run->keep.store(false, std::memory_order_relaxed);
 		m_buffers.GiveUp(*run, Why::Unwanted);
@@ -825,8 +849,12 @@ void HiddenAhead::Unspent() {
 
 // What nobody will take: out of the table, its watch ended, what was made of it freed (the graphics queue never saw it).
 void HiddenAhead::LetGo(bool all) {
-	m_graphics.FreeAheadImages();
+	if (AheadImagesWait()) {
+		Rest(false);
+		m_graphics.FreeAheadImages();
+	}
 	while ((m_buffers.AnyGone() || m_images.AnyGone()) && (all || Pace())) {
+		Rest(false);
 		std::shared_ptr<Ahead::Piece> buffer, image;
 		bool                          watched = false;
 		image = m_images.TakeGone(watched); // (they hold the more memory)
@@ -1017,7 +1045,9 @@ uint64_t HiddenAhead::Texture::Whole() const {
 // One batch: the next runs' bytes into the staging memory, each piece's pages watched first, then the next textures', then over the
 // copy engine.
 bool HiddenAhead::Make(Clock::time_point now) {
-	if ((m_waiting.empty() && m_waiting_textures.empty()) || !Room(BatchBytes, now) || !OpenLane()) return false;
+	if (m_waiting.empty() && m_waiting_textures.empty()) return false;
+	Rest(false);
+	if (!Room(BatchBytes, now) || !OpenLane()) return false;
 	const auto start = Clock::now();
 	m_paced = m_full = false;
 	m_staged = m_batch = 0;
@@ -1376,6 +1406,7 @@ void HiddenAhead::Report(Clock::time_point now) {
 	} else if (m_last_work == Clock::time_point {} || now < m_last_work + 2s) {
 		return;
 	}
+	Rest(false);
 	m_reported = now;
 	size_t hidden = 0;
 	for (const auto& [object, entry]: m_entries) hidden += entry.sure ? 1 : 0;

@@ -187,7 +187,10 @@ struct Programs {
 
 class Reader {
 public:
-	Reader(Memory& memory, const Classes& classes): m_memory(memory), m_classes(classes) {}
+	Reader(Memory& memory, const Classes& classes): m_memory(memory), m_classes(classes) {
+		m_controllers.reserve(512);
+		m_packages.reserve(256);
+	}
 
 	// The packages of the world the manager holds. False: not its class, or its lists don't agree.
 	[[nodiscard]] bool ReadWorld(uint64_t manager, World& world);
