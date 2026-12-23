@@ -414,6 +414,7 @@ static void DestroyImagePool(VmaAllocator allocator) {
 
 void GraphicContext::TrimImagePool() {
 	if (allocator != nullptr) DestroyImagePool(allocator);
+	FreeAheadImages();
 }
 
 // Out of video memory: the first few times say so in the log, with the heaps' budgets.
@@ -701,7 +702,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 		image.allocation = nullptr;
 		return;
 	}
-	vmaDestroyImage(allocator, image.image, image.allocation);
+	FreePooledImage(allocator, image.image, image.allocation);
 	image.image      = nullptr;
 	image.allocation = nullptr;
 }
