@@ -178,10 +178,6 @@ void MakeCriticalThread();
 // The calling thread above the game's threads but below the render thread (Windows: THREAD_PRIORITY_ABOVE_NORMAL; Linux:
 // unchanged, not measured there): the upload worker, which holds the guest address space's lock while it protects pages.
 void MakeAboveGameThread();
-// The calling thread at rest (KYTY_HIDDEN_AHEAD's helper between two pieces of work): at the lowest priority, where it takes no processor another
-// thread is ready for, so only while it holds nothing another may wait for; then back to normal. Linux: nothing, since a thread
-// that went down may not come up again there.
-void SetResting(bool rest);
 // While it lives, the calling thread at the normal priority if it was above it (MakeCriticalThread), then back: the render
 // thread doing the upload worker's jobs (AsyncUpload's Help) as the worker does them, not ahead of the game's threads.
 class NormalPriority {

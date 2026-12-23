@@ -671,10 +671,6 @@ void GraphicContext::TagAheadImage(VmaAllocation allocation) {
 	vmaSetAllocationUserData(allocator, allocation, &g_ahead_image_tag);
 }
 
-bool AheadImagesWait() noexcept {
-	return g_ahead_images_any.load(std::memory_order_acquire);
-}
-
 void GraphicContext::FreeAheadImages() {
 	if (!g_ahead_images_any.load(std::memory_order_acquire)) return;
 	std::vector<std::pair<VkImage, VmaAllocation>> images;
