@@ -106,7 +106,7 @@ void Prove(Ahead::Piece& piece, uint64_t address, const uint8_t* bytes, uint64_t
 
 HiddenAhead::HiddenAhead(GraphicContext& graphics, CommandScheduler& scheduler, PageManager& pages, GpuResourceManager& resources)
     : m_graphics(graphics), m_scheduler(scheduler), m_pages(pages), m_resources(resources), m_buffers(*this),
-      m_images(*this), m_switch(&LiveSwitch::FindBase("hidden_ahead")) {}
+      m_images(*this), m_backing(*this), m_switch(&LiveSwitch::FindBase("hidden_ahead")) {}
 
 void HiddenAhead::Start() {
 	// (No copy engine of its own, or one that isn't used: every first use as without this.)
@@ -170,6 +170,10 @@ void HiddenAhead::Unwatch(uint64_t address, uint64_t size) {
 
 bool HiddenAhead::Backing::Read(uint64_t address, void* data, uint64_t size) {
 	auto* to = static_cast<uint8_t*>(data);
+	if (++reads >= 256 && size <= PieceBytes) { // (some 50 us of small ones)
+		reads = 0;
+		if (!owner.Quiet()) return false;
+	}
 	for (uint64_t done = 0; done < size;) {
 		const uint64_t bytes = std::min(size - done, PieceBytes);
 		if (!LibKernel::Memory::TryReadBackingToHost(address + done, to + done, bytes)) return false;
@@ -188,13 +192,8 @@ bool HiddenAhead::Quiet() {
 
 void HiddenAhead::Main() {
 	LocalPlatform::SetThreadName("Kyty.Ahead");
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	LocalPlatform::MakeBackgroundThread(std::getenv("KYTY_RENDER_CPUS"));
-#else
-	// (A thread there can't raise itself again while it holds a lock: at the game's priority throughout.)
 	const LocalPlatform::NormalPriority normal;
 	LocalPlatform::AvoidCpuList(std::getenv("KYTY_RENDER_CPUS"));
-#endif
 	while (!m_stop.load(std::memory_order_acquire)) {
 		const auto manager = SectionLists::g_manager.load(std::memory_order_acquire);
 		if (manager != m_manager) { // (another world)
@@ -432,11 +431,7 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 			const auto job = std::move(lane.front());
 			lane.pop_front();
 			if (job->Now() == ShaderAhead::Job::Queued) m_told.shaders++;
-			{
-				// (It reads a file the GPU thread reads too, one at a time.)
-				const LocalPlatform::GamePriority raised;
-				job->Do();
-			}
+			job->Do();
 			LiveCounters::Add(LiveCounters::ShadersAheadUs, Us(Clock::now() - now));
 			m_last_work = now;
 			return true;
@@ -461,18 +456,12 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 	if (m_name < m_names.size()) {
 		const auto                      part = std::span<const ShaderAhead::Name>(m_names).subspan(m_name).first(std::min(AskNames, m_names.size() - m_name));
 		std::vector<ShaderAhead::Asked> jobs;
-		{
-			const LocalPlatform::GamePriority raised;
-			done = pipelines->AskAhead(part, m_asking, jobs);
-		}
+		done = pipelines->AskAhead(part, m_asking, jobs);
 		if (done) m_name += part.size();
 		for (auto& [job, lane]: jobs) m_jobs[std::min<size_t>(lane, m_jobs.size() - 1)].push_back(std::move(job));
 	} else {
 		std::vector<std::shared_ptr<ShaderAhead::Job>> gone; // (freed here)
-		{
-			const LocalPlatform::GamePriority raised;
-			done = pipelines->LetGoAhead(m_asking, gone);
-		}
+		done = pipelines->LetGoAhead(m_asking, gone);
 		if (done) m_asks = false, m_asked = !m_names.empty();
 	}
 	if (!done) std::this_thread::sleep_for(200us); // (the lock isn't free: a pipeline is being made)
@@ -487,13 +476,11 @@ void HiddenAhead::ForgetShaders() {
 	m_asks = false;
 	if (!m_asked || pipelines == nullptr) return;
 	std::vector<std::shared_ptr<ShaderAhead::Job>> gone;
-	const LocalPlatform::GamePriority              raised;
 	if (pipelines->LetGoAhead(++m_asking, gone)) m_asked = false;
 }
 
 // (The texture cache holds an image there: the scenery shares it, or was shown before.)
 bool HiddenAhead::Held(uint64_t address) {
-	const LocalPlatform::GamePriority raised; // (its lock, for a look into a map)
 	return m_resources.GetTextureCache().HasImageStartingAt(address);
 }
 
@@ -625,11 +612,8 @@ bool HiddenAhead::Pace() {
 void HiddenAhead::LetGo(bool all) {
 	while ((m_buffers.AnyGone() || m_images.AnyGone()) && (all || Pace())) {
 		std::shared_ptr<Ahead::Piece> buffer, image;
-		{
-			const LocalPlatform::GamePriority raised;
-			buffer = m_buffers.TakeGone();
-			if (buffer == nullptr) image = m_images.TakeGone();
-		}
+		buffer = m_buffers.TakeGone();
+		if (buffer == nullptr) image = m_images.TakeGone();
 		if (buffer == nullptr && image == nullptr) return;
 		if (buffer != nullptr) {
 			auto& run = static_cast<Run&>(*buffer);
@@ -857,11 +841,7 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 		}
 		const uint64_t size = std::min({run->Size() - run->copied, BatchBytes - m_batch, Ahead::WatchBytes});
 		const uint64_t from = run->begin + run->copied;
-		bool           read = false;
-		{
-			const LocalPlatform::GamePriority raised;
-			read = m_buffers.Watch(*run, from, from + size);
-		}
+		bool           read = m_buffers.Watch(*run, from, from + size);
 		auto* const to = m_staging->Mapped().data() + m_staged;
 		if (read) read = m_backing.Read(from, to, size);
 		if (!read) {
@@ -924,11 +904,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			m_filled.push_back(texture);
 		}
 		const uint64_t size = std::min(texture->wanted - texture->copied, BatchBytes - m_batch), from = texture->begin + texture->copied;
-		bool           read = false;
-		{
-			const LocalPlatform::GamePriority raised;
-			read = m_images.Watch(*texture, from, from + size);
-		}
+		bool           read = m_images.Watch(*texture, from, from + size);
 		for (uint64_t at = 0; read && at < size; at += BlockBytes) {
 			m_block.resize(BlockBytes);
 			read = m_backing.Read(from + at, m_block.data(), BlockBytes);
@@ -999,7 +975,6 @@ void HiddenAhead::Finish() {
 	submit.pSignalSemaphores    = &m_semaphore;
 	{
 		// (The queue is the readbacks' too: the thread that submits those may wait for this lock.)
-		const LocalPlatform::GamePriority raised;
 		Common::LockGuard                 lock(m_graphics.readback_queue_mutex);
 		check(d.vkQueueSubmit(m_graphics.readback_queue, 1, &submit, VK_NULL_HANDLE), "submit its copies");
 	}

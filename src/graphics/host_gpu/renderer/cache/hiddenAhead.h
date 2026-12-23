@@ -37,9 +37,10 @@
 // KYTY_HIDDEN_AHEAD_FAULT=1|2 plants a wrong byte in every 50th copy, or takes pages written since for clean: both must be caught).
 // Value 3, for a test of the frame rate: what is made is let go and made again without end.
 //
-// Which processor time. The helper runs below normal priority, off the GPU thread's core, and only while the weave's workers
-// have no parcel to make (Weave::WorkLeft), which it asks between two pieces of a batch. While it holds a lock another thread
-// may want, it runs at the priority of the game's threads.
+// Which processor time. The helper runs off the GPU thread's core, and only while the weave's workers have no parcel to make
+// (Weave::WorkLeft), which it asks between two pieces of a batch and as it reads. At the priority of the game's threads: nearly all
+// it does holds something others wait for, a lock, or the slot of a reader of the memory's second view, which keeps every writer
+// of it waiting, the GPU thread's too. Below it, on a PC whose processors are busy, it would be put aside holding that for some 15 ms.
 // How many protections. Each changes the page tables of a process whose other threads run (the game's and the emulator's own are some
 // 900 a frame at the Inner Ward). While the game runs below its limit the helper makes, or ends, at most three a frame (Pace): a
 // zone's 2,300 buffers take some 10 s then, the nearest first. Not so held at the limit, where frames have time to spare, while
@@ -159,7 +160,10 @@ public:
 
 private:
 	struct Backing final: SectionLists::Memory {
-		bool Read(uint64_t address, void* data, uint64_t size) override;
+		explicit Backing(HiddenAhead& ahead): owner(ahead) {}
+		bool         Read(uint64_t address, void* data, uint64_t size) override;
+		HiddenAhead& owner;
+		uint32_t     reads = 0; // since the workers were asked after
 	};
 	// A package that is hidden, or about to be shown: what its lists hold, once they read the same twice.
 	struct Entry {
