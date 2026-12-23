@@ -289,8 +289,8 @@ void HiddenAhead::Main() {
 		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
 			if (Mode() == 3) Again();
 			Report(now);
-			// (Some may wait for room.)
-			const bool more = !m_waiting.empty() || (!m_waiting_textures.empty() && !m_full) || m_buffers.AnyGone() || m_images.AnyGone();
+			// (Some may wait for room: that is asked after with the next look.)
+			const bool more = (!m_short && (!m_waiting.empty() || (!m_waiting_textures.empty() && !m_full))) || m_buffers.AnyGone() || m_images.AnyGone();
 			const auto next = more ? now + (m_paced ? 4ms : 20ms) : std::min(m_next_look, m_next_asking);
 			std::this_thread::sleep_for(std::clamp<Clock::duration>(next - Clock::now(), 1ms, LookEvery));
 		}
