@@ -220,8 +220,17 @@ private:
 	uint32_t Mesh(uint64_t mesh, Contents& out);
 	uint32_t Set(uint64_t set, Contents& out);
 
+	struct Seen { // (Fit: a shown object, its size as the game stored it)
+		std::array<double, 3> at;
+		double                q, radius, size;
+	};
+
 	Memory&                      m_memory;
 	Classes                      m_classes;
+	// (Room kept from one reading to the next: one that is made again and again takes no memory.)
+	std::vector<std::array<uint64_t, 4>> m_controllers, m_packages;
+	std::vector<uint64_t>                m_items;
+	std::vector<Seen>                    m_seen;
 	std::unordered_map<uint64_t, uint32_t> m_meshes, m_materials, m_sets; // (met in this ReadContents, with their numbers)
 };
 

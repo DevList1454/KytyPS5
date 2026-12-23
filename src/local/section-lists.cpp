@@ -110,7 +110,7 @@ bool Reader::ReadWorld(uint64_t manager, World& world) {
 		return false;
 	world.zone    = At<uint32_t>(bytes.data(), 0x298);
 	world.pending = At<uint32_t>(bytes.data(), 0x29c);
-	std::vector<std::array<uint64_t, 4>> list, packages;
+	auto &list = m_controllers, &packages = m_packages;
 	if (!Values(controllers.begin, controllers.count, list)) return false;
 	for (const auto& entry: list) {
 		std::array<uint8_t, 0x208> controller {};
@@ -359,12 +359,9 @@ void Reader::Batch(uint64_t batch, Contents& out) {
 // older frame's: the solution of four differences that the most objects agree with, then theirs all together.
 bool Reader::Fit(const World& world, View& view) {
 	view = {};
-	struct Seen {
-		std::array<double, 3> at;
-		double                q, radius, size;
-	};
-	std::vector<Seen>     seen;
-	std::vector<uint64_t> list;
+	auto& seen = m_seen;
+	auto& list = m_items;
+	seen.clear();
 	for (const auto& package: world.packages) {
 		if (package.part == 0 || package.state != State::Shown) continue;
 		for (const uint64_t at: {0xf8, 0x2c0}) {

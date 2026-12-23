@@ -76,6 +76,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -112,7 +113,7 @@ public:
 	// A texture's image over the whole of its memory, filled from the smallest levels on (their bytes come first). Between two
 	// batches it is Ready with what it has.
 	struct Texture final: Ahead::Piece {
-		std::array<uint32_t, 8> descriptor {}; // the game's T#
+		std::array<uint32_t, 8> descriptor {}; // the game's T#, as it was read last
 		ImageInfo               info;
 		TileSurfaceLayout       surface;
 		VulkanImage             image;
@@ -184,6 +185,7 @@ private:
 		SectionLists::Package             package;
 		SectionLists::Contents            contents;
 		uint32_t                          serial = 0;
+		uint64_t                          met    = 0;     // the look that found it last
 		bool                              sure   = false; // read the same twice
 		Clock::time_point                 read {}, shown {}; // (`shown`: when it left the hidden state; 0: it hasn't)
 		std::set<SectionLists::Range>     asked;          // the ranges runs were made of
@@ -287,6 +289,8 @@ private:
 	// --- The helper's alone ---
 	Backing                                   m_backing;
 	uint64_t                                  m_manager = 0;
+	std::optional<SectionLists::Reader>       m_reader; // (one for as long as the world stands: a look takes no memory)
+	uint64_t                                  m_looks = 0;
 	SectionLists::World                       m_world;
 	std::map<uint64_t, Entry>                 m_entries; // by their package's address
 	uint32_t                                  m_serials = 0;

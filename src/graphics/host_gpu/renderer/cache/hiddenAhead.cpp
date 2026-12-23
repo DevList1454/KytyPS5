@@ -246,6 +246,7 @@ void HiddenAhead::Main() {
 			ForgetAll();
 			m_manager   = manager;
 			m_next_look = {};
+			m_reader.emplace(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
 		}
 		if (m_manager == 0 || m_lane_failed || m_switch->load(std::memory_order_relaxed) == 0) {
 			ForgetAll();
@@ -290,7 +291,7 @@ void HiddenAhead::Main() {
 
 // The packages' states, and the lists of those hidden; each second what of them would be seen from here.
 void HiddenAhead::Look(Clock::time_point now) {
-	SectionLists::Reader reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
+	auto& reader = *m_reader;
 	if (!reader.ReadWorld(m_manager, m_world)) {
 		// (The world gone, or in the middle of a change: read again at the next look.)
 		uint64_t vtable = 0;
@@ -298,17 +299,17 @@ void HiddenAhead::Look(Clock::time_point now) {
 			ForgetAll();
 		return;
 	}
-	std::set<uint64_t> there;
-	bool               sure = false;
+	bool sure = false;
+	++m_looks;
 	for (const auto& package: m_world.packages) {
 		const bool hidden = package.state == State::Hidden && package.target == State::Hidden;
 		const bool shown = package.state == State::Shown || package.state == State::FadingIn;
 		const auto known = m_entries.find(package.object);
 		if (package.part == 0 || !(hidden || shown)) continue;
 		if (shown && known == m_entries.end()) continue; // (shown before it was met: its first uses are over)
-		there.insert(package.object);
 		auto& entry = known != m_entries.end() ? known->second : m_entries[package.object];
 		if (known == m_entries.end()) entry.serial = ++m_serials;
+		entry.met     = m_looks;
 		entry.package = package;
 		if (shown) {
 			if (entry.shown == Clock::time_point {}) entry.shown = now;
@@ -326,7 +327,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 	for (auto at = m_entries.begin(); at != m_entries.end();) {
 		const auto entry = at++;
 		const bool over  = entry->second.shown != Clock::time_point {} && now >= entry->second.shown + HoldShown;
-		if (over || !there.contains(entry->first)) Forget(entry);
+		if (over || entry->second.met != m_looks) Forget(entry);
 	}
 	if (sure || now >= m_next_choice) Choose(now, sure);
 	if (now >= m_next_lost) {
@@ -342,9 +343,8 @@ void HiddenAhead::Look(Clock::time_point now) {
 
 void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	m_next_choice = now + ChooseEvery;
-	SectionLists::Reader reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
-	SectionLists::View   view;
-	if (std::ranges::none_of(m_entries, [](const auto& entry) { return entry.second.sure; }) || !reader.Fit(m_world, view)) return;
+	SectionLists::View view;
+	if (std::ranges::none_of(m_entries, [](const auto& entry) { return entry.second.sure; }) || !m_reader->Fit(m_world, view)) return;
 	float moved = 0.0f;
 	for (size_t k = 0; k < 3; ++k) moved += (view.eye[k] - m_view.eye[k]) * (view.eye[k] - m_view.eye[k]);
 	if (!std::exchange(m_lost, false) && !sure && moved < 0.25f) return; // (half a metre)
@@ -463,7 +463,7 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 // The textures not asked for before, or no longer (Unask).
 void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects) {
 	if (!m_textures_on) return;
-	SectionLists::Reader reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
+	auto& reader = *m_reader;
 	for (const auto object: objects) {
 		if (!entry.asked_textures.insert(object).second) continue;
 		SectionLists::Texture read;
@@ -512,7 +512,7 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 
 // The shaders of the technique sets, and of passes of them, not met before.
 void HiddenAhead::AddNames(Entry& entry, const std::vector<SectionLists::Choice::Use>& sets) {
-	SectionLists::Reader                reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
+	auto&                               reader = *m_reader;
 	std::vector<SectionLists::Programs> programs;
 	for (const auto& [set, passes]: sets) {
 		auto&         asked = entry.asked_sets[set];
@@ -606,9 +606,9 @@ bool HiddenAhead::Held(uint64_t address) {
 	return m_resources.GetTextureCache().HasImageStartingAt(address);
 }
 
-// The game streams a texture in from its smallest levels and lowers its T#'s first level as each larger one is there.
+// The game streams a texture in from its smallest levels and lowers its T#'s first level as each larger one is there. (The T#'s words as
+// they were: no level came. That is all but a few, each time.)
 void HiddenAhead::FollowLevels() {
-	SectionLists::Reader reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
 	for (auto at = m_textures.begin(); at != m_textures.end();) {
 		const auto texture = at->second;
 		if (texture->queued || texture->wanted == texture->Size()) {
@@ -616,17 +616,28 @@ void HiddenAhead::FollowLevels() {
 			continue;
 		}
 		SectionLists::Texture read;
-		ImageInfo             info;
-		TileSurfaceLayout     surface;
-		uint32_t              first = 0;
-		if (!reader.ReadTexture(texture->object, read) || !AheadTextureInfo(m_graphics, read.descriptor, info, surface, first) ||
+		const bool            there = m_reader->ReadTexture(texture->object, read);
+		if (there && read.descriptor == texture->descriptor) {
+			++at;
+			continue;
+		}
+		ImageInfo         info;
+		TileSurfaceLayout surface;
+		uint32_t          first = 0;
+		if (!there || !AheadTextureInfo(m_graphics, read.descriptor, info, surface, first) ||
 		    !SameTexture(info, texture->info)) { // (gone, or another by now)
 			Refuse(texture->object);
 			m_images.GiveUp(*texture, Why::Unwanted);
 			at = m_textures.erase(at);
 			continue;
 		}
+		texture->descriptor = read.descriptor;
 		if (const uint64_t wanted = texture->LevelEnd(first); wanted > texture->wanted) {
+			if (!LibKernel::Memory::IsBackedUnheld(texture->begin + texture->copied, wanted - texture->copied)) {
+				texture->descriptor.fill(~0u); // (named before its memory is there: looked at again, whatever the words)
+				++at;
+				continue;
+			}
 			texture->wanted = wanted;
 			texture->queued = true;
 			m_waiting_textures.push_back(texture);
@@ -1126,6 +1137,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 		// the texture is made to wait for it too: a first use meanwhile would find none.)
 		const auto later = [&] {
 			texture->wanted = texture->copied;
+			texture->descriptor.fill(~0u); // (FollowLevels: the same words don't end it)
 			unmade();
 		};
 		if (texture->copied != 0 && !Alone(from, size)) {
