@@ -1438,31 +1438,34 @@ bool GuestRangeAccess(uint64_t vaddr, uint64_t size, bool* gpu, bool* cpu_write)
 	return true;
 }
 
+// (KYTY_HIDDEN_AHEAD) A write through the backing view, which no protection of the guest's pages stops, told to what holds copies of
+// them ahead of their first use. (A call round the write, so that the callers keep their shape: the PGO profile knows them by it.)
+static bool ToldAhead(bool written, uint64_t vaddr, uint64_t size) {
+	Graphics::HiddenAhead::NoteWrite(vaddr, size);
+	return written;
+}
+
 bool TryWriteBacking(uint64_t vaddr, const void* data, uint64_t size) {
 	// (Ranges the texture or file offload took there given back first, dropped ones it writes part
 	// of read back: their backing view has no access, and a write-back in a fault handler - a guest
 	// readback's - cannot fault.)
 	TextureOffload::OnHostAccess(vaddr, size, false, true);
-	const bool written = g_guest_address_space != nullptr && g_guest_address_space->TryWriteBacking(vaddr, data, size);
-	Graphics::HiddenAhead::NoteWrite(vaddr, size);
-	return written;
+	return g_guest_address_space != nullptr &&
+	       ToldAhead(g_guest_address_space->TryWriteBacking(vaddr, data, size), vaddr, size);
 }
 
 bool TryWriteBackingNoWait(uint64_t vaddr, uint64_t size, const uint8_t* data, const BackingPart* parts, size_t count,
                            bool dry) {
 	// (With an offload on, never: its ranges' backing views may have no access, and giving them back can wait.)
 	if (TextureOffload::AnyEnabled()) return false;
-	const bool written =
-	    g_guest_address_space != nullptr && g_guest_address_space->TryWriteBackingNoWait(vaddr, size, data, parts, count, dry);
-	Graphics::HiddenAhead::NoteWrite(vaddr, size);
-	return written;
+	return g_guest_address_space != nullptr &&
+	       ToldAhead(g_guest_address_space->TryWriteBackingNoWait(vaddr, size, data, parts, count, dry), vaddr, size);
 }
 
 bool TryWriteCpuBacking(uint64_t vaddr, const void* data, uint64_t size) {
 	TextureOffload::OnHostAccess(vaddr, size, false, true); // (TryWriteBacking)
-	const bool written = g_guest_address_space != nullptr && g_guest_address_space->TryWriteCpuBacking(vaddr, data, size);
-	Graphics::HiddenAhead::NoteWrite(vaddr, size);
-	return written;
+	return g_guest_address_space != nullptr &&
+	       ToldAhead(g_guest_address_space->TryWriteCpuBacking(vaddr, data, size), vaddr, size);
 }
 
 [[gnu::noinline]] bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size) {
