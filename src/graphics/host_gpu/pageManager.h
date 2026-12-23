@@ -123,6 +123,10 @@ public:
 
 	template <bool track>
 	void UpdatePageWatchers(uint64_t vaddr, uint64_t size);
+	// A write watcher more, and the range's protection as its watchers ask for, under one hold of the lock (KYTY_HIDDEN_AHEAD):
+	// a page another client's upload counts as watched may wait for its protection still (SetDeferredWriteProtectSink), and a
+	// second watcher alone makes none.
+	void WatchWritesNow(uint64_t vaddr, uint64_t size);
 	// The texture offload's hold on whole pages (texture-offload.h): no access while it lasts, a
 	// count of its own beside the watchers (the memory tracker's read watcher of a page GPU work
 	// wrote stays its own); reads of them fault (HasReadWatchers). `reapply` (a release): the

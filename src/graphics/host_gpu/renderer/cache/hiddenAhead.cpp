@@ -158,16 +158,9 @@ void HiddenAhead::Unmapped(uint64_t address, uint64_t size) {
 bool HiddenAhead::Mapped(uint64_t address, uint64_t size) {
 	return m_resources.IsMapped(address, size);
 }
-// (The counts first, then the range's protection as they say, in one: a page an upload counts as watched already may wait for its
-// protection still, which is made later, by the upload's worker. A second watcher makes none by itself, and a write until then would
-// be seen by nobody.)
 void HiddenAhead::Watch(uint64_t address, uint64_t size) {
 	LiveCounters::Add(LiveCounters::HiddenAheadProtects);
-	m_deferred.clear();
-	PageManager::SetDeferredWriteProtectSink(&m_deferred);
-	m_pages.UpdatePageWatchers<true>(address, size);
-	PageManager::SetDeferredWriteProtectSink(nullptr);
-	m_pages.ReapplyProtection(address, size);
+	m_pages.WatchWritesNow(address, size);
 }
 void HiddenAhead::Unwatch(uint64_t address, uint64_t size) {
 	m_pages.UpdatePageWatchers<false>(address, size);
