@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 #include <xxhash.h>
 
@@ -26,37 +27,56 @@ uint64_t DigestWords(std::span<const uint32_t> words) {
 // list's shaders, BuildRectListShaders): the stage, the wave size, the descriptor bindings, the components fetched of each
 // vertex attribute, the parameters exported and read. The hash and the table flag are for its log lines. Creation reading
 // more of it one day needs it here and in SameProgram.
+// All of it in words, one after another: the record keeps 20,000 of them (some 40 words each, where a CompiledInfo and its
+// vectors take 1.2 KB), and two are compared as they lie.
 bool IsParameter(const ShaderRecompiler::IR::StageInput& input) {
 	return input.kind == ShaderRecompiler::IR::StageInputKind::Parameter;
 }
-std::unique_ptr<const CompiledInfo> CreationInfo(const CompiledInfo& program) {
-	auto info                          = std::make_unique<CompiledInfo>();
-	info->stage                        = program.stage;
-	info->shader_hash                  = program.shader_hash;
-	info->wave_size                    = program.wave_size;
-	info->param_export_mask            = program.param_export_mask;
-	info->table_mode                   = program.table_mode;
-	info->bindings.descriptors         = program.bindings.descriptors;
-	info->info.vertex_fetch_components = program.info.vertex_fetch_components;
+constexpr size_t HashWords = 2; // (the shader's, which follow the number of words)
+void Pack(const CompiledInfo& program, std::vector<uint32_t>& words) {
+	words.assign({0u, static_cast<uint32_t>(program.shader_hash), static_cast<uint32_t>(program.shader_hash >> 32u),
+	              static_cast<uint32_t>(program.stage), program.wave_size, program.param_export_mask, program.table_mode ? 1u : 0u});
+	const auto& fetched = program.info.vertex_fetch_components;
+	static_assert(sizeof(fetched) % sizeof(uint32_t) == 0);
+	words.resize(words.size() + sizeof(fetched) / sizeof(uint32_t));
+	std::memcpy(&words[words.size() - sizeof(fetched) / sizeof(uint32_t)], fetched.data(), sizeof(fetched));
+	words.push_back(static_cast<uint32_t>(program.bindings.descriptors.size()));
+	for (const auto& binding: program.bindings.descriptors) {
+		words.push_back(static_cast<uint32_t>(binding.kind));
+		words.push_back(static_cast<uint32_t>(binding.resources.size()));
+		words.insert(words.end(), binding.resources.begin(), binding.resources.end());
+	}
 	for (const auto& input: program.info.inputs)
-		if (IsParameter(input)) info->info.inputs.push_back({.kind = input.kind, .location = input.location});
-	info->info.inputs.shrink_to_fit();
+		if (IsParameter(input)) words.push_back(input.location);
+	words[0] = static_cast<uint32_t>(words.size());
+}
+CompiledInfo Unpack(const uint32_t* words) {
+	CompiledInfo          info;
+	const uint32_t* const end = words + words[0];
+	info.shader_hash          = words[1] | uint64_t {words[2]} << 32u;
+	info.stage                = static_cast<ShaderType>(words[3]);
+	info.wave_size            = words[4];
+	info.param_export_mask    = words[5];
+	info.table_mode           = words[6] != 0;
+	auto& fetched             = info.info.vertex_fetch_components;
+	std::memcpy(fetched.data(), words + 7, sizeof(fetched));
+	const uint32_t* at = words + 7 + sizeof(fetched) / sizeof(uint32_t);
+	info.bindings.descriptors.resize(*at++);
+	for (auto& binding: info.bindings.descriptors) {
+		binding.kind         = static_cast<decltype(binding.kind)>(*at++);
+		const uint32_t count = *at++;
+		binding.resources.assign(at, at + count);
+		at += count;
+	}
+	for (; at != end; ++at) info.info.inputs.push_back({.kind = ShaderRecompiler::IR::StageInputKind::Parameter, .location = *at});
 	return info;
 }
-// Whether creation reads the same of both (`kept`: a CreationInfo, its inputs the parameters alone). Not the shader's hash:
-// two shaders of one translation have one pipeline.
-bool SameProgram(const CompiledInfo& kept, const CompiledInfo& drawn) {
-	if (kept.stage != drawn.stage || kept.wave_size != drawn.wave_size ||
-	    kept.param_export_mask != drawn.param_export_mask || kept.table_mode != drawn.table_mode ||
-	    kept.info.vertex_fetch_components != drawn.info.vertex_fetch_components || kept.bindings.descriptors != drawn.bindings.descriptors)
-		return false;
-	size_t at = 0;
-	for (const auto& input: drawn.info.inputs) {
-		if (!IsParameter(input)) continue;
-		if (at == kept.info.inputs.size() || kept.info.inputs[at].location != input.location) return false;
-		++at;
-	}
-	return at == kept.info.inputs.size();
+// Whether creation reads the same of both (`kept`: Pack's). Not the shader's hash: two shaders of one translation have one pipeline.
+bool SameProgram(const uint32_t* kept, const CompiledInfo& drawn) {
+	thread_local std::vector<uint32_t> words;
+	Pack(drawn, words);
+	return kept[0] == words[0] &&
+	       std::memcmp(kept + 1 + HashWords, words.data() + 1 + HashWords, (words.size() - 1 - HashWords) * sizeof(uint32_t)) == 0;
 }
 
 // A form's stored module, for a helper: made of its place the first time (one of two made at once is left over: an entry of
@@ -121,7 +141,7 @@ public:
 			if ((form == nullptr) != (drawn.program[i] == nullptr)) return false;
 			if (form == nullptr) continue;
 			if (!(form->place.content == drawn.content[i]) || m_static_key[i] != drawn.static_key[i] ||
-			    !SameProgram(*form->program, *drawn.program[i]))
+			    !SameProgram(form->program.get(), *drawn.program[i]))
 				return false;
 		}
 		return true;
@@ -135,6 +155,7 @@ private:
 	bool Run() override {
 		std::array<vk::ShaderModule, 2>          modules;
 		std::array<LocalShaderWarmup::Record, 2> records;
+		std::array<CompiledInfo, 2>              programs;
 		for (size_t i = 0; i < m_forms.size(); ++i) {
 			auto* form = m_forms[i];
 			if (form == nullptr) continue;
@@ -142,20 +163,21 @@ private:
 			if (!modules[i]) return false;
 			LocalShaderWarmup::Reader reader {std::span<const uint32_t>(m_record.m_words).subspan(form->inputs, form->input_words)};
 			if (!LocalShaderWarmup::Visit(reader, records[i])) return false;
+			programs[i] = Unpack(form->program.get());
 		}
 		auto& graphics = m_record.m_graphics;
 		if (m_state == nullptr) {
 			auto& compute         = records[0].compute;
-			compute.stage.program = m_forms[0]->program.get();
+			compute.stage.program = &programs[0];
 			BuildStageStaticKey(compute, m_static_key[0]);
 			CreatePipelineInternal(graphics, pipeline, compute, modules[0], nullptr, PipelineBuild::Stored);
 		} else {
 			auto& vertex         = records[0].vertex;
 			auto& pixel          = records[1].pixel;
-			vertex.stage.program = m_forms[0]->program.get();
+			vertex.stage.program = &programs[0];
 			BuildStageStaticKey(vertex, m_static_key[0]);
 			if (m_forms[1] != nullptr) {
-				pixel.stage.program = m_forms[1]->program.get();
+				pixel.stage.program = &programs[1];
 				BuildStageStaticKey(pixel, m_static_key[1]);
 			}
 			// (A program's id is for the log's lines alone.)
@@ -284,7 +306,11 @@ void Recorded::Offer(uint64_t form, uint32_t push_cursor, const CompiledInfo& pr
 	auto&    wanted = m_forms[found->second];
 	uint32_t none   = 0;
 	if (wanted.stage != program.stage || !wanted.offered.compare_exchange_strong(none, 1, std::memory_order_acq_rel)) return;
-	wanted.program = CreationInfo(program);
+	thread_local std::vector<uint32_t> words;
+	Pack(program, words);
+	auto kept = std::make_unique_for_overwrite<uint32_t[]>(words.size());
+	std::memcpy(kept.get(), words.data(), words.size() * sizeof(uint32_t));
+	wanted.program = std::move(kept);
 	wanted.place   = place;
 	wanted.offered.store(2, std::memory_order_release);
 }

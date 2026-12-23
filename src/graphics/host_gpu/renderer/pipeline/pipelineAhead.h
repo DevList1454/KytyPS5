@@ -62,7 +62,7 @@ struct Form {
 	uint64_t            static_digest = 0;         // of its static inputs (BuildStageStaticKey)
 	uint32_t            inputs = 0, input_words = 0; // its record without the code, in Recorded's words
 	std::atomic<uint32_t>               offered {0}; // 0 not yet, 1 being written, 2 there
-	std::unique_ptr<const CompiledInfo> program;     // what pipeline creation reads of it, nothing else
+	std::unique_ptr<const uint32_t[]>   program;     // what pipeline creation reads of it, nothing else (Pack; the first word: how many)
 	Place                               place;
 	std::atomic<VkShaderModule>         module {VK_NULL_HANDLE}; // the stored module helpers use, made at the first one
 	std::atomic<bool>                   damaged {false};         // its SPIR-V doesn't read back as it was written
