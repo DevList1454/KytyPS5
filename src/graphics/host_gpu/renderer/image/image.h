@@ -480,6 +480,15 @@ public:
 	mutable uint32_t level_view         = UINT32_MAX;
 	mutable uint64_t level_begin        = 0;
 	mutable uint64_t level_end          = 0;
+	// (KYTY_LEVELS_CURRENT) Of an image partly dirty: a sampled view's levels found clean (TextureCache::WrittenForView), at the validity it had
+	// then, in one word (0: none, or the switch is off). Whatever makes any of its bytes dirty moves the validity.
+	mutable std::atomic<uint64_t> levels_current {0};
+	[[nodiscard]] static uint64_t LevelsWord(uint64_t validity, uint32_t base_level, uint32_t level_count) noexcept {
+		return validity << 16u | (uint64_t {base_level} & 0xffu) << 8u | (level_count & 0xffu);
+	}
+	[[nodiscard]] bool LevelsCurrent(uint32_t base_level, uint32_t level_count) const noexcept {
+		return levels_current.load(std::memory_order_relaxed) == LevelsWord(validity.load(std::memory_order_relaxed), base_level, level_count);
+	}
 
 private:
 	friend struct ImageTestAccess;

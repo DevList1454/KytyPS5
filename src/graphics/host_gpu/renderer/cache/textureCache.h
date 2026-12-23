@@ -282,7 +282,7 @@ public:
 	// its own levels' bytes only. Caller holds no lock (the render thread's images).
 	[[nodiscard]] static bool RefreshPending(const Image& image, const ImageDesc& desc) {
 		if (image.IsBufferModified() || image.IsStencilModified() || image.IsMaybeCpuDirty()) return true;
-		return image.IsDefinitelyCpuDirty() && DirtyForView(image, desc);
+		return image.IsDefinitelyCpuDirty() && WrittenForView(image, desc);
 	}
 	[[nodiscard]] vk::ImageView FindRenderTarget(ImageId id, const ImageDesc& desc);
 	[[nodiscard]] vk::ImageView FindDepthTarget(ImageId id, const ImageDesc& desc);
@@ -568,6 +568,15 @@ private:
 	[[nodiscard]] bool RefreshDepthLayers(ImageId id, const ImageViewInfo& view);
 	// RefreshPending of a CPU-dirty image: dirty where the binding reads.
 	[[nodiscard]] static bool DirtyForView(const Image& image, const ImageDesc& desc);
+	// (KYTY_LEVELS_CURRENT) Whether bytes the CPU wrote may stand between the image and this use of it: dirty at all, but for a sampled view whose
+	// levels are known to be clean. In place of IsDefinitelyCpuDirty where a texture dirty below its view's levels alone, as every
+	// one still streamed in is, needs nothing done for it. Any thread.
+	[[nodiscard]] static bool MayBeWritten(const Image& image, const ImageDesc& desc) {
+		return image.IsDefinitelyCpuDirty() && !(desc.type == BindingType::Texture &&
+		                                         image.LevelsCurrent(desc.view_info.base_level, desc.view_info.level_count));
+	}
+	// (Of an image that is dirty) DirtyForView, its no noted with the image.
+	[[nodiscard]] static bool WrittenForView(const Image& image, const ImageDesc& desc);
 	// Images a sampled view may refresh in its levels only (RefreshTextureLevels).
 	[[nodiscard]] static bool LevelRefreshCandidate(const Image& image);
 	// The guest bytes [begin, end) of the view's levels and every level sharing them, when that leaves levels out whose
