@@ -343,8 +343,12 @@ void HiddenAhead::Look(Clock::time_point now) {
 
 void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	m_next_choice = now + ChooseEvery;
+	if (std::ranges::none_of(m_entries, [](const auto& entry) { return entry.second.sure; })) return;
+	if (!sure && !m_lost && m_reader->Still(m_marks)) return; // (nothing else would choose anew)
 	SectionLists::View view;
-	if (std::ranges::none_of(m_entries, [](const auto& entry) { return entry.second.sure; }) || !m_reader->Fit(m_world, view)) return;
+	m_marks.marks.clear();
+	if (!m_reader->Fit(m_world, view)) return;
+	m_reader->Mark(view, m_marks);
 	float moved = 0.0f;
 	for (size_t k = 0; k < 3; ++k) moved += (view.eye[k] - m_view.eye[k]) * (view.eye[k] - m_view.eye[k]);
 	if (!std::exchange(m_lost, false) && !sure && moved < 0.25f) return; // (half a metre)

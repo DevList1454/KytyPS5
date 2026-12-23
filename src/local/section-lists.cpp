@@ -354,6 +354,43 @@ void Reader::Batch(uint64_t batch, Contents& out) {
 	out.batches.push_back(std::move(made));
 }
 
+bool Reader::Agrees(const Seen& s, const std::array<double, 4>& x) {
+	double d = 0;
+	for (size_t k = 0; k < 3; ++k) d += (s.at[k] - x[k]) * (s.at[k] - x[k]);
+	return x[3] > 0 && std::abs(s.size * std::sqrt(d) / (s.radius * std::sqrt(x[3])) - 1.0) < 0.01;
+}
+
+void Reader::Mark(const View& view, Marks& marks) const {
+	marks.marks.clear();
+	marks.scale = view.scale;
+	const std::array<double, 4> x {view.eye[0], view.eye[1], view.eye[2], static_cast<double>(view.scale) * view.scale};
+	const size_t                step = std::max<size_t>(1, view.agree / Marks::Most);
+	size_t                      n    = 0;
+	for (const auto& s: m_seen) {
+		if (!Agrees(s, x) || n++ % step != 0 || marks.marks.size() == Marks::Most) continue;
+		marks.marks.push_back({s.object,
+		                       {{static_cast<float>(s.at[0]), static_cast<float>(s.at[1]), static_cast<float>(s.at[2])}, static_cast<float>(s.radius)},
+		                       static_cast<float>(view.scale * s.radius / s.size)});
+	}
+}
+
+bool Reader::Still(const Marks& marks) {
+	constexpr float  Moved = 0.25f;
+	constexpr size_t Least = 8;
+	size_t           there = 0, moved = 0;
+	for (const auto& mark: marks.marks) {
+		std::array<uint8_t, 0x44> bytes {}; // (+ 0x138 its sphere, + 0x178 its size)
+		if (!Is(mark.object, m_classes.object) || !Bytes(mark.object + 0x138, bytes.data(), bytes.size())) continue;
+		const Contents::Sphere sphere {At<std::array<float, 3>>(bytes.data(), 0), At<float>(bytes.data(), 0xc)};
+		const float            size = At<float>(bytes.data(), 0x40);
+		there++;
+		moved += sphere == mark.sphere && size > 0.0f && std::abs(marks.scale * mark.sphere.radius / size - mark.distance) < Moved ? 0 : 1;
+	}
+	// (An object the game passes over keeps an older size: those that agreed then and are passed over since say nothing, so a few that
+	// changed are enough.)
+	return there >= Least && moved * 8 <= there;
+}
+
 // The game stores each shown object's size, scale x radius / distance: with q = (radius / size) ^ 2, |center - eye| ^ 2 =
 // scale ^ 2 q, and the difference of two objects' is linear in the eye and scale ^ 2. Objects it passed over this frame hold an
 // older frame's: the solution of four differences that the most objects agree with, then theirs all together.
@@ -380,7 +417,7 @@ bool Reader::Fit(const World& world, View& view) {
 				const auto radius = At<float>(object.data(), 0x144), size = At<float>(object.data(), 0x178);
 				if (!(size > 0.0f && size < 50.0f && radius > 0.05f && radius < 1e5f)) continue;
 				const double q = static_cast<double>(radius) / size;
-				seen.push_back({{center[0], center[1], center[2]}, q * q, radius, size});
+				seen.push_back({{center[0], center[1], center[2]}, q * q, radius, size, item});
 			}
 		}
 	}
@@ -406,11 +443,7 @@ bool Reader::Fit(const World& world, View& view) {
 		for (size_t k = 0; k < 3; ++k) r[k] = 2.0 * (a.at[k] - b.at[k]), r[4] += a.at[k] * a.at[k] - b.at[k] * b.at[k];
 		return r;
 	};
-	const auto agrees = [](const Seen& s, const std::array<double, 4>& x) {
-		double d = 0;
-		for (size_t k = 0; k < 3; ++k) d += (s.at[k] - x[k]) * (s.at[k] - x[k]);
-		return x[3] > 0 && std::abs(s.size * std::sqrt(d) / (s.radius * std::sqrt(x[3])) - 1.0) < 0.01;
-	};
+	const auto agrees = [](const Seen& s, const std::array<double, 4>& x) { return Agrees(s, x); };
 	std::array<double, 4> best {};
 	size_t                most = 0;
 	uint64_t              random = 0x9e3779b97f4a7c15ull;

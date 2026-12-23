@@ -143,6 +143,18 @@ struct Contents {
 	bool     operator==(const Contents&) const = default;
 };
 
+// Some of the objects a view came from, and how far each was then: whether the view has moved is asked of these.
+struct Marks {
+	struct Mark {
+		uint64_t         object = 0;
+		Contents::Sphere sphere;
+		float            distance = 0.0f;
+	};
+	static constexpr size_t Most = 24;
+	std::vector<Mark>       marks;
+	float                   scale = 0.0f;
+};
+
 // What of it would be drawn from `view`, by the game's own rule for size and level of detail and none for direction: each part
 // and object that hasn't faded out, at the level its size gives (and at the ones 25 % to either side) and at its last, which
 // far shadows take.
@@ -184,6 +196,11 @@ public:
 	[[nodiscard]] bool ReadContents(uint64_t part, Contents& contents);
 	// The view from the sizes stored in the objects of the parts shown now. False: too few, or they don't agree.
 	[[nodiscard]] bool Fit(const World& world, View& view);
+	// Of the objects of the last Fit, which gave `view`: some that agree with it, from all over its lists.
+	void               Mark(const View& view, Marks& marks) const;
+	// Whether the view stands within some 0.25 m of where they were noted, by their sizes as the game stores them now (each frame, for
+	// those it draws): two short reads of each, in place of every shown object's record, whose lines the game's threads write.
+	[[nodiscard]] bool Still(const Marks& marks);
 	[[nodiscard]] bool ReadTexture(uint64_t object, Texture& texture);
 	// The programs a technique set has for these passes (Choice::Use). False: not of its class.
 	[[nodiscard]] bool ReadPrograms(uint64_t set, uint8_t passes, std::vector<Programs>& programs);
@@ -223,7 +240,10 @@ private:
 	struct Seen { // (Fit: a shown object, its size as the game stored it)
 		std::array<double, 3> at;
 		double                q, radius, size;
+		uint64_t              object;
 	};
+	// (That its size agrees with a view: `x` the eye, and the scale squared.)
+	static bool Agrees(const Seen& seen, const std::array<double, 4>& x);
 
 	Memory&                      m_memory;
 	Classes                      m_classes;

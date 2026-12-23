@@ -302,7 +302,8 @@ private:
 	SectionLists::World                       m_world;
 	std::map<uint64_t, Entry>                 m_entries; // by their package's address
 	uint32_t                                  m_serials = 0;
-	SectionLists::View                        m_view; // the last choice's
+	SectionLists::View                        m_view;  // the last choice's
+	SectionLists::Marks                       m_marks; // of the last view worked out
 	std::map<uint64_t, std::shared_ptr<Run>>  m_runs;    // every run not let go, by where it begins
 	std::deque<std::shared_ptr<Run>>          m_waiting;
 	std::map<uint64_t, std::shared_ptr<Texture>> m_textures; // every texture not let go, by its address
