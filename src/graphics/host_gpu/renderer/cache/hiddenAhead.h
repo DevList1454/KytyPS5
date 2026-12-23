@@ -53,6 +53,7 @@
 
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/pageManager.h"
 #include "graphics/host_gpu/renderer/image/imageInfo.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderAhead.h"
 #include "graphics/host_gpu/vulkanCommon.h"
@@ -77,7 +78,6 @@ class Buffer;
 class BufferCache;
 class CommandScheduler;
 class GpuResourceManager;
-class PageManager;
 class PipelineCache;
 
 // A texture's T# as its image would be made at a sampled use (descriptors.cpp, ResolveTextureUncached), and the first level it lets
@@ -280,6 +280,7 @@ private:
 	bool                                      m_asks = false, m_asked = false; // under way; one with names has been
 	Clock::time_point                         m_next_asking {};
 	std::array<std::deque<std::shared_ptr<ShaderAhead::Job>>, ShaderAhead::Asked::Lanes> m_jobs;
+	std::vector<PageManager::DeferredRange>   m_deferred; // (Watch)
 	uint64_t                                  m_pace_flip = 0; // Pace: the flip it looked at last, and what is left of the frames' share
 	uint32_t                                  m_pace_left = 0;
 	bool                                      m_paced     = false; // it said no since the last batch
