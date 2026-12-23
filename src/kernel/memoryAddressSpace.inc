@@ -610,6 +610,91 @@ public:
 	}
 #endif
 
+	// --- For a reader that must hold nobody up (KYTY_HIDDEN_AHEAD) ---
+	// Where each 16 KiB of guest address lies in the backing (0: nothing is mapped there; else its offset's granule, plus one),
+	// from KeepOffsets on: written where m_maps changes, under its lock held exclusively; read by anyone, without a lock or a
+	// reader's slot, so that no writer and no mapping change waits for the reader, wherever the system puts it aside. Entries
+	// come 16 MiB of address at a time, 4 KiB each, and stay.
+	struct OffsetTable {
+		static constexpr uint64_t GranuleBits = 14, LeafBits = 10, AddressBits = 40;
+		using Leaf = std::array<std::atomic<uint32_t>, size_t {1} << LeafBits>;
+		std::array<std::atomic<Leaf*>, size_t {1} << (AddressBits - GranuleBits - LeafBits)> leaves {};
+		std::atomic<uint64_t> changes {1}; // (how often any entry was written)
+		~OffsetTable() {
+			for (auto& leaf: leaves) delete leaf.load(std::memory_order_relaxed);
+		}
+		[[nodiscard]] const std::atomic<uint32_t>* Find(uint64_t vaddr) const {
+			const uint64_t granule = vaddr >> GranuleBits;
+			const auto*    leaf    = leaves[granule >> LeafBits].load(std::memory_order_acquire);
+			return leaf != nullptr ? &(*leaf)[granule & ((uint64_t {1} << LeafBits) - 1)] : nullptr;
+		}
+		void Set(uint64_t vaddr, uint64_t size, uint64_t offset, bool mapped) {
+			constexpr uint64_t Granule = uint64_t {1} << GranuleBits;
+			// (Whole granules, each at one place: every guest mapping is of 16 KiB pages.)
+			const bool     whole = ((vaddr | offset) & (Granule - 1)) == 0;
+			const uint64_t end   = std::min(vaddr + size, uint64_t {1} << AddressBits);
+			for (uint64_t at = vaddr & ~(Granule - 1); at < end; at += Granule) {
+				auto& slot = leaves[at >> (GranuleBits + LeafBits)];
+				auto* leaf = slot.load(std::memory_order_relaxed);
+				if (leaf == nullptr) {
+					if (!mapped) continue;
+					slot.store(leaf = new Leaf {}, std::memory_order_release);
+				}
+				const bool     here  = mapped && whole && at + Granule <= vaddr + size;
+				const uint32_t entry = here ? static_cast<uint32_t>((offset + (at - vaddr)) >> GranuleBits) + 1 : 0;
+				(*leaf)[(at >> GranuleBits) & ((uint64_t {1} << LeafBits) - 1)].store(entry, std::memory_order_release);
+			}
+			changes.fetch_add(1, std::memory_order_release);
+		}
+	};
+	// The table kept from now on. (Before the game runs: what is mapped already goes in under the map lock.)
+	void KeepOffsets() {
+		std::lock_guard lock(m_mutex);
+		if (m_offsets.load(std::memory_order_relaxed) != nullptr) return;
+		m_offset_table = std::make_unique<OffsetTable>();
+		for (const auto& [vaddr, entry]: m_maps) m_offset_table->Set(vaddr, entry.size, entry.backing_offset, true);
+		m_offsets.store(m_offset_table.get(), std::memory_order_release);
+	}
+	void NoteOffsets(uint64_t vaddr, uint64_t size, uint64_t offset) {
+		if (m_offset_table != nullptr) m_offset_table->Set(vaddr, size, offset, true);
+	}
+	void ForgetOffsets(uint64_t vaddr, uint64_t size) {
+		if (m_offset_table != nullptr) m_offset_table->Set(vaddr, size, 0, false);
+	}
+	// The bytes of [vaddr, vaddr + size), by the table: an entry, its bytes, the entry again (the backing view is never
+	// unmapped, so one that went meanwhile costs the answer alone). A write under way over them isn't waited for: some of the bytes
+	// may be from before it and some from after. False: not all of it is mapped, a mapping changed under it, or no table is kept.
+	bool TryReadUnheld(uint64_t vaddr, void* data, uint64_t size) const {
+		constexpr uint64_t Granule = uint64_t {1} << OffsetTable::GranuleBits, Top = uint64_t {1} << OffsetTable::AddressBits;
+		const auto* const  table   = m_offsets.load(std::memory_order_acquire);
+		if (table == nullptr || data == nullptr || size == 0 || vaddr >= Top || size > Top - vaddr) return false;
+		auto* to = static_cast<uint8_t*>(data);
+		for (uint64_t at = vaddr, end = vaddr + size; at < end;) {
+			const auto*    entry = table->Find(at);
+			const uint32_t place = entry != nullptr ? entry->load(std::memory_order_acquire) : 0;
+			if (place == 0) return false;
+			const uint64_t in = at & (Granule - 1), bytes = std::min(end - at, Granule - in);
+			std::memcpy(to + (at - vaddr), m_backing_base + (uint64_t {place - 1} << OffsetTable::GranuleBits) + in, bytes);
+			std::atomic_thread_fence(std::memory_order_acquire);
+			if (entry->load(std::memory_order_relaxed) != place) return false;
+			at += bytes;
+		}
+		return true;
+	}
+	// Whether all of it is mapped now, by the table; and how often the table changed (0: none is kept).
+	bool MappedUnheld(uint64_t vaddr, uint64_t size) const {
+		constexpr uint64_t Granule = uint64_t {1} << OffsetTable::GranuleBits, Top = uint64_t {1} << OffsetTable::AddressBits;
+		const auto* const  table   = m_offsets.load(std::memory_order_acquire);
+		if (table == nullptr || size == 0 || vaddr >= Top || size > Top - vaddr) return false;
+		for (uint64_t at = vaddr & ~(Granule - 1); at < vaddr + size; at += Granule)
+			if (const auto* entry = table->Find(at); entry == nullptr || entry->load(std::memory_order_acquire) == 0) return false;
+		return true;
+	}
+	uint64_t OffsetChanges() const {
+		const auto* const table = m_offsets.load(std::memory_order_acquire);
+		return table != nullptr ? table->changes.load(std::memory_order_acquire) : 0;
+	}
+
 	// The backing bytes of [vaddr, vaddr + size) when one mapping covers the range, else null.
 	// The backing view lives as long as the store; unmapping only detaches the guest range.
 	const uint8_t* BackingPointer(uint64_t vaddr, uint64_t size) {
@@ -759,6 +844,7 @@ public:
 			BackingWriteFence fence(*this);
 			InvalidateMappingLookup();
 			EXIT_IF(!MapsEmplace(MapEntry {vaddr, size, backing_offset, mode}));
+			NoteOffsets(vaddr, size, backing_offset);
 			EXIT_IF(!m_views.emplace(vaddr, size).second);
 		}
 		SetFailure(failure_reason, FailureReason::None);
@@ -775,6 +861,7 @@ public:
 			BackingWriteFence fence(*this);
 			InvalidateMappingLookup();
 			EXIT_IF(!MapsEmplace(MapEntry {vaddr, size, backing_offset, mode}));
+			NoteOffsets(vaddr, size, backing_offset);
 		}
 		SetFailure(failure_reason, FailureReason::None);
 		return true;
@@ -896,6 +983,7 @@ public:
 		}
 		InvalidateMappingLookup();
 		MapsErase(entry);
+		ForgetOffsets(vaddr, size);
 		if (vaddr != old.vaddr) {
 			MapsEmplace(MapEntry {old.vaddr, vaddr - old.vaddr, old.backing_offset, old.mode});
 		}
@@ -943,7 +1031,9 @@ public:
 			MapsErase(entry);
 			if (how != How::Park) {
 				m_views.erase(view);
+				ForgetOffsets(old.vaddr, old.size);
 			} else {
+				ForgetOffsets(vaddr, size);
 				if (vaddr != old.vaddr) {
 					EXIT_IF(!MapsEmplace(MapEntry {old.vaddr, vaddr - old.vaddr, old.backing_offset, old.mode}));
 				}
@@ -1006,6 +1096,7 @@ public:
 				BackingWriteFence fence(*this);
 				InvalidateMappingLookup();
 				MapsEmplace(old);
+				NoteOffsets(old.vaddr, old.size, old.backing_offset);
 				m_views.emplace(old.vaddr, old.size);
 				return false;
 			}
@@ -1070,6 +1161,7 @@ public:
 		BackingWriteFence fence(*this);
 		InvalidateMappingLookup();
 		MapsEmplace(old);
+		NoteOffsets(old.vaddr, old.size, old.backing_offset);
 		m_views.emplace(old.vaddr, old.size);
 		return false;
 #endif
@@ -1133,6 +1225,7 @@ public:
 				for (auto it = m_maps.lower_bound(view_base); it != m_maps.end() && it->first < view_end;) {
 					mapped.push_back(it->second);
 					parts.emplace_back(it->second.vaddr, it->second.size);
+					ForgetOffsets(it->second.vaddr, it->second.size);
 					MapsErase(it++);
 				}
 				for (auto it = m_parked.lower_bound(view_base); it != m_parked.end() && it->first < view_end;) {
@@ -1926,6 +2019,8 @@ private:
 	// intervals of every mapping after each map or unmap (~0.7 ms with 6700 mappings, two to
 	// three times a frame while the game streams).
 	std::map<uint64_t, uint32_t> m_coverage;
+	std::unique_ptr<OffsetTable> m_offset_table; // (its writers', under m_mutex; its readers': m_offsets)
+	std::atomic<const OffsetTable*> m_offsets {nullptr};
 	alignas(64) std::atomic_bool m_host_write_pending {false};
 	// The pages of the data write in progress (DataWriteFence), 0 when none.
 	alignas(64) std::atomic<uint64_t> m_data_write_pages {0};
@@ -2112,6 +2207,10 @@ public:
 	}
 #endif
 
+	void     KeepBackingOffsets() { m_backing->KeepOffsets(); }
+	bool     TryReadBackingUnheld(uint64_t vaddr, void* data, uint64_t size) const { return m_backing->TryReadUnheld(vaddr, data, size); }
+	bool     IsBackedUnheld(uint64_t vaddr, uint64_t size) const { return m_backing->MappedUnheld(vaddr, size); }
+	uint64_t BackingOffsetChanges() const { return m_backing->OffsetChanges(); }
 	const uint8_t* BackingPointer(uint64_t vaddr, uint64_t size) { return m_backing->BackingPointer(vaddr, size); }
 	uint64_t       BackingMappingEnd(uint64_t vaddr) { return m_backing->MappingEndOf(vaddr); }
 	uint8_t* SpareBackingPointer(uint64_t address) { return m_backing->SparePointer(address); }

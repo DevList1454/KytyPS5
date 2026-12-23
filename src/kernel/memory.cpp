@@ -1509,6 +1509,22 @@ bool TryReadBackingToHost(uint64_t vaddr, void* data, uint64_t size) {
 	       g_guest_address_space->TryReadBackingToHost(vaddr, data, size);
 }
 
+void KeepBackingOffsets() {
+	if (g_guest_address_space != nullptr) g_guest_address_space->KeepBackingOffsets();
+}
+
+bool TryReadBackingUnheld(uint64_t vaddr, void* data, uint64_t size) {
+	return g_guest_address_space != nullptr && g_guest_address_space->TryReadBackingUnheld(vaddr, data, size);
+}
+
+bool IsBackedUnheld(uint64_t vaddr, uint64_t size) {
+	return g_guest_address_space != nullptr && g_guest_address_space->IsBackedUnheld(vaddr, size);
+}
+
+uint64_t BackingOffsetChanges() {
+	return g_guest_address_space != nullptr ? g_guest_address_space->BackingOffsetChanges() : 0;
+}
+
 #if !defined(_WIN32)
 bool TryReadBackingCached(uint64_t vaddr, void* data, uint64_t size) {
 	return g_guest_address_space != nullptr && g_guest_address_space->TryReadBackingCached(vaddr, data, size);

@@ -132,6 +132,14 @@ bool                   TryReadBacking(uint64_t vaddr, void* data, uint64_t size)
 // Destination must be ordinary host storage: copying must not enter guest fault
 // handling. Used by uploads; guest destinations keep TryReadBacking's lock path.
 bool                   TryReadBackingToHost(uint64_t vaddr, void* data, uint64_t size);
+// (KYTY_HIDDEN_AHEAD) For a reader nobody may wait for: guest memory through the second view with no lock and no reader's slot, by a
+// table of where each 16 KiB lies, kept from KeepBackingOffsets on (called before the game runs). Bytes a write is under way over may be part
+// old, part new: for words the caller checks itself. False: not all of it is mapped, or its mapping changed meanwhile.
+void                   KeepBackingOffsets();
+bool                   TryReadBackingUnheld(uint64_t vaddr, void* data, uint64_t size);
+// Whether all of it is mapped, by that table, as freely; and a count that moves with every mapping change (0: no table).
+bool                   IsBackedUnheld(uint64_t vaddr, uint64_t size);
+uint64_t               BackingOffsetChanges();
 #if !defined(_WIN32)
 // (Linux, KYTY_WEAVE_WORKER_READS: on with the weave unless 0, weave-reader.inc.) TryReadBackingToHost's read without
 // a reader slot, from the calling thread's cached translation only; false when it can't serve the read.
