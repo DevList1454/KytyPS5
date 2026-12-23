@@ -55,7 +55,7 @@ constexpr uint64_t StagingBytes = 512 * 1024;       // (a batch and its slices' 
 constexpr size_t   BatchSlices  = 64;
 constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
 constexpr auto     LookEvery = 100ms, LookSoon = 10ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 500ms;
-constexpr auto     AskEvery = 3000ms; // (the shaders of all that is hidden, from the first)
+constexpr auto     AskEvery = 10s; // (the shaders of all that is hidden, from the first; a plan nobody uses is swept out after 30 s)
 constexpr size_t   AskNames = 8;      // ... at a time: the pipeline cache's lock is held for some 5 us
 constexpr auto     SureAfter = 500ms, SureSoon = 20ms; // the second reading of a package's lists, hidden or being shown
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
@@ -637,7 +637,7 @@ void HiddenAhead::LetGo(bool all) {
 		}
 		LiveCounters::Add(LiveCounters::HiddenAheadLetGo);
 		m_told.let_go++;
-		if (!Quiet()) return;
+		if (!all && !Quiet()) return; // (stopping, all goes: the page manager must find no watch when it does)
 	}
 }
 
@@ -1341,7 +1341,8 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 			if (ahead.Mode() == 2) [[unlikely]] {
 				// (A write to one of them waits for m_lock with its page protected, this thread's.)
 				for (const auto& [from, to]: clean)
-					if (!HiddenAhead::Proven(made, from, to - from)) HiddenAhead::NoteMismatch("an image taken over", from, to - from);
+					for (uint64_t at = from; at < to; at += TRACKER_PAGE_SIZE)
+						if (!HiddenAhead::Proven(made, at, TRACKER_PAGE_SIZE)) HiddenAhead::NoteMismatch("an image taken over", at, TRACKER_PAGE_SIZE);
 				if (HiddenAhead::Fault() == 2)
 					made.ForEachWritten([&](uint64_t address, uint64_t bytes) {
 						if (!HiddenAhead::Proven(made, address, bytes)) HiddenAhead::NoteMismatch("an image's written page", address, bytes);

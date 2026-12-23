@@ -17,7 +17,7 @@
 //   levels the game has streamed in, whose bytes come first in its memory; each further one as it comes in, while the
 //   scenery stays hidden. Their images belong to both queues (made so, concurrent: nothing to hand over at the first use).
 // - then what its shaders need (KYTY_PLAN_AHEAD, pipeline/shaderAhead.h): the technique sets of what would be seen name them, for
-//   the passes that draw scenery. All of them are asked for again every few seconds while the scenery stays hidden: a plan in
+//   the passes that draw scenery. All of them are asked for again every 10 s while the scenery stays hidden: a plan in
 //   memory now may be swept out before its draw.
 // What is finished waits in a table of its own. No cache knows of it, so a frame that uses none of it pays nothing. The first
 // draw that would have made a buffer (BufferCache::NewBuffer) takes the finished one: registered, its watch handed to the
