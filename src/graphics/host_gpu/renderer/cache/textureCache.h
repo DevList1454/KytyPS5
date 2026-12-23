@@ -808,6 +808,7 @@ private:
 	bool             m_readback_linear_images = false;
 
 	friend struct TextureCacheTestAccess;
+	friend class HiddenAhead; // (its take-overs in the GPU thread's waits)
 	friend class BufferCache;
 	friend class RenderExecutor;
 };

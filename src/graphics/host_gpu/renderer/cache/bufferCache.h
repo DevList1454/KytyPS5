@@ -452,6 +452,7 @@ public:
 
 private:
 	friend struct BufferCacheTestAccess;
+	friend class HiddenAhead; // (its take-overs in the GPU thread's waits)
 
 	// A game buffer in use made in system memory (Buffer::IsInSystemMemory: video memory over budget then) goes back to
 	// video memory once there is room for it, one a call (RunGarbageCollector, every 60 flips). True when one moved.

@@ -17,6 +17,7 @@
 
 #include "ahead-copy.h"
 #include "light-ahead.h"
+#include "live-control.h" // (the flips' times)
 #include "live-counters.h"
 #include "live-switch.h"
 #include "local-platform.h"
@@ -57,7 +58,11 @@ constexpr auto     LookEvery = 100ms, LookSoon = 10ms, ChooseEvery = 1000ms, Usa
 constexpr auto     AskEvery = 3000ms; // (the shaders of all that is hidden, from the first)
 constexpr size_t   AskNames = 8;      // ... at a time: the pipeline cache's lock is held for some 5 us
 constexpr auto     SureAfter = 500ms, SureSoon = 20ms; // the second reading of a package's lists, hidden or being shown
+constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
+constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
+constexpr uint64_t TouchFlips  = 600;  // (a buffer nobody uses goes stale after 1,800, an image after 20 s)
+constexpr size_t   TouchAtOnce = 64;
 constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u;
 
 enum Why : uint8_t { Unused, Covered, NoRoom, SystemMemory, Aliased };
@@ -125,6 +130,8 @@ void HiddenAhead::Stop() {
 	if (m_thread.joinable()) m_thread.join();
 	s_active.store(nullptr, std::memory_order_release);
 	const auto& d = Vk();
+	m_offers.clear();
+	m_kept.clear();
 	if (m_semaphore != VK_NULL_HANDLE) d.vkDestroySemaphore(m_graphics.device, m_semaphore, nullptr);
 	if (m_pool != VK_NULL_HANDLE) d.vkDestroyCommandPool(m_graphics.device, m_pool, nullptr);
 	m_semaphore = VK_NULL_HANDLE, m_pool = VK_NULL_HANDLE;
@@ -273,6 +280,10 @@ void HiddenAhead::Look(Clock::time_point now) {
 		if (over || !there.contains(entry->first)) Forget(entry);
 	}
 	if (sure || now >= m_next_choice) Choose(now, sure);
+	if (now >= m_next_lost) {
+		m_next_lost = now + LostEvery;
+		FindLost();
+	}
 	if (now >= m_next_levels) {
 		m_next_levels = now + LevelsEvery;
 		FollowLevels();
@@ -286,7 +297,7 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	if (std::ranges::none_of(m_entries, [](const auto& entry) { return entry.second.sure; }) || !reader.Fit(m_world, view)) return;
 	float moved = 0.0f;
 	for (size_t k = 0; k < 3; ++k) moved += (view.eye[k] - m_view.eye[k]) * (view.eye[k] - m_view.eye[k]);
-	if (!sure && moved < 0.25f) return; // (half a metre)
+	if (!std::exchange(m_lost, false) && !sure && moved < 0.25f) return; // (half a metre)
 	m_view = view;
 	// (The nearest package first: the one whose nearest thing is.)
 	std::vector<std::pair<float, Entry*>> order;
@@ -512,6 +523,32 @@ void HiddenAhead::FollowLevels() {
 	}
 }
 
+// What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again. (Kept from going stale only
+// while the game is held at its limit: TouchKept.)
+void HiddenAhead::FindLost() {
+	for (auto at = m_runs.begin(); at != m_runs.end();) {
+		const auto& run = *at->second;
+		if (!run.taken.load(std::memory_order_acquire) || m_resources.GetBufferCache().AheadCovered(run.begin, run.end)) {
+			++at;
+			continue;
+		}
+		for (auto& [object, entry]: m_entries)
+			std::erase_if(entry.asked, [&](const auto& range) { return range.address >= run.begin && range.address < run.end; });
+		at     = m_runs.erase(at);
+		m_lost = true;
+	}
+	for (auto at = m_textures.begin(); at != m_textures.end();) {
+		const auto& texture = *at->second;
+		if (!texture.taken.load(std::memory_order_acquire) || Held(texture.begin)) {
+			++at;
+			continue;
+		}
+		for (auto& [object, entry]: m_entries) entry.asked_textures.erase(texture.object);
+		at     = m_textures.erase(at);
+		m_lost = true;
+	}
+}
+
 void HiddenAhead::Forget(std::map<uint64_t, Entry>::iterator entry) {
 	const auto serial = entry->second.serial;
 	const auto forget = [serial](auto& pieces, Ahead::Table& table) {
@@ -519,6 +556,7 @@ void HiddenAhead::Forget(std::map<uint64_t, Entry>::iterator entry) {
 			auto& piece = *at->second;
 			std::erase(piece.owners, serial);
 			if (piece.owners.empty()) {
+				piece.keep.store(false, std::memory_order_relaxed);
 				table.GiveUp(piece, Unused);
 				at = pieces.erase(at);
 			} else {
@@ -548,8 +586,14 @@ void HiddenAhead::Again() {
 }
 
 void HiddenAhead::ForgetAll() {
-	for (const auto& [begin, run]: m_runs) m_buffers.GiveUp(*run, Unused);
-	for (const auto& [begin, texture]: m_textures) m_images.GiveUp(*texture, Unused);
+	for (const auto& [begin, run]: m_runs) {
+		run->keep.store(false, std::memory_order_relaxed);
+		m_buffers.GiveUp(*run, Unused);
+	}
+	for (const auto& [begin, texture]: m_textures) {
+		texture->keep.store(false, std::memory_order_relaxed);
+		m_images.GiveUp(*texture, Unused);
+	}
 	m_runs.clear();
 	m_textures.clear();
 	m_waiting.clear();
@@ -751,12 +795,14 @@ bool HiddenAhead::Make(Clock::time_point now) {
 		m_told.bytes += slice.run->Size();
 		LiveCounters::Add(LiveCounters::HiddenAheadMade);
 		LiveCounters::Add(LiveCounters::HiddenAheadMadeBytes, slice.run->Size());
+		Offers(slice.run, false);
 	}
 	for (const auto& texture: m_filled) {
 		if (!m_images.SetReady(*texture) || texture->copied < texture->wanted) continue;
 		m_told.textures++;
 		m_told.texture_bytes += texture->copied;
 		LiveCounters::Add(LiveCounters::HiddenAheadImages);
+		if (texture->copied == texture->Size()) Offers(texture, true); // (one still streamed in waits: a level more is copied to it here)
 	}
 	m_slices.clear();
 	m_filled.clear();
@@ -1038,6 +1084,93 @@ void HiddenAhead::Report(Clock::time_point now) {
 	m_last_work = {};
 }
 
+void HiddenAhead::Offers(std::shared_ptr<Ahead::Piece> piece, bool image) {
+	if (Mode() == 3) return; // (made to be let go)
+	const std::lock_guard lock(m_offers_mutex);
+	m_offers.push_back({std::move(piece), image});
+	m_offered.store(static_cast<uint32_t>(m_offers.size()), std::memory_order_release);
+}
+
+// --- The GPU thread, in its waits ---
+
+bool HiddenAhead::HeldWork() const {
+	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
+	if (m_offered.load(std::memory_order_relaxed) == 0 && (m_kept.empty() || flips - m_kept_flip < TouchFlips)) return false;
+	// 119 flips or more in the last second, by their own times.
+	constexpr uint64_t Second = 119;
+	if (flips <= Second) return false;
+	const auto time = [](uint64_t flip) { return LiveControl::g_flip_times[flip % LiveControl::FlipTimes].load(std::memory_order_relaxed); };
+	const auto now  = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+	return time(flips - 1) - time(flips - 1 - Second) <= 1'000'000'000 && now - time(flips - 1) < 20'000'000;
+}
+
+void HiddenAhead::TakeHeld() {
+	const auto start = Clock::now();
+	while (TakeOne())
+		if (Clock::now() - start >= HeldSlice) break;
+	if (m_offered.load(std::memory_order_relaxed) == 0) TouchKept();
+	LiveCounters::Add(LiveCounters::HiddenAheadHeldNs,
+	                  static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()));
+}
+
+// False: none is offered.
+bool HiddenAhead::TakeOne() {
+	Offer offer;
+	{
+		const std::lock_guard lock(m_offers_mutex);
+		if (!m_offers.empty()) {
+			offer = std::move(m_offers.front());
+			m_offers.pop_front();
+		}
+		m_offered.store(static_cast<uint32_t>(m_offers.size()), std::memory_order_release);
+	}
+	if (offer.piece == nullptr) return false;
+	Common::SlotId id {};
+	if (!offer.image) {
+		if (m_buffers.Untouched(*offer.piece)) id = m_resources.GetBufferCache().AheadTake(*this, offer.piece->begin, offer.piece->Size());
+	} else if (m_images.Untouched(*offer.piece)) {
+		auto&                  cache = m_resources.GetTextureCache();
+		const std::scoped_lock lock {cache.m_lock};
+		// (A lookup would have looked for these first.)
+		if (cache.FindImagesInRegion(offer.piece->begin, offer.piece->Size(), false).empty())
+			id = cache.AheadTake(*this, static_cast<const Texture&>(*offer.piece).info);
+	}
+	if (!id) return true;
+	LiveCounters::Add(LiveCounters::HiddenAheadHeld);
+	m_kept.push_back({std::move(offer), id});
+	return true;
+}
+
+// Those not used yet touched in their caches, some a call: nothing else does, and they would go as stale. One used, let go or gone is
+// its cache's alone from then on.
+void HiddenAhead::TouchKept() {
+	auto& buffers = m_resources.GetBufferCache();
+	auto& images  = m_resources.GetTextureCache();
+	const std::scoped_lock lock {images.m_lock};
+	for (size_t n = 0; n < TouchAtOnce && m_kept_at < m_kept.size(); ++n) {
+		auto& kept  = m_kept[m_kept_at];
+		bool  still = kept.offer.piece->keep.load(std::memory_order_relaxed);
+		if (still && kept.offer.image) {
+			auto* const image = images.m_slot_images.try_get(kept.id);
+			still             = image != nullptr && image->registered && image->info.data.address == kept.offer.piece->begin && !image->usage.texture;
+			if (still) images.TouchImage(*image);
+		} else if (still) {
+			const auto* const buffer = buffers.m_slot_buffers.try_get(kept.id);
+			still = buffer != nullptr && !buffer->is_deleted && buffer->CpuAddress() == kept.offer.piece->begin && buffer->used_tick == 0;
+			if (still) buffers.m_lru_cache.Touch(buffer->lru_id, buffers.m_gc_tick);
+		}
+		if (still) {
+			m_kept_at++;
+		} else {
+			kept = std::move(m_kept.back());
+			m_kept.pop_back();
+		}
+	}
+	if (m_kept_at < m_kept.size()) return;
+	m_kept_at   = 0;
+	m_kept_flip = LiveControl::g_flips.load(std::memory_order_relaxed);
+}
+
 // --- The GPU thread: the buffer cache takes a run over ---
 
 bool BufferCache::AheadCovered(uint64_t begin, uint64_t end) const {
@@ -1254,6 +1387,23 @@ void GpuResourceManager::AheadUnmapped(uint64_t vaddr, uint64_t size, bool relea
 	if (releasing && kyty_local_unmap_protect_skip_mode.load(std::memory_order_relaxed) != 0) PageManager::SetUnmappingRange(vaddr, vaddr + size);
 	ahead->Unmapped(vaddr, size);
 	PageManager::SetUnmappingRange(0, 0);
+}
+
+// (GuestGpu::ThreadRun's two waits ask these where they asked for a freed readback and for a deferred flush, and do them in the same
+// places: a call for a call, so that the thread's loop keeps its shape.)
+bool GpuResourceManager::WaitWork() {
+	return FreedReadbackReady() || HiddenAhead::HeldReady();
+}
+void GpuResourceManager::DoWaitWork() {
+	if (FreedReadbackReady()) ServiceFreedReadback();
+	else if (HiddenAhead::HeldReady()) m_hidden_ahead.TakeHeld();
+}
+bool GpuResourceManager::BlockedWork() {
+	return m_scheduler.FlushPending() || HiddenAhead::HeldReady();
+}
+void GpuResourceManager::DoBlockedWork() {
+	if (m_scheduler.FlushPending()) m_scheduler.FlushDeferred();
+	else m_hidden_ahead.TakeHeld();
 }
 
 // (The pipeline cache outlives the helper: RenderContext's members.)

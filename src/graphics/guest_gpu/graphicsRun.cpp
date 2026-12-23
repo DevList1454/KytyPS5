@@ -1642,9 +1642,10 @@ void GuestGpu::ThreadRun(void* data) {
 				// A freed range whose copies completed: written back and let go now, while nothing else waits, one at a time,
 				// as a command (GpuResourceManager::ServiceFreedReadback). With one whose copies run still, the wait looks
 				// again in 2 ms.
+				// (Or, held at the frame limit, something made ahead is taken over: KYTY_HIDDEN_AHEAD.)
 				auto& resources = gpu->m_renderer.GetGpuResources();
-				if (resources.FreedReadbackReady()) {
-					gpu->m_commands.push_back(Common::UniqueFunction<void>([&resources] { resources.ServiceFreedReadback(); }));
+				if (resources.WaitWork()) {
+					gpu->m_commands.push_back(Common::UniqueFunction<void>([&resources] { resources.DoWaitWork(); }));
 					gpu->m_pending_commands.fetch_add(1, std::memory_order_seq_cst);
 					continue;
 				}
@@ -1690,9 +1691,9 @@ void GuestGpu::ThreadRun(void* data) {
 						}
 					}
 				if (selected_queue < 0) {
-					if (gpu->m_renderer.GetCommandScheduler().FlushPending()) {
+					if (gpu->m_renderer.GetGpuResources().BlockedWork()) {
 						gpu->m_queue_mutex.Unlock();
-						gpu->m_renderer.GetCommandScheduler().FlushDeferred();
+						gpu->m_renderer.GetGpuResources().DoBlockedWork();
 						gpu->m_queue_mutex.Lock();
 						continue;
 					}

@@ -603,6 +603,8 @@ enum Id : uint32_t {
 	HiddenAheadLate, // ... of them, with one on its way, or one over a part of the range alone
 	HiddenAheadBusy, // ... with the table's lock held too long
 	HiddenAheadRefused, // ... with one there that wasn't to be used (a buffer reached into it, GPU-written bytes, ...)
+	HiddenAheadHeld, // ... of both, those taken over before their first use, in the GPU thread's waits at the frame limit
+	HiddenAheadHeldNs, // ... nanoseconds of those waits for it
 	HiddenAheadTakeNs, // ... nanoseconds of the GPU thread for it
 	HiddenAheadCalmNs, // ... of them, in frames that took nothing over
 	HiddenAheadProtects, // ... write protections the helper made
@@ -680,7 +682,7 @@ inline constexpr const char* Names[Count] = {
     "bda_full_rebuilds", "args_backing_reads", "args_faults",
     "hidden_ahead_made", "hidden_ahead_made_bytes", "hidden_ahead_let_go", "hidden_ahead_taken",
     "hidden_ahead_taken_bytes", "hidden_ahead_written_pages", "hidden_ahead_missed", "hidden_ahead_late",
-    "hidden_ahead_busy", "hidden_ahead_refused", "hidden_ahead_take_ns", "hidden_ahead_calm_ns",
+    "hidden_ahead_busy", "hidden_ahead_refused", "hidden_ahead_held", "hidden_ahead_held_ns", "hidden_ahead_take_ns", "hidden_ahead_calm_ns",
     "hidden_ahead_protects", "hidden_ahead_faults", "hidden_ahead_images", "hidden_ahead_image_bytes",
     "hidden_ahead_image_taken", "hidden_ahead_image_partly", "hidden_ahead_image_take_ns", "hidden_ahead_image_missed", "hidden_ahead_compared",
     "hidden_ahead_mismatch", "hidden_ahead_batches",

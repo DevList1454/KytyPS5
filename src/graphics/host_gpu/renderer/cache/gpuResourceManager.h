@@ -84,6 +84,12 @@ public:
 	// be with no new work (its copies were submitted).
 	[[nodiscard]] bool FreedReadbackReady() { return m_buffer_cache.FreedReadbackReady(); }
 	[[nodiscard]] bool FreedReadbackSubmitted() const { return m_buffer_cache.FreedReadbackSubmitted(); }
+	// The GPU thread's two waits for the game (GuestGpu::ThreadRun): whether there is something to do before the wait, and that: with
+	// no submission, a freed readback, with all blocked, a deferred flush; or, in both, something KYTY_HIDDEN_AHEAD made taken over.
+	[[nodiscard]] bool WaitWork();
+	void               DoWaitWork();
+	[[nodiscard]] bool BlockedWork();
+	void               DoBlockedWork();
 	void               ServiceFreedReadback();
 	// upload_at_copy: from the streamer's thread, right after its copy into [vaddr, vaddr + size): the GPU thread uploads
 	// the streamed levels there ahead of their first view (TextureCache::UploadLevelAhead). Never waits.

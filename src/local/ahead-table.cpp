@@ -183,7 +183,13 @@ void Table::EndTake(Piece& piece) {
 	Release(piece);
 	piece.state = Piece::State::Taken;
 	piece.m_in  = false;
+	piece.taken.store(true, std::memory_order_release);
 	m_pieces.erase(piece.begin); // (the caller holds the piece)
+}
+
+bool Table::Untouched(const Piece& piece) {
+	const std::lock_guard lock(m_mutex);
+	return piece.state == Piece::State::Ready && piece.WrittenPages() == 0;
 }
 
 void Table::CancelTake(Piece& piece) {

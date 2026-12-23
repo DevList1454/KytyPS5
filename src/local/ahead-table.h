@@ -61,6 +61,8 @@ struct Piece {
 	uint64_t begin = 0, end = 0; // whole pages
 	State    state = State::Waiting;
 	uint8_t  why   = 0; // (Gone: the one who gave it up says why, for the counts)
+	std::atomic<bool> taken {false};  // the caches have it, or had it (set by EndTake; any thread reads it)
+	std::atomic<bool> keep {true};    // the helper would have it kept there though nothing has used it yet
 	// (KYTY_HIDDEN_AHEAD=2) Each 4 KiB page's bytes as they were copied, by their hash.
 	std::vector<uint64_t> proof;
 
@@ -142,6 +144,8 @@ public:
 	using Runs = std::vector<std::pair<uint64_t, uint64_t>>; // address, size
 	Answer BeginTake(uint64_t address, uint64_t size, std::shared_ptr<Piece>& piece, Runs& watched);
 	void   EndTake(Piece& piece);
+	// Whether it is Ready, and none of its pages was written since: worth taking before its first use.
+	[[nodiscard]] bool Untouched(const Piece& piece);
 	void   CancelTake(Piece& piece);
 
 	// Whether a piece may lie over any of it, without a lock: a bit a 16 KiB granule, set before its first page is watched.

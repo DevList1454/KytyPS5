@@ -24,6 +24,10 @@
 // memory tracker, pages the game wrote since left CPU-dirty for that draw's own upload. So does the first lookup that would
 // have made a texture's image (TextureCache::MakeImage), the levels not copied and the pages written since left dirty.
 //
+// Held at the game's limit of 120 frames a second, the GPU thread waits for the game some of each frame, and takes finished things
+// over in those waits, 5 us at a time (TakeHeld): their first use then finds them in the caches. Only while the last second had 119
+// flips or more; else a thing waits in the table for its first use, and the thread does nothing for it before.
+//
 // Whatever is in doubt is made as it would have been: a run not ready, one a registered buffer reaches into, GPU-written bytes,
 // a page mapped twice, a texture of another shape at that address. Textures are left alone where a T# isn't held whole (a card
 // that leaves their largest levels out, or holds a texture from its T#'s first level).
@@ -38,6 +42,7 @@
 // may want, it runs at the priority of the game's threads.
 // Which video memory: made only while what is in use stays 256 MiB under the collector's critical level (512 once it was short).
 #include "ahead-table.h"
+#include "common/slotVector.h"
 #include "section-lists.h"
 
 #include "graphics/guest_gpu/tile.h"
@@ -127,6 +132,14 @@ public:
 	[[nodiscard]] bool WriteFault(uint64_t address);
 	void               Unmapped(uint64_t address, uint64_t size);
 
+	// --- The GPU thread, in its waits for the game (GuestGpu::ThreadRun) ---
+	// Whether something is to be taken over, or kept from going stale, and the game is held at its limit.
+	[[nodiscard]] static bool HeldReady() {
+		const auto* const ahead = Active();
+		return ahead != nullptr && ahead->HeldWork();
+	}
+	void TakeHeld();
+
 	[[nodiscard]] Ahead::Table& Buffers() { return m_buffers; }
 	[[nodiscard]] Ahead::Table& Images() { return m_images; }
 	[[nodiscard]] static bool   SameTexture(const ImageInfo& a, const ImageInfo& b);
@@ -164,6 +177,21 @@ private:
 		VkImage           image = VK_NULL_HANDLE;
 		VkBufferImageCopy copy {};
 	};
+
+	struct Offer { // a finished thing, all of it
+		std::shared_ptr<Ahead::Piece> piece;
+		bool                          image = false;
+	};
+	struct Kept { // one taken over in a wait and not used yet, by its slot in its cache
+		Offer          offer;
+		Common::SlotId id;
+	};
+
+	[[nodiscard]] bool HeldWork() const;
+	void               Offers(std::shared_ptr<Ahead::Piece> piece, bool image);
+	bool               TakeOne();
+	void               TouchKept();
+	void               FindLost();
 
 	// Ahead::Pages
 	bool Mapped(uint64_t address, uint64_t size) override;
@@ -209,6 +237,14 @@ private:
 	std::atomic<bool>                       m_stop {false};
 	std::thread                             m_thread;
 
+	std::mutex            m_offers_mutex; // (held for a push, a pop)
+	std::deque<Offer>     m_offers;
+	std::atomic<uint32_t> m_offered {0}; // their number
+	// (The GPU thread's.)
+	std::vector<Kept>     m_kept;
+	size_t                m_kept_at   = 0;
+	uint64_t              m_kept_flip = 0; // the flip their last touch was over at
+
 	// --- The helper's alone ---
 	Backing                                   m_backing;
 	uint64_t                                  m_manager = 0;
@@ -223,6 +259,8 @@ private:
 	bool                                      m_textures_on = false; // (this card's copy queue takes them)
 	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {}, m_next_levels {};
 	bool                                      m_again = false; // a package is on its way: looked at sooner
+	bool                                      m_lost  = false; // something is to be made again: a choice without a step taken
+	Clock::time_point                         m_next_lost {};
 	// The shaders: this asking's names (Shaders), and the jobs they gave.
 	std::vector<ShaderAhead::Name>            m_names;
 	size_t                                    m_name   = 0;
