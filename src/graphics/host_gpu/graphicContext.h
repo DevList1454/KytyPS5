@@ -188,6 +188,10 @@ struct GraphicContext {
 	[[nodiscard]] bool CreateAllocator();
 	void               DestroyAllocator();
 	void               DestroyAheadPools();
+	// Images of the helper's own memory (ahead_image_pool), whose lock it holds while the driver gives it more: DeleteImage hands one
+	// it would free to the helper, which frees them here (FreeAheadImages; DestroyAheadPools those left).
+	void               TagAheadImage(VmaAllocation allocation);
+	void               FreeAheadImages();
 	void               LogMemoryBudget() const;
 	[[nodiscard]] bool CanReportMemoryUsage() const noexcept { return memory_budget_ext_enabled; }
 	[[nodiscard]] uint64_t GetDeviceMemoryUsage() const;

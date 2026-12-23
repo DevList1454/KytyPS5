@@ -617,6 +617,7 @@ bool HiddenAhead::Pace() {
 
 // What nobody will take: out of the table, its watch ended, what was made of it freed (the graphics queue never saw it).
 void HiddenAhead::LetGo(bool all) {
+	m_graphics.FreeAheadImages();
 	while ((m_buffers.AnyGone() || m_images.AnyGone()) && (all || Pace())) {
 		std::shared_ptr<Ahead::Piece> buffer, image;
 		buffer = m_buffers.TakeGone();
@@ -759,6 +760,7 @@ bool HiddenAhead::Begin(Texture& texture) {
 	auto& made      = texture.image;
 	made.image      = image;
 	made.allocation = memory;
+	m_graphics.TagAheadImage(memory);
 	made.format     = create.format;
 	made.image_type = create.imageType;
 	made.extent     = create.extent;

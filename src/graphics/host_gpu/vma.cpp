@@ -194,6 +194,7 @@ static void DestroyImagePool(VmaAllocator allocator);
 
 // (KYTY_HIDDEN_AHEAD's; only empty ones, as the game buffers' pool.)
 void GraphicContext::DestroyAheadPools() {
+	FreeAheadImages();
 	for (auto* pool: {&ahead_buffer_pool, &ahead_image_pool}) {
 		if (*pool == nullptr) continue;
 		VmaStatistics statistics {};
@@ -647,6 +648,39 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 	return true;
 }
 
+// (KYTY_HIDDEN_AHEAD) What TagAheadImage marks an allocation with, and those handed over.
+static int                                            g_ahead_image_tag = 0;
+static std::mutex                                     g_ahead_images_mutex;
+static std::vector<std::pair<VkImage, VmaAllocation>> g_ahead_images;
+static std::atomic<bool>                              g_ahead_images_any {false};
+
+static void FreePooledImage(VmaAllocator allocator, VkImage image, VmaAllocation allocation) {
+	VmaAllocationInfo info {};
+	vmaGetAllocationInfo(allocator, allocation, &info);
+	if (info.pUserData != &g_ahead_image_tag) {
+		vmaDestroyImage(allocator, image, allocation);
+		return;
+	}
+	const std::scoped_lock lock(g_ahead_images_mutex);
+	g_ahead_images.emplace_back(image, allocation);
+	g_ahead_images_any.store(true, std::memory_order_release);
+}
+
+void GraphicContext::TagAheadImage(VmaAllocation allocation) {
+	vmaSetAllocationUserData(allocator, allocation, &g_ahead_image_tag);
+}
+
+void GraphicContext::FreeAheadImages() {
+	if (!g_ahead_images_any.load(std::memory_order_acquire)) return;
+	std::vector<std::pair<VkImage, VmaAllocation>> images;
+	{
+		const std::scoped_lock lock(g_ahead_images_mutex);
+		images.swap(g_ahead_images);
+		g_ahead_images_any.store(false, std::memory_order_release);
+	}
+	for (const auto& [image, allocation]: images) vmaDestroyImage(allocator, image, allocation);
+}
+
 void GraphicContext::DeleteImage(VulkanImage& image) {
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(allocator == nullptr || image.image == nullptr || image.allocation == nullptr);
@@ -659,7 +693,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 		g_image_pool_bytes += allocation_info.size;
 		while (g_image_pool_bytes > g_image_pool_limit && !g_image_pool.empty()) {
 			auto& oldest = g_image_pool.front();
-			vmaDestroyImage(allocator, oldest.image, oldest.allocation);
+			FreePooledImage(allocator, oldest.image, oldest.allocation);
 			g_image_pool_bytes -= oldest.bytes;
 			g_image_pool.erase(g_image_pool.begin());
 		}
