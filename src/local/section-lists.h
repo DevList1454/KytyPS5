@@ -45,7 +45,7 @@ namespace SectionLists {
 inline std::atomic<uint64_t> g_manager {0};
 inline uint64_t              g_eboot = 0;
 
-// How the lists are read: all of [address, address + size) or false. (The emulator: through its backing view.)
+// How the lists are read: all of [address, address + size) or false. (Words a write is under way over may come old or new.)
 struct Memory {
 	virtual ~Memory()                                                   = default;
 	virtual bool Read(uint64_t address, void* data, uint64_t size) = 0;

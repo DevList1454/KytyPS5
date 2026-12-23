@@ -139,6 +139,7 @@ void HiddenAhead::Start() {
 	Vk().vkGetPhysicalDeviceQueueFamilyProperties(m_graphics.physical_device, &count, families.data());
 	const auto grain = m_graphics.readback_family < count ? families[m_graphics.readback_family].minImageTransferGranularity : VkExtent3D {};
 	m_textures_on    = grain.width != 0 && grain.height != 0 && 64 % grain.width == 0 && 64 % grain.height == 0 && !TextureOffload::Enabled();
+	LibKernel::Memory::KeepBackingOffsets(); // (ReadLists; the game isn't running yet)
 	m_thread = std::thread(&HiddenAhead::Main, this);
 }
 
@@ -198,12 +199,27 @@ static bool ReadGame(uint64_t address, uint8_t* to, uint64_t size) {
 	return LibKernel::Memory::TryReadBackingToHost(address, to, size);
 }
 
+// The lists' words: read again and again as long as the scenery stays hidden, so in a way that nobody waits for, wherever this thread is
+// put aside: no lock, no reader's slot (a writer of the second view's bytes and every mapping change wait for those). Each is checked by what
+// it must be (section-lists.h), and one that can't be had now is asked for again with the next look.
+static bool ReadLists(uint64_t address, uint8_t* to, uint64_t size) {
+#if defined(_WIN32)
+	if (LibKernel::Memory::IsBackedUnheld(address, size) && !LibKernel::Memory::ReadFaults(address, size) &&
+	    Common::GuardedCopy(to, reinterpret_cast<const void*>(address), size) == 0) return true;
+#endif
+	return LibKernel::Memory::TryReadBackingUnheld(address, to, size);
+}
+
 bool HiddenAhead::Backing::Read(uint64_t address, void* data, uint64_t size) {
-	auto* to = static_cast<uint8_t*>(data);
-	if (++reads >= 256 && size <= PieceBytes) { // (some 50 us of small ones)
+	if (++reads >= 256) { // (some 50 us of small ones)
 		reads = 0;
 		if (!owner.Quiet()) return false;
 	}
+	return ReadLists(address, static_cast<uint8_t*>(data), size);
+}
+
+// The bytes of a thing to be copied, its pages watched.
+static bool ReadBytes(uint64_t address, uint8_t* to, uint64_t size) {
 	for (uint64_t done = 0; done < size;) {
 		const uint64_t bytes = std::min(size - done, PieceBytes);
 		if (!ReadGame(address + done, to + done, bytes)) return false;
@@ -1022,7 +1038,7 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 		const uint64_t from = run->begin + run->copied;
 		const auto     watched = m_buffers.Watch(*run, from, from + size);
 		auto* const    to      = m_staging->Mapped().data() + m_staged;
-		if (watched != Ahead::Table::Watched::Yes || !m_backing.Read(from, to, size)) {
+		if (watched != Ahead::Table::Watched::Yes || !ReadBytes(from, to, size)) {
 			m_buffers.GiveUp(*run, WhyNot(watched));
 			m_waiting.pop_front();
 			continue;
@@ -1131,7 +1147,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 		}
 		for (uint64_t at = 0; read && at < size; at += BlockBytes) {
 			m_block.resize(BlockBytes);
-			read = m_backing.Read(from + at, m_block.data(), BlockBytes);
+			read = ReadBytes(from + at, m_block.data(), BlockBytes);
 			if (!read) break;
 			if (Mode() == 2) Prove(*texture, from + at, m_block.data(), BlockBytes);
 			copies.clear();
