@@ -1509,8 +1509,9 @@ struct PipelineCache::ProgramCache {
 			bool                taken = false;
 			// (KYTY_PLAN_AHEAD, under m_mutex) Its shader was named. `passed`: a plan read for it was let go unused though its scenery
 			// was shown: a shader's variant play doesn't draw, not read ahead again. `linear`: the linear SRT plan made for one let
-			// go, for the next reading: on Windows its code stays for good (JitArena), so it is made once.
-			bool                                                       named = false, passed = false;
+			// go (null too: it can't be, `built`), for the next reading: on Windows its code stays for good (JitArena), so the helper
+			// makes it once.
+			bool                                                       named = false, passed = false, built = false;
 			std::shared_ptr<const ShaderRecompiler::IR::LinearSrtPlan> linear;
 		};
 		static const ProgramKey& KeyOf(const Group& group) { return group.program != nullptr ? *group.program->key : group.key; }
@@ -3088,7 +3089,7 @@ struct PipelineCache::ProgramCache {
 	struct ProgramPlanJob final: ShaderAhead::Job {
 		ProgramPlanJob(uint64_t file, const Prefetch::Group& group)
 		    : spilled {file, group.plan_offset, group.plan_bytes, group.plan_raw}, hash(group.plan_hash),
-		      build_linear(group.plan_linear_dropped), built(group.program->linear) {}
+		      build_linear(group.plan_linear_dropped), built(group.program->built), made(group.program->linear) {}
 		bool Run() override {
 			std::vector<char>    packed(spilled.bytes);
 			std::vector<uint8_t> bytes(spilled.raw);
@@ -3096,14 +3097,14 @@ struct PipelineCache::ProgramCache {
 			    (hash != 0 && XXH3_64bits(packed.data(), packed.size()) != hash) ||
 			    !ZstdUnpack(packed, bytes.data(), bytes.size()) || !ResourcePlanSerial::Load(bytes, plan, &linear))
 				return false;
-			if (build_linear && built != nullptr) plan.linear_srt = built;
+			if (build_linear && built) plan.linear_srt = made;
 			else if (build_linear) ShaderRecompiler::IR::BuildLinearSrtPlan(plan);
 			return true;
 		}
 		const SpilledPlan                  spilled;
 		const uint64_t                     hash;
-		const bool                         build_linear;
-		const std::shared_ptr<const ShaderRecompiler::IR::LinearSrtPlan> built; // (made for an earlier reading, or null)
+		const bool                         build_linear, built; // (`built`: for an earlier reading, `made` or none)
+		const std::shared_ptr<const ShaderRecompiler::IR::LinearSrtPlan> made;
 		ShaderRecompiler::IR::ResourcePlan plan;
 		bool                               linear = false;
 	};
@@ -3190,7 +3191,8 @@ struct PipelineCache::ProgramCache {
 				auto& held = named_plans.find(program)->second;
 				(void)held.job->Drop();
 				program->passed = held.shown;
-				if (held.job->build_linear && held.job->Now() == ShaderAhead::Job::Done) program->linear = held.job->plan.linear_srt;
+				if (held.job->build_linear && held.job->Now() == ShaderAhead::Job::Done)
+					program->linear = held.job->plan.linear_srt, program->built = true;
 				gone.push_back(std::move(held.job));
 				named_plans.erase(program);
 			}
