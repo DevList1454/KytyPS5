@@ -368,17 +368,19 @@ void Reader::Mark(const View& view, Marks& marks) const {
 	size_t                      n    = 0;
 	for (const auto& s: m_seen) {
 		if (!Agrees(s, x) || n++ % step != 0 || marks.marks.size() == Marks::Most) continue;
-		marks.marks.push_back({s.object,
+		marks.marks.push_back({s.object, s.package,
 		                       {{static_cast<float>(s.at[0]), static_cast<float>(s.at[1]), static_cast<float>(s.at[2])}, static_cast<float>(s.radius)},
 		                       static_cast<float>(view.scale * s.radius / s.size)});
 	}
 }
 
-bool Reader::Still(const Marks& marks) {
+bool Reader::Still(const World& world, const Marks& marks) {
 	constexpr float  Moved = 0.25f;
 	constexpr size_t Least = 8;
 	size_t           there = 0, moved = 0;
 	for (const auto& mark: marks.marks) {
+		const auto package = std::find_if(world.packages.begin(), world.packages.end(), [&](const Package& p) { return p.object == mark.package; });
+		if (package == world.packages.end() || package->state != State::Shown) continue;
 		std::array<uint8_t, 0x44> bytes {}; // (+ 0x138 its sphere, + 0x178 its size)
 		if (!Is(mark.object, m_classes.object) || !Bytes(mark.object + 0x138, bytes.data(), bytes.size())) continue;
 		const Contents::Sphere sphere {At<std::array<float, 3>>(bytes.data(), 0), At<float>(bytes.data(), 0xc)};
@@ -417,7 +419,7 @@ bool Reader::Fit(const World& world, View& view) {
 				const auto radius = At<float>(object.data(), 0x144), size = At<float>(object.data(), 0x178);
 				if (!(size > 0.0f && size < 50.0f && radius > 0.05f && radius < 1e5f)) continue;
 				const double q = static_cast<double>(radius) / size;
-				seen.push_back({{center[0], center[1], center[2]}, q * q, radius, size, item});
+				seen.push_back({{center[0], center[1], center[2]}, q * q, radius, size, item, package.object});
 			}
 		}
 	}

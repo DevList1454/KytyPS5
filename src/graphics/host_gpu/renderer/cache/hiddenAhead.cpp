@@ -350,7 +350,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	m_next_choice = now + ChooseEvery;
 	if (std::ranges::none_of(m_entries, [](const auto& entry) { return entry.second.sure; })) return;
-	if (!sure && !m_lost && m_reader->Still(m_marks)) return; // (nothing else would choose anew)
+	if (!sure && !m_lost && m_reader->Still(m_world, m_marks)) return; // (nothing else would choose anew)
 	m_backing.turns = false;
 	SectionLists::View view;
 	m_marks.marks.clear();

@@ -146,7 +146,7 @@ struct Contents {
 // Some of the objects a view came from, and how far each was then: whether the view has moved is asked of these.
 struct Marks {
 	struct Mark {
-		uint64_t         object = 0;
+		uint64_t         object = 0, package = 0;
 		Contents::Sphere sphere;
 		float            distance = 0.0f;
 	};
@@ -202,8 +202,9 @@ public:
 	// Of the objects of the last Fit, which gave `view`: some that agree with it, from all over its lists.
 	void               Mark(const View& view, Marks& marks) const;
 	// Whether the view stands within some 0.25 m of where they were noted, by their sizes as the game stores them now (each frame, for
-	// those it draws): two short reads of each, in place of every shown object's record, whose lines the game's threads write.
-	[[nodiscard]] bool Still(const Marks& marks);
+	// those it draws: one whose package isn't shown any more keeps an old one, and says nothing): two short reads of each, in place of
+	// every shown object's record, whose lines the game's threads write.
+	[[nodiscard]] bool Still(const World& world, const Marks& marks);
 	[[nodiscard]] bool ReadTexture(uint64_t object, Texture& texture);
 	// The programs a technique set has for these passes (Choice::Use). False: not of its class.
 	[[nodiscard]] bool ReadPrograms(uint64_t set, uint8_t passes, std::vector<Programs>& programs);
@@ -243,7 +244,7 @@ private:
 	struct Seen { // (Fit: a shown object, its size as the game stored it)
 		std::array<double, 3> at;
 		double                q, radius, size;
-		uint64_t              object;
+		uint64_t              object, package;
 	};
 	// (That its size agrees with a view: `x` the eye, and the scale squared.)
 	static bool Agrees(const Seen& seen, const std::array<double, 4>& x);
