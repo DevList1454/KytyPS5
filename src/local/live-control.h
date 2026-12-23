@@ -130,7 +130,18 @@ inline void Flip() {
 		                                     C::TableDraws, C::TableStores, C::TableStoreVariant, C::TableStoreTargets,
 		                                     C::TableRefusedSets, C::TableNoSet, C::TableDrawNative, C::TableEvaluations,
 		                                     C::TableStoreDeferred, C::AddressSpaceBusyWaitKt, C::AddressSpaceUnmapCallKt,
-		                                     C::AddressSpaceTrimKt, C::BdaFullRebuilds, C::ArgsBackingReads, C::ArgsFaults};
+		                                     C::AddressSpaceTrimKt, C::BdaFullRebuilds, C::ArgsBackingReads, C::ArgsFaults,
+		                                     C::HiddenAheadTaken, C::HiddenAheadTakenBytes, C::HiddenAheadWrittenPages,
+		                                     C::HiddenAheadMissed, C::HiddenAheadLate, C::HiddenAheadBusy, C::HiddenAheadRefused,
+		                                     C::HiddenAheadTakeNs, C::HiddenAheadImageTaken, C::HiddenAheadImagePartly,
+		                                     C::HiddenAheadImageMissed, C::HiddenAheadBatches, C::ShadersAheadLockNs,
+		                                     C::PlanAheadReady, C::PlanAheadDropped, C::PlanSyncUnnamed, C::PlanSyncUnnamedUs,
+		                                     C::PlanSyncWaiting, C::PlanSyncWaitingUs, C::PlanSyncUnasked, C::PlanSyncUnaskedUs,
+		                                     C::PipelineAheadReady, C::PipelineAheadDropped, C::PipelineSyncUnnamed,
+		                                     C::PipelineSyncUnnamedUs, C::PipelineSyncWaiting, C::PipelineSyncWaitingUs,
+		                                     C::PipelineSyncUnasked, C::PipelineSyncUnaskedUs, C::PipelineUnaskedRecord,
+		                                     C::PipelineUnaskedForm, C::PipelineUnaskedRoom, C::PipelineUnaskedChoice,
+		                                     C::PipelineUnaskedStore, C::PipelineUnaskedTwin};
 		static constexpr const char* waits[] = {"gpu_wait", "readback_wait", "download_wait", "compile", "record_wait"};
 		static std::chrono::steady_clock::time_point     last {};
 		static int64_t                                   last_idle = 0;
@@ -330,6 +341,9 @@ inline void Measure(uint64_t id, double seconds, const char* label) {
 	for (size_t i = 0; i < counters0.size(); ++i) counters0[i] = LiveCounters::Value(i);
 	const auto   flips0  = g_flips.load();
 	const double render0 = g_render_known ? ThreadCpuSeconds(g_render_thread) : 0;
+	// (Windows samples the seconds in ticks of 15.6 ms; the cycles are exact.)
+	const uint64_t cycles0 = g_render_known ? LocalPlatform::ThreadCycles(g_render_thread) : 0, tsc0 = __rdtsc();
+	const double   ahead0  = NamedThreadsCpuSeconds("Kyty.Ahead");
 	const double record0 = NamedThreadsCpuSeconds("Kyty.Record");
 	const auto   begin   = std::chrono::steady_clock::now();
 	std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
@@ -337,6 +351,9 @@ inline void Measure(uint64_t id, double seconds, const char* label) {
 	const auto   frames  = g_flips.load() - flips0;
 	const double render  = (g_render_known ? ThreadCpuSeconds(g_render_thread) : 0) - render0;
 	const double record  = NamedThreadsCpuSeconds("Kyty.Record") - record0;
+	const double cycles  = static_cast<double>(cycles0 != 0 ? LocalPlatform::ThreadCycles(g_render_thread) - cycles0 : 0);
+	const double exact   = cycles0 != 0 ? cycles / static_cast<double>(__rdtsc() - tsc0) * elapsed : render;
+	const double ahead   = NamedThreadsCpuSeconds("Kyty.Ahead") - ahead0;
 	const double per     = frames ? 1000.0 / static_cast<double>(frames) : 0;
 	// Frame times (flip to flip) of the window: the worst 1% as fps (1% low), the 99th percentile, the
 	// longest and the frames of 50 ms or more and of 100 ms or more.
@@ -353,10 +370,10 @@ inline void Measure(uint64_t id, double seconds, const char* label) {
 	const auto   over = [&](double ms) { return std::ranges::count_if(times, [&](double t) { return t >= ms; }); };
 	std::printf("LIVE_MEASURE id=%" PRIu64 " label=%s seconds=%.2f frames=%" PRIu64
 	            " fps=%.2f render_ms=%.2f record_ms=%.2f render_busy=%.1f%% low1=%.2f p99_ms=%.1f max_ms=%.1f"
-	            " over50=%lld over100=%lld\n",
+	            " over50=%lld over100=%lld render_exact_ms=%.4f ahead_ms=%.4f\n",
 	            id, label, elapsed, frames, static_cast<double>(frames) / elapsed, render * per, record * per,
 	            100.0 * render / elapsed, low1, p99, times.empty() ? 0 : times.front(),
-	            static_cast<long long>(over(50)), static_cast<long long>(over(100)));
+	            static_cast<long long>(over(50)), static_cast<long long>(over(100)), exact * per, ahead * per);
 	std::string counters;
 	for (size_t i = 0; i < counters0.size(); ++i) {
 		char text[96];

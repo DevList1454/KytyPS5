@@ -809,6 +809,11 @@ double ThreadCpuSeconds(uint64_t handle) {
 	return handle != 0 ? HandleCpuSeconds(reinterpret_cast<HANDLE>(handle)) : 0;
 }
 
+uint64_t ThreadCycles(uint64_t handle) {
+	ULONG64 cycles = 0;
+	return handle != 0 && QueryThreadCycleTime(reinterpret_cast<HANDLE>(handle), &cycles) != 0 ? cycles : 0;
+}
+
 uint64_t CurrentThreadCycles() {
 	ULONG64 cycles = 0;
 	return QueryThreadCycleTime(GetCurrentThread(), &cycles) != 0 ? cycles : 0;
@@ -2763,6 +2768,11 @@ uint64_t CurrentThreadCycles() {
 	timespec time {};
 	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) != 0) return 0;
 	return static_cast<uint64_t>((static_cast<double>(time.tv_sec) * 1e9 + static_cast<double>(time.tv_nsec)) * ticks_per_ns);
+}
+
+// (ThreadCpuSeconds is exact here.)
+uint64_t ThreadCycles(uint64_t /*handle*/) {
+	return 0;
 }
 
 int CurrentThreadPriority() {

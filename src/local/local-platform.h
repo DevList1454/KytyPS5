@@ -77,6 +77,8 @@ double   ThreadCpuSeconds(uint64_t handle);
 // The calling thread's run time in TSC ticks (Windows: QueryThreadCycleTime; exact, unlike the
 // tick-sampled ThreadCpuSeconds). Linux: 0.
 uint64_t CurrentThreadCycles();
+// The same of another thread, by its handle (CurrentThreadHandle). 0: not known.
+uint64_t ThreadCycles(uint64_t handle);
 // The calling thread's scheduling priority (Windows: THREAD_PRIORITY_*, -2 lowest .. 2 highest; Linux: 0).
 int CurrentThreadPriority();
 // The idle time of the logical processors this process may run on, summed, in 100 ns units, and which those are
