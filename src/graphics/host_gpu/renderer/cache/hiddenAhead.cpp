@@ -515,6 +515,12 @@ void HiddenAhead::FollowLevels() {
 	}
 }
 
+// A run's ranges asked for again with their packages' next choice.
+void HiddenAhead::Unask(const Run& run) {
+	for (auto& [object, entry]: m_entries)
+		std::erase_if(entry.asked, [&](const auto& range) { return range.address >= run.begin && range.address < run.end; });
+}
+
 // What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again. (Kept from going stale only
 // while the game is held at its limit: TouchKept.)
 void HiddenAhead::FindLost() {
@@ -524,8 +530,7 @@ void HiddenAhead::FindLost() {
 			++at;
 			continue;
 		}
-		for (auto& [object, entry]: m_entries)
-			std::erase_if(entry.asked, [&](const auto& range) { return range.address >= run.begin && range.address < run.end; });
+		Unask(run);
 		at     = m_runs.erase(at);
 		m_lost = true;
 	}
@@ -621,7 +626,7 @@ void HiddenAhead::LetGo(bool all) {
 		buffer = m_buffers.TakeGone(watched);
 		if (buffer == nullptr) image = m_images.TakeGone(watched);
 		if (buffer == nullptr && image == nullptr) return;
-		if (!watched && m_pace_spent) m_pace_left++; // (its watch had ended, with its mapping mostly: no protection now)
+		if (!all && !watched && m_pace_spent) m_pace_left++; // (its watch had ended, with its mapping mostly: no protection now)
 		if (buffer != nullptr) {
 			auto& run = static_cast<Run&>(*buffer);
 			if (const auto known = m_runs.find(run.begin); known != m_runs.end() && known->second == buffer) m_runs.erase(known);
@@ -825,16 +830,20 @@ bool HiddenAhead::Make(Clock::time_point now) {
 }
 
 void HiddenAhead::StageRuns(Clock::time_point now) {
-	while (!m_waiting.empty() && m_batch < BatchBytes && m_slices.size() < BatchSlices && Pace()) {
+	// (Its owners let it go meanwhile: it never came into the table, and costs no share.)
+	const auto dead = [this](const Run& run) {
+		if (run.copied != 0 || run.buffer != VK_NULL_HANDLE) return false;
+		const auto known = m_runs.find(run.begin);
+		return run.owners.empty() || known == m_runs.end() || known->second.get() != &run;
+	};
+	while (m_batch < BatchBytes && m_slices.size() < BatchSlices) {
+		while (!m_waiting.empty() && dead(*m_waiting.front())) m_waiting.pop_front();
+		if (m_waiting.empty() || !Pace()) return;
 		auto run = m_waiting.front();
 		if (run->copied == 0 && run->buffer == VK_NULL_HANDLE) {
-			// (Its owners let it go meanwhile: it never came into the table.)
-			if (run->owners.empty() || !m_runs.contains(run->begin) || m_runs[run->begin] != run) {
-				m_waiting.pop_front();
-				continue;
-			}
 			if (!Room(run->Size(), now)) break;
 			if (m_resources.GetBufferCache().AheadCovered(run->begin, run->end)) { // (its first use came first)
+				Unask(*run);
 				m_told.skipped++;
 				m_runs.erase(run->begin);
 				m_waiting.pop_front();
@@ -877,22 +886,28 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 // meanwhile, the rest of its levels is the texture cache's.
 void HiddenAhead::StageTextures(Clock::time_point now) {
 	std::vector<Ahead::LevelCopy> copies;
-	while (!m_waiting_textures.empty() && m_batch < BatchBytes && Pace()) {
+	// (Taken between two batches: the rest is the texture cache's, and its image isn't looked at here any more.)
+	const auto over = [this](const Texture& texture) {
+		const auto known = m_textures.find(texture.begin);
+		return texture.copied >= texture.wanted || known == m_textures.end() || known->second.get() != &texture ||
+		       texture.taken.load(std::memory_order_acquire);
+	};
+	while (m_batch < BatchBytes) {
+		while (!m_waiting_textures.empty() && over(*m_waiting_textures.front())) {
+			m_waiting_textures.front()->queued = false;
+			m_waiting_textures.pop_front();
+		}
+		if (m_waiting_textures.empty() || !Pace()) return;
 		const auto texture = m_waiting_textures.front();
 		const auto done    = [&] {
             texture->queued = false;
             m_waiting_textures.pop_front();
 		};
 		const auto known = m_textures.find(texture->begin);
-		// (Taken between two batches: the rest is the texture cache's, and its image isn't looked at here any more.)
-		if (texture->copied >= texture->wanted || known == m_textures.end() || known->second != texture ||
-		    texture->taken.load(std::memory_order_acquire)) {
-			done();
-			continue;
-		}
 		if (!texture->begun) {
 			if (!Room(texture->Size(), now)) break;
 			if (Held(texture->begin)) { // (its first use came first)
+				for (auto& [object, entry]: m_entries) entry.asked_textures.erase(texture->object);
 				m_textures.erase(known);
 				m_told.skipped++;
 				done();

@@ -202,6 +202,7 @@ private:
 	bool               TakeOne();
 	void               TouchKept();
 	void               FindLost();
+	void               Unask(const Run& run);
 
 	// Ahead::Pages
 	bool Mapped(uint64_t address, uint64_t size) override;
