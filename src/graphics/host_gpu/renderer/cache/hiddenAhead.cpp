@@ -257,7 +257,8 @@ void HiddenAhead::Main() {
 			m_next_look = now + LookEvery;
 			LiveCounters::Add(LiveCounters::HiddenAheadReadUs, Us(Clock::now() - now));
 		}
-		LetGo(critical);
+		m_urgent = critical;
+		LetGo(false);
 		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
 			if (Mode() == 3) Again();
 			Report(now);
@@ -379,6 +380,10 @@ void HiddenAhead::GiveBack(uint64_t bytes, float beyond) {
 	for (const auto& [begin, texture]: m_textures)
 		if (texture->begun && !texture->taken.load(std::memory_order_relaxed) && texture->distance > beyond) farthest.push_back(texture.get());
 	std::ranges::sort(farthest, std::ranges::greater {}, &Texture::distance);
+	// (Those taken over in a wait are the texture cache's: no longer kept from going stale there.)
+	for (const auto& [begin, texture]: m_textures)
+		if (texture->taken.load(std::memory_order_relaxed) && texture->distance > beyond && texture->early.exchange(false, std::memory_order_relaxed))
+			texture->keep.store(false, std::memory_order_relaxed);
 	uint64_t given = 0;
 	for (auto* const texture: farthest) {
 		if (given >= bytes) break;
@@ -718,7 +723,7 @@ void HiddenAhead::ForgetAll() {
 bool HiddenAhead::Pace() {
 	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
 	if (flips != m_pace_flip) {
-		const uint64_t share = AtLimit(flips) ? PaceAtLimit : PacePerFlip;
+		const uint64_t share = m_urgent || AtLimit(flips) ? PaceAtLimit : PacePerFlip;
 		m_pace_left          = static_cast<uint32_t>(std::min<uint64_t>(m_pace_left + (flips - m_pace_flip) * share, 2 * share));
 		m_pace_flip = flips;
 	}
@@ -744,8 +749,8 @@ void HiddenAhead::LetGo(bool all) {
 	while ((m_buffers.AnyGone() || m_images.AnyGone()) && (all || Pace())) {
 		std::shared_ptr<Ahead::Piece> buffer, image;
 		bool                          watched = false;
-		buffer = m_buffers.TakeGone(watched);
-		if (buffer == nullptr) image = m_images.TakeGone(watched);
+		image = m_images.TakeGone(watched); // (they hold the more memory)
+		if (image == nullptr) buffer = m_buffers.TakeGone(watched);
 		if (buffer == nullptr && image == nullptr) return;
 		if (!all && !watched) Unspent(); // (its watch had ended, with its mapping mostly: no protection now)
 		if (buffer != nullptr) {

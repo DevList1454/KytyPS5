@@ -55,7 +55,7 @@
 // that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 1 GiB
 // under the line where the caches' collectors begin to take things, whose work is the GPU thread's: a hall's frame alone can ask for half
 // of that. A 16 GB card leaves about 4 GiB under the line there in play. Within 768 MiB of it the farthest go again, before a collector
-// starts. A buffer, small beside them, needs 256 MiB (512 once it was short). Where a T# isn't held whole (12 GB cards and less) buffers
+// starts; past it all goes, the images first, 24 protections a frame. A buffer, small beside them, needs 256 MiB (512 once it was short). Where a T# isn't held whole (12 GB cards and less) buffers
 // alone are made, as long as they fit under the same line.
 #include "ahead-table.h"
 #include "common/slotVector.h"
@@ -314,6 +314,7 @@ private:
 	uint64_t                                  m_pace_flip = 0; // Pace: the flip it looked at last, and what is left of the frames' share
 	uint32_t                                  m_pace_left = 0;
 	bool                                      m_paced     = false; // it said no since the last batch
+	bool                                      m_urgent    = false; // past the collectors' line: the share of the frame limit
 	bool                                      m_pace_spent = false; // its last yes came out of the share
 	bool                                      m_full = false; // the textures that wait have no room (as of the last batch)
 	Clock::time_point                         m_next_give {};
