@@ -60,6 +60,8 @@ constexpr size_t   AskNames = 8;      // ... at a time: the pipeline cache's loc
 constexpr auto     SureAfter = 500ms, SureSoon = 20ms; // the second reading of a package's lists, hidden or being shown
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
+constexpr uint32_t PacePerFlip = 3;    // (protections)
+constexpr auto     NoFlips     = 50ms; // (without one the game loads, or waits)
 constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
 constexpr uint64_t TouchFlips  = 600;  // (a buffer nobody uses goes stale after 1,800, an image after 20 s)
 constexpr size_t   TouchAtOnce = 64;
@@ -203,7 +205,7 @@ void HiddenAhead::Main() {
 		if (m_manager == 0 || m_lane_failed || m_switch->load(std::memory_order_relaxed) == 0) {
 			ForgetAll();
 			ForgetShaders();
-			LetGo();
+			LetGo(true);
 			std::this_thread::sleep_for(LookEvery);
 			continue;
 		}
@@ -212,7 +214,8 @@ void HiddenAhead::Main() {
 		// (At the collector's critical level what nobody uses goes first; nothing is made for a while.)
 		const bool any = !m_runs.empty() || !m_textures.empty();
 		if (any) (void)Room(0, now);
-		if (any && m_usage >= m_resources.GetBufferCache().CriticalMemory()) {
+		const bool critical = any && m_usage >= m_resources.GetBufferCache().CriticalMemory();
+		if (critical) {
 			ForgetAll();
 			m_next_look = now + 10s;
 		}
@@ -221,17 +224,17 @@ void HiddenAhead::Main() {
 			m_next_look = now + (m_again ? LookSoon : LookEvery);
 			LiveCounters::Add(LiveCounters::HiddenAheadReadUs, Us(Clock::now() - now));
 		}
-		LetGo();
+		LetGo(critical);
 		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
 			if (Mode() == 3) Again();
 			Report(now);
 			// (Some may wait for room.)
-			const auto next = m_waiting.empty() && m_waiting_textures.empty() ? std::min(m_next_look, m_next_asking) : now + 20ms;
+			const auto next = m_waiting.empty() && m_waiting_textures.empty() ? std::min(m_next_look, m_next_asking) : now + (m_paced ? 4ms : 20ms);
 			std::this_thread::sleep_for(std::clamp<Clock::duration>(next - Clock::now(), 1ms, LookEvery));
 		}
 	}
 	ForgetAll();
-	LetGo();
+	LetGo(true);
 }
 
 // The packages' states, and the lists of those hidden or on their way; each second what of them would be seen from here.
@@ -601,9 +604,26 @@ void HiddenAhead::ForgetAll() {
 	m_entries.clear();
 }
 
+bool HiddenAhead::Pace() {
+	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
+	if (flips != m_pace_flip) {
+		m_pace_left = static_cast<uint32_t>(std::min<uint64_t>(m_pace_left + (flips - m_pace_flip) * PacePerFlip, uint64_t {2} * PacePerFlip));
+		m_pace_flip = flips;
+	}
+	if (m_pace_left != 0) {
+		m_pace_left--;
+		return true;
+	}
+	if (m_again || flips == 0 || AtLimit(flips)) return true;
+	const auto last = LiveControl::g_flip_times[(flips - 1) % LiveControl::FlipTimes].load(std::memory_order_relaxed);
+	if (Clock::now().time_since_epoch() - std::chrono::nanoseconds(last) > NoFlips) return true;
+	m_paced = true;
+	return false;
+}
+
 // What nobody will take: out of the table, its watch ended, what was made of it freed (the graphics queue never saw it).
-void HiddenAhead::LetGo() {
-	for (;;) {
+void HiddenAhead::LetGo(bool all) {
+	while ((m_buffers.AnyGone() || m_images.AnyGone()) && (all || Pace())) {
 		std::shared_ptr<Ahead::Piece> buffer, image;
 		{
 			const LocalPlatform::GamePriority raised;
@@ -778,6 +798,7 @@ uint64_t HiddenAhead::Texture::Whole() const {
 bool HiddenAhead::Make(Clock::time_point now) {
 	if ((m_waiting.empty() && m_waiting_textures.empty()) || !Room(BatchBytes, now) || !OpenLane()) return false;
 	const auto start = Clock::now();
+	m_paced  = false;
 	m_staged = m_batch = 0;
 	m_slices.clear();
 	m_image_slices.clear();
@@ -786,7 +807,7 @@ bool HiddenAhead::Make(Clock::time_point now) {
 	StageRuns(now);
 	if (m_waiting.empty()) StageTextures(now);
 	if (m_stop.load(std::memory_order_acquire)) return false;
-	if (m_batch == 0) return (!m_waiting.empty() || !m_waiting_textures.empty()) && !m_short;
+	if (m_batch == 0) return (!m_waiting.empty() || !m_waiting_textures.empty()) && !m_short && !m_paced;
 	Submit();
 	for (const auto& slice: m_slices) {
 		if (slice.offset + slice.size != slice.run->Size()) continue;
@@ -812,7 +833,7 @@ bool HiddenAhead::Make(Clock::time_point now) {
 }
 
 void HiddenAhead::StageRuns(Clock::time_point now) {
-	while (!m_waiting.empty() && m_batch < BatchBytes && m_slices.size() < BatchSlices) {
+	while (!m_waiting.empty() && m_batch < BatchBytes && m_slices.size() < BatchSlices && Pace()) {
 		auto run = m_waiting.front();
 		if (run->copied == 0 && run->buffer == VK_NULL_HANDLE) {
 			// (Its owners let it go meanwhile: it never came into the table.)
@@ -862,7 +883,7 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 // meanwhile, the rest of its levels is the texture cache's.
 void HiddenAhead::StageTextures(Clock::time_point now) {
 	std::vector<Ahead::LevelCopy> copies;
-	while (!m_waiting_textures.empty() && m_batch < BatchBytes) {
+	while (!m_waiting_textures.empty() && m_batch < BatchBytes && Pace()) {
 		const auto texture = m_waiting_textures.front();
 		const auto done    = [&] {
             texture->queued = false;
@@ -1088,6 +1109,13 @@ void HiddenAhead::Offers(std::shared_ptr<Ahead::Piece> piece, bool image) {
 	if (Mode() == 3) return; // (made to be let go)
 	const std::lock_guard lock(m_offers_mutex);
 	m_offers.push_back({std::move(piece), image});
+	// (Never held at the limit, nobody takes an offer: those of things let go, or taken at their first use, go.)
+	if (m_offers.size() >= m_offers_look) {
+		std::erase_if(m_offers, [](const Offer& offer) {
+			return !offer.piece->keep.load(std::memory_order_relaxed) || offer.piece->taken.load(std::memory_order_relaxed);
+		});
+		m_offers_look = std::max<size_t>(256, m_offers.size() * 2);
+	}
 	m_offered.store(static_cast<uint32_t>(m_offers.size()), std::memory_order_release);
 }
 
@@ -1096,12 +1124,16 @@ void HiddenAhead::Offers(std::shared_ptr<Ahead::Piece> piece, bool image) {
 bool HiddenAhead::HeldWork() const {
 	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
 	if (m_offered.load(std::memory_order_relaxed) == 0 && (m_kept.empty() || flips - m_kept_flip < TouchFlips)) return false;
-	// 119 flips or more in the last second, by their own times.
+	return AtLimit(flips);
+}
+
+// By the flips' own times. (Not so: two loads, no clock read.)
+bool HiddenAhead::AtLimit(uint64_t flips) {
 	constexpr uint64_t Second = 119;
 	if (flips <= Second) return false;
 	const auto time = [](uint64_t flip) { return LiveControl::g_flip_times[flip % LiveControl::FlipTimes].load(std::memory_order_relaxed); };
-	const auto now  = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
-	return time(flips - 1) - time(flips - 1 - Second) <= 1'000'000'000 && now - time(flips - 1) < 20'000'000;
+	if (time(flips - 1) - time(flips - 1 - Second) > 1'000'000'000) return false;
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count() - time(flips - 1) < 20'000'000;
 }
 
 void HiddenAhead::TakeHeld() {

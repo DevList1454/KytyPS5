@@ -40,6 +40,11 @@
 // Which processor time. The helper runs below normal priority, off the GPU thread's core, and only while the weave's workers
 // have no parcel to make (Weave::WorkLeft), which it asks between two pieces of a batch. While it holds a lock another thread
 // may want, it runs at the priority of the game's threads.
+// How many protections. Each changes the page tables of a process whose other threads run (the game's and the emulator's own are some
+// 900 a frame at the Inner Ward). While the game runs below its limit the helper makes, or ends, at most three a frame (Pace): a
+// zone's 2,300 buffers take some 10 s then, the nearest first. Not so held at the limit, where frames have time to spare, while
+// nothing is shown (a level loading), or while scenery is on its way to be shown at once: its first use would make them all in one
+// frame.
 // Which video memory: made only while what is in use stays 256 MiB under the collector's critical level (512 once it was short).
 #include "ahead-table.h"
 #include "common/slotVector.h"
@@ -188,6 +193,7 @@ private:
 	};
 
 	[[nodiscard]] bool HeldWork() const;
+	[[nodiscard]] static bool AtLimit(uint64_t flips); // 119 flips or more in the last second
 	void               Offers(std::shared_ptr<Ahead::Piece> piece, bool image);
 	bool               TakeOne();
 	void               TouchKept();
@@ -216,7 +222,8 @@ private:
 	void               StageTextures(Clock::time_point now);
 	[[nodiscard]] bool Begin(Run& run);             // its buffer; false: none for now
 	[[nodiscard]] bool Begin(Texture& texture);     // its image
-	void               LetGo();
+	void               LetGo(bool all); // (`all`: at once, not at the frames' pace)
+	[[nodiscard]] bool Pace(); // a protection may be made, or ended, now
 	[[nodiscard]] bool OpenLane();
 	void               Submit();
 	void               Finish();                      // the commands ended, submitted and waited for
@@ -239,6 +246,7 @@ private:
 
 	std::mutex            m_offers_mutex; // (held for a push, a pop)
 	std::deque<Offer>     m_offers;
+	size_t                m_offers_look = 256; // (their number at which those nobody wants go)
 	std::atomic<uint32_t> m_offered {0}; // their number
 	// (The GPU thread's.)
 	std::vector<Kept>     m_kept;
@@ -268,6 +276,9 @@ private:
 	bool                                      m_asks = false, m_asked = false; // under way; one with names has been
 	Clock::time_point                         m_next_asking {};
 	std::array<std::deque<std::shared_ptr<ShaderAhead::Job>>, ShaderAhead::Asked::Lanes> m_jobs;
+	uint64_t                                  m_pace_flip = 0; // Pace: the flip it looked at last, and what is left of the frames' share
+	uint32_t                                  m_pace_left = 0;
+	bool                                      m_paced     = false; // it said no since the last batch
 	uint64_t                                  m_usage = 0;
 	bool                                      m_short = false;
 	struct {

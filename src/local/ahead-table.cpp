@@ -146,7 +146,9 @@ void Table::GiveUp(Piece& piece, uint8_t why) {
 void Table::Drop(Piece& piece) {
 	if (piece.state == Piece::State::Gone || piece.state == Piece::State::Taking || piece.state == Piece::State::Taken) return;
 	piece.state = Piece::State::Gone;
-	if (piece.m_in) m_gone.push_back(piece.begin);
+	if (!piece.m_in) return;
+	m_gone.push_back(piece.begin);
+	m_gone_count.fetch_add(1, std::memory_order_acq_rel);
 }
 
 std::shared_ptr<Piece> Table::TakeGone() {
@@ -154,6 +156,7 @@ std::shared_ptr<Piece> Table::TakeGone() {
 	if (m_gone.empty()) return nullptr;
 	const auto at = m_pieces.find(m_gone.back());
 	m_gone.pop_back();
+	m_gone_count.fetch_sub(1, std::memory_order_acq_rel);
 	auto piece = std::move(at->second); // (a Gone piece leaves the table here alone)
 	Release(*piece);
 	piece->m_in = false;

@@ -20,6 +20,7 @@
 //
 // Locks: the table's own mutex, and inside it the page manager's, never a cache's. Nothing here reads guest memory. The
 // helper holds it for one protection change of at most WatchBytes at a time.
+#include <algorithm>
 #include <atomic>
 #include <compare>
 #include <cstdint>
@@ -120,6 +121,7 @@ public:
 	void GiveUp(Piece& piece, uint8_t why);
 	// A piece nobody will take, out of the table and unwatched: what was made of it is the caller's to let go. Null: none.
 	std::shared_ptr<Piece> TakeGone();
+	[[nodiscard]] bool     AnyGone() const { return m_gone_count.load(std::memory_order_acquire) != 0; }
 
 	// --- Any thread ---
 	// A write fault at `address`. True: the table watched the page and doesn't any more.
@@ -151,9 +153,15 @@ public:
 	// Whether a piece may lie over any of it, without a lock: a bit a 16 KiB granule, set before its first page is watched.
 	[[nodiscard]] bool MayHold(uint64_t address, uint64_t size) const {
 		if (m_count.load(std::memory_order_relaxed) == 0 || size == 0) return false;
-		const uint64_t last = (address + size - 1) / GranuleSize;
-		for (uint64_t granule = address / GranuleSize; granule <= last && granule < Granules; ++granule)
-			if ((m_granules[granule / 64].load(std::memory_order_acquire) >> (granule % 64) & 1u) != 0) return true;
+		const uint64_t first = address / GranuleSize, last = std::min((address + size - 1) / GranuleSize, Granules - 1);
+		if (first > last) return false;
+		// (A word a MiB.)
+		for (uint64_t word = first / 64; word <= last / 64; ++word) {
+			uint64_t mask = ~uint64_t {0};
+			if (word == first / 64) mask &= ~uint64_t {0} << (first % 64);
+			if (word == last / 64) mask &= ~uint64_t {0} >> (63 - last % 64);
+			if ((m_granules[word].load(std::memory_order_acquire) & mask) != 0) return true;
+		}
 		return false;
 	}
 
@@ -176,7 +184,7 @@ private:
 	std::mutex             m_mutex;
 	Map                    m_pieces;
 	std::vector<uint64_t>  m_gone; // (where the Gone ones begin)
-	std::atomic<uint32_t>  m_count {0};
+	std::atomic<uint32_t>  m_count {0}, m_gone_count {0};
 	struct Free {
 		void operator()(void* memory) const { std::free(memory); }
 	};
