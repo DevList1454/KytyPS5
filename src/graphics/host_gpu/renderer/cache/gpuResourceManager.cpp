@@ -190,11 +190,12 @@ bool GpuResourceManager::InvalidateMemory(uint64_t vaddr, uint64_t size) {
 	if (!IsMapped(vaddr, size)) {
 		return false;
 	}
+	// (Before the caches: what the helper made may be taken over in between, its pages clean for them as the table says.)
+	HiddenAhead::NoteWrite(vaddr, size);
 	TextureOffload::OnHostAccess(vaddr, size, false, false);
 	FreshOverwrite(vaddr, size); // (a host write follows: its pages are writable, its granules written)
 	m_buffer_cache.InvalidateMemory(vaddr, size);
 	m_texture_cache.InvalidateMemory(vaddr, size);
-	HiddenAhead::NoteWrite(vaddr, size);
 	return true;
 }
 
@@ -209,11 +210,11 @@ bool GpuResourceManager::InvalidateMemoryForWrite(uint64_t vaddr, uint64_t size)
 	if (!IsMapped(vaddr, size)) {
 		return false;
 	}
+	HiddenAhead::NoteWrite(vaddr, size);
 	TextureOffload::OnHostAccess(vaddr, size, false, true); // (it writes all of it)
 	FreshOverwrite(vaddr, size);
 	m_buffer_cache.InvalidateMemoryForWrite(vaddr, size);
 	m_texture_cache.InvalidateMemory(vaddr, size);
-	HiddenAhead::NoteWrite(vaddr, size);
 	return true;
 }
 
