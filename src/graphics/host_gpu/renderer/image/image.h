@@ -174,12 +174,12 @@ public:
 			m_maybe_cpu_dirty  = false;
 			m_maybe_hash_valid = false;
 			DropPartialDirty();
+			++validity; // (before the epochs move: who finds them moved finds this moved too)
 			NoteCpuDirty();
-			++validity;
 		} else if (ImagePageRangesOverlap(info.data.address, info.data.size, vaddr, size)) {
 			m_maybe_cpu_dirty = true;
-			NoteCpuDirty();
 			++validity;
+			NoteCpuDirty();
 		}
 	}
 
@@ -200,8 +200,8 @@ public:
 			m_dirty_ranges.clear();
 		}
 		AddRange(m_dirty_ranges, begin, end);
-		NoteCpuDirty();
 		++validity;
+		NoteCpuDirty();
 	}
 	[[nodiscard]] bool IsPartiallyCpuDirty() const noexcept { return m_cpu_dirty && m_partial_dirty; }
 	[[nodiscard]] const std::vector<std::pair<uint64_t, uint64_t>>& CpuDirtyRanges() const noexcept {
@@ -269,8 +269,8 @@ public:
 	void               MarkMaybeCpuDirty() {
 		if (!m_cpu_dirty) {
 			m_maybe_cpu_dirty = true;
-			NoteCpuDirty();
 			++validity;
+			NoteCpuDirty();
 		}
 	}
 	[[nodiscard]] bool NeedsMaybeCpuHash() const {
