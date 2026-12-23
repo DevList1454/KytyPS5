@@ -522,6 +522,8 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 		if (!LibKernel::Memory::IsBackedUnheld(begin, texture->LevelEnd(first))) {
 			Tell(true, Why::NotThere);
 			Refuse(object);
+			auto& later = m_later[object];
+			later.named = read.descriptor, later.begin = begin, later.bytes = texture->LevelEnd(first);
 			continue;
 		}
 		if (const auto id = Held(begin)) {
@@ -695,20 +697,28 @@ void HiddenAhead::FollowLevels() {
 void HiddenAhead::AskAgain(Clock::time_point now) {
 	std::vector<uint64_t> objects;
 	const size_t          waiting = m_waiting_textures.size();
-	const uint64_t        changes = LibKernel::Memory::BackingOffsetChanges();
-	const auto            due     = [&](uint64_t object) {
-        const auto later = m_later.find(object);
-        return later == m_later.end() || (later->second.at <= now && (later->second.changes == 0 || later->second.changes != changes));
-	};
 	for (auto& [package, entry]: m_entries) {
 		if (entry.again.empty() || entry.shown != Clock::time_point {}) continue;
 		objects.clear();
 		for (const auto object: entry.again)
-			if (due(object)) objects.push_back(object);
+			if (Due(object, now)) objects.push_back(object);
 		for (const auto object: objects) entry.again.erase(object), entry.asked_textures.erase(object);
 		AddTextures(entry, objects);
 	}
 	if (m_waiting_textures.size() != waiting) Rank();
+}
+
+bool HiddenAhead::Due(uint64_t object, Clock::time_point now) {
+	const auto known = m_later.find(object);
+	if (known == m_later.end()) return true;
+	auto& later = known->second;
+	if (later.at > now) return false;
+	if (later.changes != 0) return later.changes != LibKernel::Memory::BackingOffsetChanges();
+	if (later.bytes == 0) return true;
+	SectionLists::Texture read;
+	if (!m_reader->ReadTexture(object, read) || read.descriptor != later.named || LibKernel::Memory::IsBackedUnheld(later.begin, later.bytes)) return true;
+	later.at = now + AskLater;
+	return false;
 }
 
 void HiddenAhead::Tell(bool image, Why why) {
@@ -718,7 +728,7 @@ void HiddenAhead::Tell(bool image, Why why) {
 void HiddenAhead::Refuse(uint64_t object) {
 	auto& later   = m_later[object];
 	later.at      = Clock::now() + AskLater;
-	later.changes = 0;
+	later.changes = later.bytes = 0;
 	for (auto& [package, entry]: m_entries)
 		if (entry.asked_textures.contains(object)) entry.again.insert(object);
 }
@@ -757,9 +767,15 @@ void HiddenAhead::FindLost() {
 		m_lost = true;
 	}
 	size_t looked = 0;
-	for (auto& [begin, run]: m_runs) {
+	for (auto at = m_runs.begin(); at != m_runs.end();) {
+		auto& run = at++->second;
 		if (++looked % 256 == 0) std::this_thread::yield(); // (as Backing::Read's)
 		if (!run->taken.load(std::memory_order_acquire) || m_resources.GetBufferCache().AheadCovered(run->begin, run->end)) continue;
+		if (!Hidden(run->owners)) { // (shown by now: it was drawn, and its first use is over)
+			Unask({run->begin, run->end});
+			m_runs.erase(std::prev(at));
+			continue;
+		}
 		auto again    = std::make_shared<Run>();
 		again->begin  = run->begin;
 		again->end    = run->end;
@@ -776,6 +792,12 @@ void HiddenAhead::FindLost() {
 		Refuse(texture.object); // (asked for again: AskAgain)
 		at = m_textures.erase(at);
 	}
+}
+
+bool HiddenAhead::Hidden(const std::vector<uint32_t>& owners) const {
+	return std::ranges::any_of(m_entries, [&](const auto& entry) {
+		return entry.second.shown == Clock::time_point {} && std::ranges::find(owners, entry.second.serial) != owners.end();
+	});
 }
 
 void HiddenAhead::Forget(std::map<uint64_t, Entry>::iterator entry) {
@@ -797,6 +819,12 @@ void HiddenAhead::Forget(std::map<uint64_t, Entry>::iterator entry) {
 	forget(m_textures, m_images);
 	m_names_moved |= !entry->second.names.empty();
 	m_entries.erase(entry);
+	std::erase_if(m_missing, [this](const Missing& missing) { // (what nobody names any more)
+		return std::ranges::none_of(m_entries, [&](const auto& other) {
+			const auto range = other.second.asked.lower_bound({missing.span.begin});
+			return range != other.second.asked.end() && range->address < missing.span.end;
+		});
+	});
 }
 
 // (Value 3) All that is there let go, to be made again.

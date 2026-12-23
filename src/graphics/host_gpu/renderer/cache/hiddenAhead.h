@@ -16,7 +16,7 @@
 //   their tiling undone here, a 64 KB block at a time (src/local/ahead-untile.h: the copy engine has no shaders). Only the
 //   levels the game has streamed in, whose bytes come first in its memory; each further one as it comes in, while the
 //   scenery stays hidden. The game gives a hidden texture memory for those levels alone (449 of the 500 round that hall), so the
-//   memory is asked after part by part, never of the whole texture. One that can't be made now is asked for again, soon and then less and less often.
+//   memory is asked after part by part, never of the whole texture. One that can't be made now is asked for again, every half second.
 //   Their images belong to both queues (made so, concurrent: nothing to hand over at the first use).
 // - then what its shaders need (KYTY_PLAN_AHEAD, pipeline/shaderAhead.h): the technique sets of what would be seen name them, for
 //   the passes that draw scenery. A plan in memory now may be swept out before its draw: the shader cache's count of such news
@@ -259,6 +259,8 @@ private:
 	void               ForgetShaders();
 	void               FollowLevels();              // the textures whose further levels came in meanwhile
 	void               AskAgain(Clock::time_point now);
+	[[nodiscard]] bool Due(uint64_t object, Clock::time_point now); // (one of those: by what is known of it, without a lock or the heap)
+	[[nodiscard]] bool Hidden(const std::vector<uint32_t>& owners) const; // whether any of these packages is still
 	void               Refuse(uint64_t object);   // a texture not made, or given up: asked for again later
 	void               Tell(bool image, Ahead::Why why); // (for the log: one not made, or given up)
 	bool               Make(Clock::time_point now); // one batch; false: nothing to do
@@ -325,6 +327,8 @@ private:
 		Clock::time_point       at {};
 		std::array<uint32_t, 8> words {}; // (its T# as it was found to be of a kind that isn't made here)
 		uint64_t                changes = 0; // (its memory shown elsewhere too: how often mappings had changed then; asked again once they do)
+		std::array<uint32_t, 8> named {}; // (its memory wasn't there: its T# then, and where that lies)
+		uint64_t                begin = 0, bytes = 0;
 	};
 	std::map<uint64_t, Later>                 m_later;           // the textures' objects that couldn't be made: when they are asked for again
 	struct There {
