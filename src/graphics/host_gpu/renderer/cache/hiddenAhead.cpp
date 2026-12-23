@@ -828,6 +828,12 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 				continue;
 			}
 			if (!Room(run->Size(), now)) break;
+			if (m_resources.GetBufferCache().AheadCovered(run->begin, run->end)) { // (its first use came first)
+				m_told.skipped++;
+				m_runs.erase(run->begin);
+				m_waiting.pop_front();
+				continue;
+			}
 			if (!m_buffers.Add(run)) {
 				m_told.refused++;
 				m_runs.erase(run->begin);
