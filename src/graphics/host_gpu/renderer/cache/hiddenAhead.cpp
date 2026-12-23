@@ -439,7 +439,7 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 	for (auto span: spans) {
 		if (!LibKernel::Memory::IsBackedUnheld(span.begin, span.end - span.begin)) {
 			Tell(false, Why::NotThere);
-			Miss(span, false);
+			Miss(span, 0);
 			continue;
 		}
 		std::vector<uint32_t> owners {entry.serial};
@@ -653,10 +653,12 @@ bool HiddenAhead::Stands(uint64_t slot) const {
 void HiddenAhead::FollowLevels() {
 	for (auto at = m_textures.begin(); at != m_textures.end();) {
 		const auto& texture = at->second;
-		if (texture->queued || texture->wanted == texture->Size()) {
+		if (texture->queued || texture->wanted == texture->Size() ||
+		    (texture->shared != 0 && texture->shared == LibKernel::Memory::BackingOffsetChanges())) {
 			++at;
 			continue;
 		}
+		texture->shared = 0;
 		SectionLists::Texture read;
 		const bool            there = m_reader->ReadTexture(texture->object, read);
 		if (there && read.descriptor == texture->descriptor) {
@@ -732,10 +734,11 @@ void HiddenAhead::Unask(const Ahead::Span& span) {
 
 // A range over which no run can be made for as long as its memory stays as it is. (It stays asked for: else each look for what was lost would
 // bring a choice of everything, to refuse it again.)
-void HiddenAhead::Miss(const Ahead::Span& span, bool shared) {
+// (`changes`: its memory is shown elsewhere too, and how often mappings had changed before that was found; 0: it isn't there.)
+void HiddenAhead::Miss(const Ahead::Span& span, uint64_t changes) {
 	const auto known = std::ranges::find(m_missing, span, &Missing::span);
 	auto&      entry = known != m_missing.end() ? *known : m_missing.emplace_back();
-	entry            = {span, shared ? LibKernel::Memory::BackingOffsetChanges() : 0};
+	entry            = {span, changes};
 }
 
 // What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again, that thing alone. (Kept from going
@@ -843,11 +846,16 @@ bool HiddenAhead::Pace() {
 		m_pace_left--;
 		return true;
 	}
-	if (flips == 0) return true;
-	const auto last = LiveControl::g_flip_times[(flips - 1) % LiveControl::FlipTimes].load(std::memory_order_relaxed);
-	if (Clock::now().time_since_epoch() - std::chrono::nanoseconds(last) > NoFlips) return true;
+	if (!Flipping()) return true;
 	m_paced = true;
 	return false;
+}
+
+bool HiddenAhead::Flipping() {
+	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
+	if (flips == 0) return false;
+	const auto last = LiveControl::g_flip_times[(flips - 1) % LiveControl::FlipTimes].load(std::memory_order_relaxed);
+	return Clock::now().time_since_epoch() - std::chrono::nanoseconds(last) <= NoFlips;
 }
 
 void HiddenAhead::Unspent() {
@@ -869,7 +877,7 @@ void HiddenAhead::LetGo(bool all) {
 			// (Still wanted, where it is still listed: made again, of what is there then.)
 			if (const auto known = m_runs.find(run.begin); known != m_runs.end() && known->second == buffer) {
 				const Ahead::Span span {run.begin, run.end};
-				if (run.why == Why::NotThere || run.why == Why::Shared) Miss(span, run.why == Why::Shared);
+				if (run.why == Why::NotThere || run.why == Why::Shared) Miss(span, run.why == Why::Shared ? run.changes : 0);
 				else Unask(span), m_refused = true;
 				m_runs.erase(known);
 			}
@@ -899,6 +907,19 @@ void HiddenAhead::Usage() {
 	else if (std::exchange(m_usage_flip, flips) != flips) m_usage = m_resources.GetTextureCache().UsedAtFlip();
 	const uint64_t line = Line();
 	m_short = m_usage > line || m_usage + (m_short ? RoomAgain : RoomLeft) > line;
+}
+
+// Whether the textures that wait have no room yet (NextTexture's rules, by that figure and with some to spare: two figures a little apart must
+// not have the other one asked for again and again).
+bool HiddenAhead::StillFull() const {
+	const uint64_t line = Line();
+	for (const auto& texture: m_waiting_textures) {
+		const auto known = m_textures.find(texture->begin);
+		if (texture->begun || known == m_textures.end() || known->second != texture || texture->copied >= texture->wanted) return false;
+		return Undrawn() + texture->Size() > UndrawnImages || m_usage >= line ||
+		       line - m_usage < texture->Size() + ImagesLeft + RoomAgain; // (the nearest: none goes before it)
+	}
+	return false;
 }
 
 // (Before something is made: the figure of this moment. Where nothing is shown, as a level loads, no flip brings one.)
@@ -1050,6 +1071,8 @@ uint64_t HiddenAhead::Texture::Whole() const {
 // copy engine.
 bool HiddenAhead::Make(Clock::time_point now) {
 	if (m_waiting.empty() && m_waiting_textures.empty()) return false;
+	// (Without room as of the last flip's figure: that is asked again of nobody, however long it stays so. Usage.)
+	if (Flipping() && (m_short || (m_waiting.empty() && m_full && StillFull()))) return false;
 	if (!Room(BatchBytes, now) || !OpenLane()) return false;
 	const auto start = Clock::now();
 	m_paced = m_full = false;
@@ -1103,6 +1126,7 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 		while (!m_waiting.empty() && dead(*m_waiting.front())) m_waiting.pop_front();
 		if (m_waiting.empty() || !Pace()) return;
 		auto run = m_waiting.front();
+		run->changes = LibKernel::Memory::BackingOffsetChanges();
 		if (run->copied == 0 && run->buffer == VK_NULL_HANDLE) {
 			if (!Room(run->Size(), now)) break;
 			if (m_resources.GetBufferCache().AheadCovered(run->begin, run->end)) { // (its first use came first)
@@ -1189,7 +1213,8 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			done();
 			Unspent();
 		};
-		const auto known = m_textures.find(texture->begin);
+		const auto     known   = m_textures.find(texture->begin);
+		const uint64_t changes = LibKernel::Memory::BackingOffsetChanges(); // (before its memory is asked after)
 		if (!texture->begun) {
 			if (Held(texture->begin)) { // (its first use came first)
 				Unask(texture->object);
@@ -1205,7 +1230,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 				const auto why = alone ? Why::InTheWay : Mapped(texture->begin, texture->wanted) ? Why::Shared : Why::NotThere;
 				Tell(true, why);
 				Refuse(texture->object);
-				if (why == Why::Shared) m_later[texture->object].changes = LibKernel::Memory::BackingOffsetChanges();
+				if (why == Why::Shared) m_later[texture->object].changes = changes;
 				m_textures.erase(known);
 				unmade();
 				continue;
@@ -1223,6 +1248,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 		// the texture is made to wait for it too: a first use meanwhile would find none.)
 		const auto later = [&] {
 			texture->wanted = texture->copied;
+			texture->shared = LibKernel::Memory::IsBackedUnheld(from, size) ? changes : 0; // (there, but it can't be watched)
 			texture->descriptor.fill(~0u); // (FollowLevels: the same words don't end it)
 			unmade();
 		};

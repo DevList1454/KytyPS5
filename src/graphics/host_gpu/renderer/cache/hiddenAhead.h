@@ -110,6 +110,7 @@ public:
 		VmaAllocation         allocation = nullptr;
 		VkDeviceAddress       address    = 0;
 		uint64_t              copied     = 0; // its bytes on the card so far
+		uint64_t              changes    = 0; // how often mappings had changed before its memory was last asked after
 		std::vector<uint32_t> owners;         // the packages that name it (their serials)
 	};
 
@@ -127,6 +128,7 @@ public:
 		float                   distance = 0.0f;               // (the nearest package's that names it, at the last choice)
 		std::vector<uint32_t>   owners;
 		std::atomic<uint64_t>   slot {0}; // (taken: its image's in the texture cache, as SlotOf has it)
+		uint64_t                shared = 0; // (a further level's memory is shown elsewhere too: how often mappings had changed then)
 		[[nodiscard]] uint64_t LevelEnd(uint32_t level) const { return surface.mips[level].offset + surface.mips[level].size; }
 		// The levels that are on the card whole: the first bytes of it.
 		[[nodiscard]] uint64_t Whole() const;
@@ -231,7 +233,9 @@ private:
 	void               TouchKept();
 	void               FindLost();
 	void               Unask(const Ahead::Span& span);
-	void               Miss(const Ahead::Span& span, bool shared);
+	void               Miss(const Ahead::Span& span, uint64_t changes);
+	[[nodiscard]] static bool Flipping(); // a flip in the last 50 ms: something is shown
+	[[nodiscard]] bool StillFull() const;
 	void               Unask(uint64_t object);
 
 	// Ahead::Pages
