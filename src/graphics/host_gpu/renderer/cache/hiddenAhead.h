@@ -1,7 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_HIDDENAHEAD_H_
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_HIDDENAHEAD_H_
 // KYTY_HIDDEN_AHEAD (live hidden_ahead; 0 without the weave): scenery the game holds in memory without showing it gets its
-// buffers on the graphics card before the frame that shows it, drawing nothing.
+// buffers and its textures on the graphics card before the frame that shows it, drawing nothing.
 //
 // Why. Demon's Souls keeps what lies behind the next line in memory, hidden, and switches it on in one frame: a hall (m02_01) of
 // some 1,100 buffers and 106 textures the emulator had never met, made, copied and write-protected there, 47 ms where a frame
@@ -12,12 +12,18 @@
 // - buffers: the ranges that share a 16 KiB page as one run (the buffer cache gives such a page one buffer);
 // - each run's pages watched before they are read (src/local/ahead-table.h), its bytes copied over the card's copy engine in
 //   batches of at most 256 KB. The graphics queue does nothing for it.
+// - then the textures: those of one layer in a block-compressed format and the 64 KB standard tiling (104 of that hall's 106),
+//   their tiling undone here, a 64 KB block at a time (src/local/ahead-untile.h: the copy engine has no shaders). Only the
+//   levels the game has streamed in, whose bytes come first in its memory; each further one as it comes in, while the
+//   scenery stays hidden. Their images belong to both queues (made so, concurrent: nothing to hand over at the first use).
 // What is finished waits in a table of its own. No cache knows of it, so a frame that uses none of it pays nothing. The first
 // draw that would have made a buffer (BufferCache::NewBuffer) takes the finished one: registered, its watch handed to the
-// memory tracker, pages the game wrote since left CPU-dirty for that draw's own upload.
+// memory tracker, pages the game wrote since left CPU-dirty for that draw's own upload. So does the first lookup that would
+// have made a texture's image (TextureCache::MakeImage), the levels not copied and the pages written since left dirty.
 //
 // Whatever is in doubt is made as it would have been: a run not ready, one a registered buffer reaches into, GPU-written bytes,
-// a page mapped twice.
+// a page mapped twice, a texture of another shape at that address. Textures are left alone where a T# isn't held whole (a card
+// that leaves their largest levels out, or holds a texture from its T#'s first level).
 //
 // Which processor time. The helper runs below normal priority, off the GPU thread's core, and only while the weave's workers
 // have no parcel to make (Weave::WorkLeft), which it asks between two pieces of a batch. While it holds a lock another thread
@@ -26,8 +32,12 @@
 #include "ahead-table.h"
 #include "section-lists.h"
 
+#include "graphics/guest_gpu/tile.h"
+#include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/image/imageInfo.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -43,12 +53,16 @@
 
 namespace Libs::Graphics {
 
-struct GraphicContext;
 class Buffer;
 class BufferCache;
 class CommandScheduler;
 class GpuResourceManager;
 class PageManager;
+
+// A texture's T# as its image would be made at a sampled use (descriptors.cpp, ResolveTextureUncached), and the first level it lets
+// shaders read; false where that image isn't one the helper makes (above).
+[[nodiscard]] bool AheadTextureInfo(const GraphicContext& graphics, const std::array<uint32_t, 8>& descriptor, ImageInfo& info,
+                                    TileSurfaceLayout& surface, uint32_t& first_level);
 
 class HiddenAhead final: private Ahead::Pages {
 public:
@@ -63,6 +77,23 @@ public:
 		std::vector<uint32_t> owners;         // the packages that name it (their serials)
 	};
 
+	// A texture's image over the whole of its memory, filled from the smallest levels on (their bytes come first). Between two
+	// batches it is Ready with what it has.
+	struct Texture final: Ahead::Piece {
+		std::array<uint32_t, 8> descriptor {}; // the game's T#
+		ImageInfo               info;
+		TileSurfaceLayout       surface;
+		VulkanImage             image;
+		uint64_t                object = 0; // the game's
+		uint64_t                copied = 0; // its bytes on the card so far (whole 64 KB blocks)
+		uint64_t                wanted = 0; // ... and to be: up to the largest level streamed in
+		bool                    queued = false;
+		std::vector<uint32_t>   owners;
+		[[nodiscard]] uint64_t LevelEnd(uint32_t level) const { return surface.mips[level].offset + surface.mips[level].size; }
+		// The levels that are on the card whole: the first bytes of it.
+		[[nodiscard]] uint64_t Whole() const;
+	};
+
 	HiddenAhead(GraphicContext& graphics, CommandScheduler& scheduler, PageManager& pages, GpuResourceManager& resources);
 	// (Never destroyed: a game thread may still ask it about a write while the caches go. Stop leaves it empty.)
 
@@ -75,13 +106,18 @@ public:
 	[[nodiscard]] static HiddenAhead* Active() noexcept { return s_active.load(std::memory_order_acquire); }
 	// The emulator wrote guest memory through its second view, or makes it writable: see Ahead::Table::Written.
 	static void NoteWrite(uint64_t address, uint64_t size) {
-		if (auto* ahead = Active(); ahead != nullptr) [[unlikely]] ahead->m_buffers.Written(address, size);
+		if (auto* ahead = Active(); ahead != nullptr) [[unlikely]] {
+			ahead->m_buffers.Written(address, size);
+			ahead->m_images.Written(address, size);
+		}
 	}
 	// A write fault: true when a watch here ended with it.
 	[[nodiscard]] bool WriteFault(uint64_t address);
 	void               Unmapped(uint64_t address, uint64_t size);
 
 	[[nodiscard]] Ahead::Table& Buffers() { return m_buffers; }
+	[[nodiscard]] Ahead::Table& Images() { return m_images; }
+	[[nodiscard]] static bool   SameTexture(const ImageInfo& a, const ImageInfo& b);
 	// The copy engine's timeline and the value it has reached: what waits on it sees every finished run's bytes.
 	[[nodiscard]] VkSemaphore Timeline() const { return m_semaphore; }
 	[[nodiscard]] uint64_t    Reached() const { return m_reached.load(std::memory_order_acquire); }
@@ -98,10 +134,15 @@ private:
 		bool                              sure   = false; // read the same twice
 		Clock::time_point                 read {}, shown {}; // (`shown`: when it left the hidden state; 0: it hasn't)
 		std::set<SectionLists::Range>     asked;          // the ranges runs were made of
+		std::set<uint64_t>                asked_textures; // ... and the textures' objects
 	};
 	struct Slice { // of a run, on its way in the batch
 		std::shared_ptr<Run> run;
 		uint64_t             offset = 0, size = 0, staged = 0;
+	};
+	struct ImageSlice { // a copy into a texture's image
+		VkImage           image = VK_NULL_HANDLE;
+		VkBufferImageCopy copy {};
 	};
 
 	// Ahead::Pages
@@ -116,8 +157,14 @@ private:
 	void               ForgetAll();
 	void               Choose(Clock::time_point now, bool sure); // (`sure`: a package's lists read the same twice just now)
 	void               AddRuns(Entry& entry, const std::vector<SectionLists::Range>& ranges);
+	void               AddTextures(Entry& entry, const std::vector<uint64_t>& objects);
+	[[nodiscard]] bool Held(uint64_t address);
+	void               FollowLevels();              // the textures whose further levels came in meanwhile
 	bool               Make(Clock::time_point now); // one batch; false: nothing to do
+	void               StageRuns(Clock::time_point now);
+	void               StageTextures(Clock::time_point now);
 	[[nodiscard]] bool Begin(Run& run);             // its buffer; false: none for now
+	[[nodiscard]] bool Begin(Texture& texture);     // its image
 	void               LetGo();
 	[[nodiscard]] bool OpenLane();
 	void               Submit();
@@ -128,7 +175,7 @@ private:
 	CommandScheduler&   m_scheduler;
 	PageManager&        m_pages;
 	GpuResourceManager& m_resources;
-	Ahead::Table        m_buffers;
+	Ahead::Table        m_buffers, m_images;
 
 	static inline std::atomic<HiddenAhead*> s_active {nullptr};
 	std::atomic<int64_t>*                   m_switch = nullptr;
@@ -144,12 +191,15 @@ private:
 	SectionLists::View                        m_view; // the last choice's
 	std::map<uint64_t, std::shared_ptr<Run>>  m_runs;    // every run not let go, by where it begins
 	std::deque<std::shared_ptr<Run>>          m_waiting;
-	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {};
+	std::map<uint64_t, std::shared_ptr<Texture>> m_textures; // every texture not let go, by its address
+	std::deque<std::shared_ptr<Texture>>      m_waiting_textures;
+	bool                                      m_textures_on = false; // (this card's copy queue takes them)
+	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {}, m_next_levels {};
 	bool                                      m_again = false; // a package is on its way: looked at sooner
 	uint64_t                                  m_usage = 0;
 	bool                                      m_short = false;
 	struct {
-		uint64_t runs = 0, bytes = 0, packages = 0, let_go = 0, skipped = 0, refused = 0;
+		uint64_t runs = 0, bytes = 0, textures = 0, texture_bytes = 0, let_go = 0, skipped = 0, refused = 0;
 	} m_told;
 
 	// The lane: the copy engine's queue, a command buffer, a timeline, the staging memory.
@@ -159,7 +209,12 @@ private:
 	uint64_t                m_value     = 0;
 	std::atomic<uint64_t>   m_reached {0};
 	std::unique_ptr<Buffer> m_staging;
+	uint64_t                m_staged = 0, m_batch = 0; // this batch's bytes in it, padded, and its bytes
 	std::vector<Slice>      m_slices;
+	std::vector<ImageSlice> m_image_slices;
+	std::vector<VkImage>    m_new_images; // (to be given their layout by this batch)
+	std::vector<std::shared_ptr<Texture>> m_filled;
+	std::vector<uint8_t>    m_block;
 	bool                    m_lane_failed = false;
 };
 

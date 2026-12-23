@@ -31,6 +31,7 @@ class Buffer;
 class BufferCache;
 class CommandBuffer;
 class CommandScheduler;
+class HiddenAhead;
 class RenderExecutor;
 struct TextureCacheTestAccess;
 
@@ -464,6 +465,11 @@ private:
 	using ImageEpochTable = MultiLevelPageTable<uint64_t, 20, 40, 10>;
 
 	[[nodiscard]] ImageId     InsertImage(const ImageInfo& info, bool may_fail = false);
+	// KYTY_HIDDEN_AHEAD (cache/hiddenAhead.cpp): a lookup's new image, one the helper made where there is one (AheadTake; {}:
+	// none), else InsertImage's. AdoptPages: the pages of it that are clean.
+	[[nodiscard]] ImageId     MakeImage(const ImageDesc& desc, bool may_fail);
+	[[nodiscard]] ImageId     AheadTake(HiddenAhead& ahead, const ImageInfo& info);
+	void                      AdoptPages(Image& image, const std::vector<std::pair<uint64_t, uint64_t>>& clean);
 	// Room for an image that must exist, which the GPU could not make (InsertImage): the images freed. Caller holds m_lock.
 	size_t                    ReclaimImageMemory(uint64_t bytes, bool all);
 	// Images the GPU could not make (InsertImage's `may_fail`): their memory is not asked for again for FailedRetryTicks

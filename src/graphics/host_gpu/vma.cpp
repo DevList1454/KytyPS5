@@ -194,11 +194,13 @@ static void DestroyImagePool(VmaAllocator allocator);
 
 // (KYTY_HIDDEN_AHEAD's; only empty ones, as the game buffers' pool.)
 void GraphicContext::DestroyAheadPools() {
-	if (ahead_buffer_pool == nullptr) return;
-	VmaStatistics statistics {};
-	vmaGetPoolStatistics(allocator, ahead_buffer_pool, &statistics);
-	if (statistics.allocationCount == 0) vmaDestroyPool(allocator, ahead_buffer_pool);
-	ahead_buffer_pool = nullptr;
+	for (auto* pool: {&ahead_buffer_pool, &ahead_image_pool}) {
+		if (*pool == nullptr) continue;
+		VmaStatistics statistics {};
+		vmaGetPoolStatistics(allocator, *pool, &statistics);
+		if (statistics.allocationCount == 0) vmaDestroyPool(allocator, *pool);
+		*pool = nullptr;
+	}
 }
 
 void GraphicContext::DestroyAllocator() {

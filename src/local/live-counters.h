@@ -607,6 +607,11 @@ enum Id : uint32_t {
 	HiddenAheadCalmNs, // ... of them, in frames that took nothing over
 	HiddenAheadProtects, // ... write protections the helper made
 	HiddenAheadFaults, // ... write faults that ended one
+	HiddenAheadImages, // ... textures it filled up to the largest level streamed in (one filled further later counts again)
+	HiddenAheadImageBytes, // ... their bytes copied
+	HiddenAheadImageTaken, // ... taken over at a first lookup
+	HiddenAheadImagePartly, // ... of those, with levels or pages left for that use's own upload
+	HiddenAheadImageMissed, // ... sampled textures' images the GPU thread made itself
 	HiddenAheadBatches, // ... copies on the copy engine (256 KB at most)
 	HiddenAheadReadUs, // ... microseconds of the helper reading the game's lists
 	HiddenAheadWorkUs, // ... and making buffers, its waits in between included
@@ -636,8 +641,9 @@ inline constexpr const char* Names[Count] = {
     "hidden_ahead_made", "hidden_ahead_made_bytes", "hidden_ahead_let_go", "hidden_ahead_taken",
     "hidden_ahead_taken_bytes", "hidden_ahead_written_pages", "hidden_ahead_missed", "hidden_ahead_late",
     "hidden_ahead_busy", "hidden_ahead_refused", "hidden_ahead_take_ns", "hidden_ahead_calm_ns",
-    "hidden_ahead_protects", "hidden_ahead_faults", "hidden_ahead_batches", "hidden_ahead_read_us",
-    "hidden_ahead_work_us",
+    "hidden_ahead_protects", "hidden_ahead_faults", "hidden_ahead_images", "hidden_ahead_image_bytes",
+    "hidden_ahead_image_taken", "hidden_ahead_image_partly", "hidden_ahead_image_missed", "hidden_ahead_batches",
+    "hidden_ahead_read_us", "hidden_ahead_work_us",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 

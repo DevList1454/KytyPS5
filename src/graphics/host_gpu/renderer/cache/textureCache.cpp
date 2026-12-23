@@ -4396,7 +4396,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format, bool may_fai
 		if (!result) {
 			// (No image: the caller binds a null one. Memory it could not have is not asked for at every draw.)
 			if (may_fail && RecentlyFailed(desc.info)) return {};
-			result = InsertImage(desc.info, may_fail);
+			result = MakeImage(desc, may_fail);
 			if (!result) return {};
 			auto& inserted       = m_slot_images[result];
 			inserted.guest_alias = m_alias_insert;

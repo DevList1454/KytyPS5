@@ -63,6 +63,8 @@ public:
 	[[nodiscard]] bool     AheadCovered(uint64_t begin, uint64_t end) const;
 	// The video memory in use at which the collector takes what it can (set once, by the constructor).
 	[[nodiscard]] uint64_t CriticalMemory() const noexcept { return m_critical_gc_memory; }
+	// What the GPU thread spent on a question for something made ahead, and whether it took it (the live counters).
+	void                   NoteAhead(uint64_t ns, bool took);
 
 	void                   InvalidateMemory(uint64_t vaddr, uint64_t size);
 	// Before a host write of all of [vaddr, vaddr + size) (any thread): as InvalidateMemory, but the GPU-written bytes the

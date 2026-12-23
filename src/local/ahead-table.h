@@ -18,8 +18,8 @@
 //   copy taken before them then finds its page marked; one taken after has them.)
 // - Memory unmapped: Unmapped, once the pages no longer count as mapped (Watch asks that under the same lock).
 //
-// Locks: the table's own mutex, and inside it the page manager's, never a cache's. Nothing here reads guest memory. The helper holds it for one
-// protection change of at most WatchBytes at a time.
+// Locks: the table's own mutex, and inside it the page manager's, never a cache's. Nothing here reads guest memory. The
+// helper holds it for one protection change of at most WatchBytes at a time.
 #include <atomic>
 #include <compare>
 #include <cstdint>
@@ -111,6 +111,8 @@ public:
 	bool Watch(Piece& piece, uint64_t begin, uint64_t end);
 	// The copy is there. False: it is Gone meanwhile.
 	bool SetReady(Piece& piece);
+	// More of a Ready piece is to be copied: Waiting until it is Ready again. False: it is taken, or Gone.
+	bool Refill(Piece& piece);
 	void GiveUp(Piece& piece, uint8_t why);
 	// A piece nobody will take, out of the table and unwatched: what was made of it is the caller's to let go. Null: none.
 	std::shared_ptr<Piece> TakeGone();

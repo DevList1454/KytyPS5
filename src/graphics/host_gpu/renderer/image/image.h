@@ -121,6 +121,9 @@ public:
 	// One that must exist is tried past those limits, and left without one only when its memory could not be had
 	// (TextureCache::InsertImage makes room and tries again).
 	Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageInfo& info, bool may_fail = false);
+	// One made and filled outside the texture cache (cache/hiddenAhead.h), whose Vulkan image, allocation and barrier state this
+	// takes; `made` is left without them. As a new one's, its bytes count as changed until its user says which aren't.
+	Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageInfo& info, VulkanImage& made);
 	~Image();
 	KYTY_CLASS_NO_COPY(Image);
 
@@ -518,6 +521,8 @@ public:
 namespace ImageOps {
 
 void                                 Validate(const ImageInfo& info);
+// How an image of `info` is made (Image::Image), for one made outside the texture cache.
+[[nodiscard]] vk::ImageCreateInfo    TextureCreateInfo(GraphicContext& graphics, const ImageInfo& info);
 [[nodiscard]] Prospero::BufferFormat RenderTargetTransferFormat(uint32_t bytes_per_element);
 
 } // namespace ImageOps

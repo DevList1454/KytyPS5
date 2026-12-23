@@ -1162,6 +1162,39 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 	}
 }
 
+vk::ImageCreateInfo ImageOps::TextureCreateInfo(GraphicContext& graphics, const ImageInfo& info) {
+	vk::ImageCreateInfo create {};
+	create.flags         = ImageCreateFlags(graphics, info);
+	create.imageType     = HostImageType(info.type);
+	create.extent        = info.extent;
+	create.mipLevels     = info.resources.levels;
+	create.arrayLayers   = info.IsVolume() ? 1u : info.resources.layers;
+	create.format        = info.pixel_format;
+	create.tiling        = vk::ImageTiling::eOptimal;
+	create.initialLayout = vk::ImageLayout::eUndefined;
+	create.usage         = ImageUsageFlags(graphics, info);
+	create.samples       = vulkan_sample_count(info.samples);
+	return create;
+}
+
+Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageInfo& image_info, VulkanImage& made)
+    : serial(g_image_serial_next.fetch_add(1, std::memory_order_relaxed)), info(image_info),
+      m_graphics(graphics), m_scheduler(scheduler) {
+	ImageOps::Validate(info);
+	m_cpu_dirty        = true;
+	backing.format     = made.format;
+	backing.image_type = made.image_type;
+	backing.extent     = made.extent;
+	backing.layers     = made.layers;
+	backing.mip_levels = made.mip_levels;
+	backing.samples    = made.samples;
+	backing.usage      = made.usage;
+	backing.flags      = made.flags;
+	backing.state      = made.state;
+	backing.image      = std::exchange(made.image, nullptr);
+	backing.allocation = std::exchange(made.allocation, nullptr);
+}
+
 void Image::PrepareReuse(const ImageInfo& image_info) {
 	info               = image_info;
 	m_cpu_dirty        = !info.data.Empty() && info.metadata.compression == VideoOutCompression::Uncompressed;

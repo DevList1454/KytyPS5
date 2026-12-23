@@ -1,4 +1,5 @@
-// KYTY_HIDDEN_AHEAD (hiddenAhead.h): the helper that makes hidden scenery's buffers, and the caches' side of taking them over.
+// KYTY_HIDDEN_AHEAD (hiddenAhead.h): the helper that makes hidden scenery's buffers and images, and the caches' side of taking them
+// over.
 // (A unit of its own: nothing the PGO profile covers is in it.)
 #include "graphics/host_gpu/renderer/cache/hiddenAhead.h"
 
@@ -7,14 +8,18 @@
 #include "graphics/host_gpu/pageManager.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
 #include "graphics/host_gpu/renderer/cache/gpuResourceManager.h"
+#include "graphics/host_gpu/renderer/cache/textureCache.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/image/image.h"
 #include "kernel/memory.h"
 
+#include "ahead-copy.h"
 #include "light-ahead.h"
 #include "live-counters.h"
 #include "live-switch.h"
 #include "local-platform.h"
 #include "slow-log.h" // (__rdtsc)
+#include "texture-offload.h"
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 #include "vulkan-recording.h"
 #endif
@@ -43,7 +48,8 @@ constexpr uint64_t BatchBytes   = 256 * 1024;       // (one submission's, 10-20 
 constexpr uint64_t PieceBytes   = 64 * 1024;        // read between two questions whether the workers have work
 constexpr uint64_t StagingBytes = 512 * 1024;       // (a batch and its slices' padding)
 constexpr size_t   BatchSlices  = 64;
-constexpr auto     LookEvery = 100ms, LookSoon = 10ms, ChooseEvery = 1000ms, UsageEvery = 100ms;
+constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
+constexpr auto     LookEvery = 100ms, LookSoon = 10ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 500ms;
 constexpr auto     SureAfter = 500ms, SureSoon = 20ms; // the second reading of a package's lists, hidden or being shown
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
 constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u;
@@ -80,7 +86,7 @@ bool Asked() {
 
 HiddenAhead::HiddenAhead(GraphicContext& graphics, CommandScheduler& scheduler, PageManager& pages, GpuResourceManager& resources)
     : m_graphics(graphics), m_scheduler(scheduler), m_pages(pages), m_resources(resources), m_buffers(*this),
-      m_switch(&LiveSwitch::FindBase("hidden_ahead")) {}
+      m_images(*this), m_switch(&LiveSwitch::FindBase("hidden_ahead")) {}
 
 void HiddenAhead::Start() {
 	// (No copy engine of its own, or one that isn't used: every first use as without this.)
@@ -89,6 +95,15 @@ void HiddenAhead::Start() {
 		std::printf("Hidden scenery ahead: off, no copy queue\n");
 		return;
 	}
+	// (Its copies are of whole 64 x 64 blocks of elements, or to a level's edge. A queue that takes whole levels alone: buffers
+	// only. So where the emulator takes textures' bytes out of memory: a reader on this thread can't have them brought back.)
+	uint32_t                             count = 0;
+	std::vector<VkQueueFamilyProperties> families;
+	Vk().vkGetPhysicalDeviceQueueFamilyProperties(m_graphics.physical_device, &count, nullptr);
+	families.resize(count);
+	Vk().vkGetPhysicalDeviceQueueFamilyProperties(m_graphics.physical_device, &count, families.data());
+	const auto grain = m_graphics.readback_family < count ? families[m_graphics.readback_family].minImageTransferGranularity : VkExtent3D {};
+	m_textures_on    = grain.width != 0 && grain.height != 0 && 64 % grain.width == 0 && 64 % grain.height == 0 && !TextureOffload::Enabled();
 	m_thread = std::thread(&HiddenAhead::Main, this);
 }
 
@@ -106,13 +121,15 @@ void HiddenAhead::Stop() {
 // --- Any thread ---
 
 bool HiddenAhead::WriteFault(uint64_t address) {
-	if (!m_buffers.WriteFault(address)) return false;
+	const bool buffer = m_buffers.WriteFault(address), image = m_images.WriteFault(address);
+	if (!buffer && !image) return false;
 	LiveCounters::Add(LiveCounters::HiddenAheadFaults);
 	return true;
 }
 
 void HiddenAhead::Unmapped(uint64_t address, uint64_t size) {
 	m_buffers.Unmapped(address, size);
+	m_images.Unmapped(address, size);
 }
 
 bool HiddenAhead::Mapped(uint64_t address, uint64_t size) {
@@ -171,8 +188,9 @@ void HiddenAhead::Main() {
 		if (!Quiet()) break;
 		const auto now = Clock::now();
 		// (At the collector's critical level what nobody uses goes first; nothing is made for a while.)
-		if (!m_runs.empty()) (void)Room(0, now);
-		if (!m_runs.empty() && m_usage >= m_resources.GetBufferCache().CriticalMemory()) {
+		const bool any = !m_runs.empty() || !m_textures.empty();
+		if (any) (void)Room(0, now);
+		if (any && m_usage >= m_resources.GetBufferCache().CriticalMemory()) {
 			ForgetAll();
 			m_next_look = now + 10s;
 		}
@@ -184,7 +202,7 @@ void HiddenAhead::Main() {
 		LetGo();
 		if (!Make(Clock::now())) {
 			Report(now);
-			std::this_thread::sleep_for(m_waiting.empty() ? 5ms : 20ms); // (runs wait for room, or for nothing)
+			std::this_thread::sleep_for(m_waiting.empty() && m_waiting_textures.empty() ? 5ms : 20ms); // (some wait for room)
 		}
 	}
 	ForgetAll();
@@ -237,6 +255,10 @@ void HiddenAhead::Look(Clock::time_point now) {
 		if (over || !there.contains(entry->first)) Forget(entry);
 	}
 	if (sure || now >= m_next_choice) Choose(now, sure);
+	if (now >= m_next_levels) {
+		m_next_levels = now + LevelsEvery;
+		FollowLevels();
+	}
 }
 
 void HiddenAhead::Choose(Clock::time_point now, bool sure) {
@@ -259,6 +281,7 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	for (const auto& [distance, entry]: order) {
 		SectionLists::Choose(entry->contents, view, choice);
 		AddRuns(*entry, choice.buffers);
+		AddTextures(*entry, choice.textures);
 	}
 }
 
@@ -290,6 +313,8 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 		if (held) continue;
 		// (A buffer is over some of it: the caches', for what is shown already. Its first use finds that, or joins it.)
 		if (m_resources.GetBufferCache().AheadCovered(span.begin, span.end)) {
+			for (const auto& range: ranges) // (asked for again with the next choice: the caches let go what isn't used)
+				if (range.address >= span.begin && range.address < span.end) entry.asked.erase(range);
 			m_told.skipped++;
 			continue;
 		}
@@ -302,41 +327,127 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 	}
 }
 
+// The textures not asked for before.
+void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects) {
+	if (!m_textures_on) return;
+	SectionLists::Reader reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
+	for (const auto object: objects) {
+		if (!entry.asked_textures.insert(object).second) continue;
+		SectionLists::Texture read;
+		uint32_t              first   = 0;
+		auto                  texture = std::make_shared<Texture>();
+		if (!reader.ReadTexture(object, read) ||
+		    !AheadTextureInfo(m_graphics, read.descriptor, texture->info, texture->surface, first))
+			continue;
+		const uint64_t begin = texture->info.data.address;
+		if (const auto known = m_textures.find(begin); known != m_textures.end()) {
+			auto& owners = known->second->owners;
+			if (std::ranges::find(owners, entry.serial) == owners.end()) owners.push_back(entry.serial);
+			continue;
+		}
+		if (Held(begin)) {
+			entry.asked_textures.erase(object);
+			m_told.skipped++;
+			continue;
+		}
+		texture->begin      = begin;
+		texture->end        = texture->info.data.End();
+		texture->object     = object;
+		texture->descriptor = read.descriptor;
+		texture->wanted     = texture->LevelEnd(first);
+		texture->queued     = true;
+		texture->owners.push_back(entry.serial);
+		m_textures.emplace(begin, texture);
+		m_waiting_textures.push_back(std::move(texture));
+	}
+}
+
+// (The texture cache holds an image there: the scenery shares it, or was shown before.)
+bool HiddenAhead::Held(uint64_t address) {
+	const LocalPlatform::GamePriority raised; // (its lock, for a look into a map)
+	return m_resources.GetTextureCache().HasImageStartingAt(address);
+}
+
+// The game streams a texture in from its smallest levels and lowers its T#'s first level as each larger one is there.
+void HiddenAhead::FollowLevels() {
+	SectionLists::Reader reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
+	for (auto at = m_textures.begin(); at != m_textures.end();) {
+		const auto texture = at->second;
+		if (texture->queued || texture->wanted == texture->Size()) {
+			++at;
+			continue;
+		}
+		SectionLists::Texture read;
+		ImageInfo             info;
+		TileSurfaceLayout     surface;
+		uint32_t              first = 0;
+		if (!reader.ReadTexture(texture->object, read) || !AheadTextureInfo(m_graphics, read.descriptor, info, surface, first) ||
+		    !SameTexture(info, texture->info)) { // (gone, or another by now)
+			for (auto& [object, entry]: m_entries) entry.asked_textures.erase(texture->object);
+			m_images.GiveUp(*texture, Unused);
+			at = m_textures.erase(at);
+			continue;
+		}
+		if (const uint64_t wanted = texture->LevelEnd(first); wanted > texture->wanted) {
+			texture->wanted = wanted;
+			texture->queued = true;
+			m_waiting_textures.push_back(texture);
+		}
+		++at;
+	}
+}
+
 void HiddenAhead::Forget(std::map<uint64_t, Entry>::iterator entry) {
 	const auto serial = entry->second.serial;
-	for (auto at = m_runs.begin(); at != m_runs.end();) {
-		auto& run = *at->second;
-		std::erase(run.owners, serial);
-		if (run.owners.empty()) {
-			m_buffers.GiveUp(run, Unused);
-			at = m_runs.erase(at);
-		} else {
-			++at;
+	const auto forget = [serial](auto& pieces, Ahead::Table& table) {
+		for (auto at = pieces.begin(); at != pieces.end();) {
+			auto& piece = *at->second;
+			std::erase(piece.owners, serial);
+			if (piece.owners.empty()) {
+				table.GiveUp(piece, Unused);
+				at = pieces.erase(at);
+			} else {
+				++at;
+			}
 		}
-	}
+	};
+	forget(m_runs, m_buffers);
+	forget(m_textures, m_images);
 	m_entries.erase(entry);
 }
 
 void HiddenAhead::ForgetAll() {
 	for (const auto& [begin, run]: m_runs) m_buffers.GiveUp(*run, Unused);
+	for (const auto& [begin, texture]: m_textures) m_images.GiveUp(*texture, Unused);
 	m_runs.clear();
+	m_textures.clear();
 	m_waiting.clear();
+	m_waiting_textures.clear();
 	m_entries.clear();
 }
 
 // What nobody will take: out of the table, its watch ended, what was made of it freed (the graphics queue never saw it).
 void HiddenAhead::LetGo() {
 	for (;;) {
-		std::shared_ptr<Ahead::Piece> piece;
+		std::shared_ptr<Ahead::Piece> buffer, image;
 		{
 			const LocalPlatform::GamePriority raised;
-			piece = m_buffers.TakeGone();
+			buffer = m_buffers.TakeGone();
+			if (buffer == nullptr) image = m_images.TakeGone();
 		}
-		if (piece == nullptr) return;
-		auto& run = static_cast<Run&>(*piece);
-		if (const auto known = m_runs.find(run.begin); known != m_runs.end() && known->second == piece) m_runs.erase(known);
-		if (run.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(m_graphics.allocator, run.buffer, run.allocation);
-		run.buffer = VK_NULL_HANDLE;
+		if (buffer == nullptr && image == nullptr) return;
+		if (buffer != nullptr) {
+			auto& run = static_cast<Run&>(*buffer);
+			if (const auto known = m_runs.find(run.begin); known != m_runs.end() && known->second == buffer) m_runs.erase(known);
+			if (run.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(m_graphics.allocator, run.buffer, run.allocation);
+			run.buffer = VK_NULL_HANDLE;
+		} else {
+			auto& texture = static_cast<Texture&>(*image);
+			if (const auto known = m_textures.find(texture.begin); known != m_textures.end() && known->second == image)
+				m_textures.erase(known);
+			if (texture.image.image) vmaDestroyImage(m_graphics.allocator, texture.image.image, texture.image.allocation);
+			texture.image.image = nullptr;
+		}
 		LiveCounters::Add(LiveCounters::HiddenAheadLetGo);
 		m_told.let_go++;
 		if (!Quiet()) return;
@@ -425,13 +536,106 @@ bool HiddenAhead::Begin(Run& run) {
 	return true;
 }
 
-// One batch: the next runs' bytes into the staging memory, each piece's pages watched first, then over the copy engine.
+// A texture's image, as the texture cache makes one (Image::Image), but for both queues.
+bool HiddenAhead::Begin(Texture& texture) {
+	if (!LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(texture.begin, texture.Size())) {
+		m_images.GiveUp(texture, Aliased);
+		return false;
+	}
+	const auto              create = ImageOps::TextureCreateInfo(m_graphics, texture.info);
+	vk::ImageFormatProperties limits {};
+	VkImageCreateInfo       info = create;
+	const uint32_t          families[] {m_graphics.queue_family, m_graphics.readback_family};
+	Ahead::ForBothQueues(info, families);
+	VmaAllocationCreateInfo allocation {};
+	// (Memory of the helper's own, as the runs'.)
+	if (m_graphics.ahead_image_pool == nullptr) {
+		VmaPoolCreateInfo memory {};
+		allocation.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+		if (vmaFindMemoryTypeIndexForImageInfo(m_graphics.allocator, &info, &allocation, &memory.memoryTypeIndex) != VK_SUCCESS ||
+		    vmaCreatePool(m_graphics.allocator, &memory, &m_graphics.ahead_image_pool) != VK_SUCCESS)
+			m_graphics.ahead_image_pool = nullptr;
+	}
+	allocation                = {};
+	allocation.pool           = m_graphics.ahead_image_pool;
+	allocation.flags          = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+	VkImage       image       = VK_NULL_HANDLE;
+	VmaAllocation memory      = nullptr;
+	const bool    within      = m_graphics.GetImageFormatProperties(create.format, create.imageType, create.tiling, create.usage, create.flags,
+	                                                                &limits) == vk::Result::eSuccess &&
+	                    create.mipLevels <= limits.maxMipLevels && create.extent.width <= limits.maxExtent.width &&
+	                    create.extent.height <= limits.maxExtent.height && texture.Size() <= limits.maxResourceSize;
+	if (m_graphics.ahead_image_pool == nullptr || !within ||
+	    vmaCreateImage(m_graphics.allocator, &info, &allocation, &image, &memory, nullptr) != VK_SUCCESS) {
+		m_images.GiveUp(texture, NoRoom);
+		return false;
+	}
+	auto& made      = texture.image;
+	made.image      = image;
+	made.allocation = memory;
+	made.format     = create.format;
+	made.image_type = create.imageType;
+	made.extent     = create.extent;
+	made.layers     = create.arrayLayers;
+	made.mip_levels = create.mipLevels;
+	made.usage      = create.usage;
+	made.flags      = create.flags;
+	// (As an upload leaves it. Its first batch gives it the layout.)
+	made.state = {.access_mask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, .layout = vk::ImageLayout::eGeneral};
+	VkMemoryPropertyFlags properties = 0;
+	vmaGetAllocationMemoryProperties(m_graphics.allocator, memory, &properties);
+	if ((properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0) {
+		m_images.GiveUp(texture, SystemMemory);
+		return false;
+	}
+	return true;
+}
+
+uint64_t HiddenAhead::Texture::Whole() const {
+	uint64_t whole = 0;
+	for (uint32_t level = 0; level < info.resources.levels; ++level)
+		if (LevelEnd(level) <= copied) whole = std::max(whole, LevelEnd(level));
+	return whole;
+}
+
+// One batch: the next runs' bytes into the staging memory, each piece's pages watched first, then the next textures', then over the
+// copy engine.
 bool HiddenAhead::Make(Clock::time_point now) {
-	if (m_waiting.empty() || !Room(BatchBytes, now) || !OpenLane()) return false;
-	const auto start  = Clock::now();
-	uint64_t   staged = 0, bytes = 0;
+	if ((m_waiting.empty() && m_waiting_textures.empty()) || !Room(BatchBytes, now) || !OpenLane()) return false;
+	const auto start = Clock::now();
+	m_staged = m_batch = 0;
 	m_slices.clear();
-	while (!m_waiting.empty() && bytes < BatchBytes && m_slices.size() < BatchSlices) {
+	m_image_slices.clear();
+	m_new_images.clear();
+	m_filled.clear();
+	StageRuns(now);
+	if (m_waiting.empty()) StageTextures(now);
+	if (m_stop.load(std::memory_order_acquire)) return false;
+	if (m_batch == 0) return (!m_waiting.empty() || !m_waiting_textures.empty()) && !m_short;
+	Submit();
+	for (const auto& slice: m_slices) {
+		if (slice.offset + slice.size != slice.run->Size()) continue;
+		if (!m_buffers.SetReady(*slice.run)) continue;
+		m_told.runs++;
+		m_told.bytes += slice.run->Size();
+		LiveCounters::Add(LiveCounters::HiddenAheadMade);
+		LiveCounters::Add(LiveCounters::HiddenAheadMadeBytes, slice.run->Size());
+	}
+	for (const auto& texture: m_filled) {
+		if (!m_images.SetReady(*texture) || texture->copied < texture->wanted) continue;
+		m_told.textures++;
+		m_told.texture_bytes += texture->copied;
+		LiveCounters::Add(LiveCounters::HiddenAheadImages);
+	}
+	m_slices.clear();
+	m_filled.clear();
+	m_last_work = now;
+	LiveCounters::Add(LiveCounters::HiddenAheadWorkUs, Us(Clock::now() - start));
+	return true;
+}
+
+void HiddenAhead::StageRuns(Clock::time_point now) {
+	while (!m_waiting.empty() && m_batch < BatchBytes && m_slices.size() < BatchSlices) {
 		auto run = m_waiting.front();
 		if (run->copied == 0 && run->buffer == VK_NULL_HANDLE) {
 			// (Its owners let it go meanwhile: it never came into the table.)
@@ -453,40 +657,101 @@ bool HiddenAhead::Make(Clock::time_point now) {
 			}
 			m_usage += run->Size();
 		}
-		const uint64_t size = std::min({run->Size() - run->copied, BatchBytes - bytes, Ahead::WatchBytes});
+		const uint64_t size = std::min({run->Size() - run->copied, BatchBytes - m_batch, Ahead::WatchBytes});
 		const uint64_t from = run->begin + run->copied;
 		bool           read = false;
 		{
 			const LocalPlatform::GamePriority raised;
 			read = m_buffers.Watch(*run, from, from + size);
 		}
-		if (read) read = m_backing.Read(from, m_staging->Mapped().data() + staged, size);
+		if (read) read = m_backing.Read(from, m_staging->Mapped().data() + m_staged, size);
 		if (!read) {
 			m_buffers.GiveUp(*run, Unused);
 			m_waiting.pop_front();
 			continue;
 		}
-		m_slices.push_back({run, run->copied, size, staged});
+		m_slices.push_back({run, run->copied, size, m_staged});
 		run->copied += size;
-		staged += (size + 255) & ~uint64_t {255};
-		bytes += size;
+		m_staged += (size + 255) & ~uint64_t {255};
+		m_batch += size;
 		if (run->copied == run->Size()) m_waiting.pop_front();
-		if (!Quiet()) return false;
+		if (!Quiet()) return;
 	}
-	if (m_slices.empty()) return !m_waiting.empty() && !m_short;
-	Submit();
-	for (const auto& slice: m_slices) {
-		if (slice.offset + slice.size != slice.run->Size()) continue;
-		if (!m_buffers.SetReady(*slice.run)) continue;
-		m_told.runs++;
-		m_told.bytes += slice.run->Size();
-		LiveCounters::Add(LiveCounters::HiddenAheadMade);
-		LiveCounters::Add(LiveCounters::HiddenAheadMadeBytes, slice.run->Size());
+}
+
+// The next textures' next 64 KB blocks, their tiling undone. A texture whose batch is over is Ready with what it has; taken
+// meanwhile, the rest of its levels is the texture cache's.
+void HiddenAhead::StageTextures(Clock::time_point now) {
+	std::vector<Ahead::LevelCopy> copies;
+	while (!m_waiting_textures.empty() && m_batch < BatchBytes) {
+		const auto texture = m_waiting_textures.front();
+		const auto done    = [&] {
+            texture->queued = false;
+            m_waiting_textures.pop_front();
+		};
+		const auto known = m_textures.find(texture->begin);
+		if (texture->copied >= texture->wanted || known == m_textures.end() || known->second != texture) {
+			done();
+			continue;
+		}
+		if (!texture->image.image) {
+			if (!Room(texture->Size(), now)) break;
+			if (Held(texture->begin)) { // (its first use came first)
+				m_textures.erase(known);
+				m_told.skipped++;
+				done();
+				continue;
+			}
+			if (!m_images.Add(texture)) {
+				m_textures.erase(known);
+				m_told.refused++;
+				done();
+				continue;
+			}
+			if (!Begin(*texture)) {
+				m_told.refused++;
+				done();
+				continue;
+			}
+			m_usage += texture->Size();
+			m_new_images.push_back(texture->image.image);
+		}
+		if (std::ranges::find(m_filled, texture) == m_filled.end()) {
+			if (!m_images.Refill(*texture)) {
+				done();
+				continue;
+			}
+			m_filled.push_back(texture);
+		}
+		const uint64_t size = std::min(texture->wanted - texture->copied, BatchBytes - m_batch), from = texture->begin + texture->copied;
+		bool           read = false;
+		{
+			const LocalPlatform::GamePriority raised;
+			read = m_images.Watch(*texture, from, from + size);
+		}
+		for (uint64_t at = 0; read && at < size; at += BlockBytes) {
+			m_block.resize(BlockBytes);
+			read = m_backing.Read(from + at, m_block.data(), BlockBytes);
+			if (!read) break;
+			copies.clear();
+			const auto& info = texture->info;
+			Ahead::UntileBlock(texture->surface, info.resources.levels, info.extent.width, info.extent.height, info.bytes_per_block,
+			                   texture->copied, m_block.data(), m_staging->Mapped().data() + m_staged, copies);
+			for (const auto& copy: copies)
+				m_image_slices.push_back({texture->image.image, Ahead::Region(copy, m_staged)});
+			texture->copied += BlockBytes;
+			m_staged += BlockBytes;
+			m_batch += BlockBytes;
+			LiveCounters::Add(LiveCounters::HiddenAheadImageBytes, BlockBytes);
+		}
+		if (!read) {
+			m_images.GiveUp(*texture, Unused);
+			done();
+			continue;
+		}
+		if (texture->copied >= texture->wanted) done();
+		if (!Quiet()) return;
 	}
-	m_slices.clear();
-	m_last_work = now;
-	LiveCounters::Add(LiveCounters::HiddenAheadWorkUs, Us(Clock::now() - start));
-	return true;
 }
 
 // The slices' copies recorded, submitted and waited for: the card has their bytes once it returns.
@@ -504,6 +769,13 @@ void HiddenAhead::Submit() {
 		const VkBufferCopy copy {slice.staged, slice.offset, slice.size};
 		d.vkCmdCopyBuffer(m_command, m_staging->Handle(), slice.run->buffer, 1, &copy);
 	}
+	for (const auto image: m_new_images) {
+		const auto barrier = Ahead::FirstLayout(image);
+		d.vkCmdPipelineBarrier(m_command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+		                       &barrier);
+	}
+	for (const auto& slice: m_image_slices)
+		d.vkCmdCopyBufferToImage(m_command, m_staging->Handle(), slice.image, VK_IMAGE_LAYOUT_GENERAL, 1, &slice.copy);
 	check(d.vkEndCommandBuffer(m_command), "end its commands");
 	const uint64_t                value = ++m_value;
 	VkTimelineSemaphoreSubmitInfo values {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
@@ -529,7 +801,7 @@ void HiddenAhead::Submit() {
 		const auto result = d.vkWaitSemaphores(m_graphics.device, &wait, 5'000'000'000ull);
 		if (result == VK_SUCCESS) break;
 		if (result != VK_TIMEOUT) check(result, "wait for its copies");
-		std::printf("STALL hidden scenery ahead: a copy of %zu pieces not done after 5 s\n", m_slices.size());
+		std::printf("STALL hidden scenery ahead: a copy of %zu pieces not done after 5 s\n", m_slices.size() + m_image_slices.size());
 		std::fflush(stdout);
 	}
 	m_reached.store(value, std::memory_order_release);
@@ -538,13 +810,14 @@ void HiddenAhead::Submit() {
 
 // Nothing made for 2 s after something was: one line.
 void HiddenAhead::Report(Clock::time_point now) {
-	if (m_told.runs == 0 || m_last_work == Clock::time_point {} || now < m_last_work + 2s) return;
+	if (m_told.runs + m_told.textures == 0 || m_last_work == Clock::time_point {} || now < m_last_work + 2s) return;
 	size_t hidden = 0;
 	for (const auto& [object, entry]: m_entries) hidden += entry.sure ? 1 : 0;
-	std::printf("[tsc %llu] Hidden scenery ahead: %llu runs (%.1f MB) made of %zu packages' lists in zone 0x%x; %llu under buffers there "
-	            "already, %llu refused, %llu let go; %zu wait%s\n",
-	            static_cast<unsigned long long>(__rdtsc()), u(m_told.runs), MB(m_told.bytes), hidden, m_world.zone, u(m_told.skipped),
-	            u(m_told.refused), u(m_told.let_go), m_waiting.size(), m_short ? " (video memory short)" : "");
+	std::printf("[tsc %llu] Hidden scenery ahead: %llu runs (%.1f MB), %llu textures (%.1f MB) made of %zu packages' lists in zone 0x%x; "
+	            "%llu there already, %llu refused, %llu let go; %zu wait%s\n",
+	            static_cast<unsigned long long>(__rdtsc()), u(m_told.runs), MB(m_told.bytes), u(m_told.textures), MB(m_told.texture_bytes),
+	            hidden, m_world.zone, u(m_told.skipped), u(m_told.refused), u(m_told.let_go), m_waiting.size() + m_waiting_textures.size(),
+	            m_short ? " (video memory short)" : "");
 	std::fflush(stdout);
 	m_told      = {};
 	m_last_work = {};
@@ -613,15 +886,122 @@ BufferId BufferCache::AheadTake(HiddenAhead& ahead, uint64_t vaddr, uint64_t siz
 		case Answer::Refused: LiveCounters::Add(LiveCounters::HiddenAheadRefused); break;
 		case Answer::None: break;
 	}
-	// (Its time by frame: that of a frame that took nothing is the one that must read 0.)
+	NoteAhead(ns, answer == Answer::Taken);
+	return id;
+}
+
+// (Its time by frame: that of a frame that took nothing is the one that must read 0.)
+void BufferCache::NoteAhead(uint64_t ns, bool took) {
 	LiveCounters::Add(LiveCounters::HiddenAheadTakeNs, ns);
 	if (m_ahead_tick != m_gc_tick) {
 		if (!m_ahead_took) LiveCounters::Add(LiveCounters::HiddenAheadCalmNs, m_ahead_ns);
 		m_ahead_tick = m_gc_tick, m_ahead_ns = 0, m_ahead_took = false;
 	}
 	m_ahead_ns += ns;
-	m_ahead_took |= answer == Answer::Taken;
+	m_ahead_took |= took;
+}
+
+// --- The GPU thread: the texture cache takes an image over ---
+
+// The same texture in the same bytes: what an image made of one serves as if made of the other.
+bool HiddenAhead::SameTexture(const ImageInfo& a, const ImageInfo& b) {
+	return a.data == b.data && a.pixel_format == b.pixel_format && a.guest_format == b.guest_format && a.type == b.type &&
+	       a.extent == b.extent && a.resources == b.resources && a.pitch == b.pitch && a.bytes_per_block == b.bytes_per_block &&
+	       a.samples == b.samples && a.tile_mode == b.tile_mode && a.bgra16 == b.bgra16 && a.metadata == b.metadata &&
+	       !a.HasStencil() && !b.HasStencil() && a.mip_layout == b.mip_layout;
+}
+
+// (FindImage's, in place of InsertImage: a call for a call, so that FindImage keeps its shape. m_lock is held.)
+ImageId TextureCache::MakeImage(const ImageDesc& desc, bool may_fail) {
+	if (auto* ahead = HiddenAhead::Active(); ahead != nullptr && desc.type == BindingType::Texture) [[unlikely]] {
+		if (const auto id = AheadTake(*ahead, desc.info)) return id;
+		LiveCounters::Add(LiveCounters::HiddenAheadImageMissed);
+	}
+	return InsertImage(desc.info, may_fail);
+}
+
+ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
+	auto&          table = ahead.Images();
+	const uint64_t begin = info.data.address;
+	if (!table.MayHold(begin, info.data.size)) return {};
+	using Answer = Ahead::Table::Answer;
+	thread_local Ahead::Table::Runs watched;
+	const auto                      start = HiddenAhead::Clock::now();
+	std::shared_ptr<Ahead::Piece>   piece;
+	ImageId                         id     = {};
+	auto                            answer = table.BeginTake(begin, info.data.size, piece, watched);
+	if (answer == Answer::Taken) {
+		auto& made = static_cast<HiddenAhead::Texture&>(*piece);
+		if (!HiddenAhead::SameTexture(made.info, info) || m_buffer_cache.HasGpuDirtyBytes(begin, info.data.size)) {
+			table.CancelTake(made);
+			answer = Answer::Refused;
+		} else {
+			// As InsertImage registers a new one.
+			id = m_slot_images.insert(m_graphics, m_scheduler, info, made.image);
+			ImageSerials::Ensure(id.index);
+			ImageSerials::Move(id.index);
+			auto& image       = m_slot_images[id];
+			image.serial_slot = id.index;
+			RegisterImage(id);
+			// The pages of its levels still watched: watched for the image from here on (a second watcher first, then the table's
+			// goes: no page is writable meanwhile). Those written since they were read, until the table's watch ended just now:
+			// left as a write to a texture leaves them, dirty and unwatched.
+			const uint64_t whole = begin + made.Whole();
+			for (auto& [address, bytes]: watched) {
+				bytes = address < whole ? std::min(bytes, whole - address) : 0;
+				if (bytes != 0) m_page_manager.UpdatePageWatchers<true>(address, bytes);
+			}
+			table.EndTake(made);
+			std::vector<std::pair<uint64_t, uint64_t>> clean; // [begin, end)
+			for (const auto& [address, bytes]: watched) {
+				for (uint64_t at = address; at < address + bytes;) {
+					const uint64_t from    = at;
+					const bool     written = made.WrittenSince(at);
+					while (at < address + bytes && made.WrittenSince(at) == written) at += TRACKER_PAGE_SIZE;
+					if (written) m_page_manager.UpdatePageWatchers<false>(from, at - from);
+					else Image::AddRange(clean, from, at);
+				}
+			}
+			AdoptPages(image, clean);
+			LiveCounters::Add(LiveCounters::HiddenAheadImageTaken);
+			if (image.IsCpuDirty()) LiveCounters::Add(LiveCounters::HiddenAheadImagePartly);
+		}
+	}
+	const auto ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(HiddenAhead::Clock::now() - start).count());
+	switch (answer) {
+		case Answer::Taken: m_scheduler.WaitForCopies(ahead.Timeline(), ahead.Reached()); break;
+		case Answer::NotReady: LiveCounters::Add(LiveCounters::HiddenAheadLate); break;
+		case Answer::Busy: LiveCounters::Add(LiveCounters::HiddenAheadBusy); break;
+		case Answer::Refused: LiveCounters::Add(LiveCounters::HiddenAheadRefused); break;
+		case Answer::None: break;
+	}
+	m_buffer_cache.NoteAhead(ns, answer == Answer::Taken);
 	return id;
+}
+
+// A new image that holds the bytes of the pages `clean` (watched once for it already) and no others': as RefreshTextureLevels leaves
+// one it uploaded these levels of. Where a texture isn't refreshed by parts: whole, or as new.
+void TextureCache::AdoptPages(Image& image, const std::vector<std::pair<uint64_t, uint64_t>>& clean) {
+	const uint64_t begin = image.info.data.address, end = image.info.data.End();
+	const bool     whole = clean.size() == 1 && clean.front().first == begin && clean.front().second == end;
+	if (!whole && (clean.empty() || !LevelRefreshCandidate(image))) {
+		for (const auto& [from, to]: clean) m_page_manager.UpdatePageWatchers<false>(from, to - from);
+		return;
+	}
+	image.track_addr     = begin;
+	image.track_addr_end = end;
+	if (whole) {
+		image.RefreshComplete();
+		return;
+	}
+	uint64_t at = begin;
+	for (const auto& [from, to]: clean) {
+		if (at < from) Image::AddRange(image.untracked_holes, at, from);
+		at = to;
+	}
+	if (at < end) Image::AddRange(image.untracked_holes, at, end);
+	image.NarrowCpuDirty();
+	for (const auto& [from, to]: clean) image.RefreshRangeComplete(from, to);
 }
 
 // Pages another watcher holds write-protected, whose bytes a buffer has: no longer CPU-dirty, the tracker's watch beside that

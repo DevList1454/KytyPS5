@@ -130,6 +130,13 @@ bool Table::SetReady(Piece& piece) {
 	return true;
 }
 
+bool Table::Refill(Piece& piece) {
+	const std::lock_guard lock(m_mutex);
+	if (piece.state != Piece::State::Waiting && piece.state != Piece::State::Ready) return false;
+	piece.state = Piece::State::Waiting;
+	return true;
+}
+
 void Table::GiveUp(Piece& piece, uint8_t why) {
 	const std::lock_guard lock(m_mutex);
 	if (piece.state != Piece::State::Gone) piece.why = why;

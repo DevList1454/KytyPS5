@@ -16,6 +16,7 @@
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/hostMemory.h"
+#include "graphics/host_gpu/renderer/cache/hiddenAhead.h"
 #include "graphics/host_gpu/renderer/debug.h"
 #include "graphics/host_gpu/renderer/image/imageView.h"
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
@@ -603,6 +604,49 @@ uint32_t TextureReduceLevels(bool reduce_texture_levels) {
 		return chosen;
 	}();
 	return levels;
+}
+
+// KYTY_HIDDEN_AHEAD (cache/hiddenAhead.h): ResolveTextureUncached's image of a sampled 2D texture of one layer, block-compressed,
+// in 64 KB standard tiles, where it is held whole (HoldFromBaseLevel leaves it). Any thread.
+bool AheadTextureInfo(const GraphicContext& graphics, const std::array<uint32_t, 8>& words, ImageInfo& info, TileSurfaceLayout& surface,
+                      uint32_t& first_level) {
+	ShaderTextureResource descriptor;
+	std::copy(words.begin(), words.end(), descriptor.fields);
+	const auto format  = descriptor.Format();
+	const auto bytes   = Prospero::BlockCompressedBytesPerBlock(format);
+	const auto levels  = static_cast<uint32_t>(descriptor.MaxMip()) + 1u;
+	const auto address = descriptor.Base40();
+	first_level        = descriptor.BaseLevel();
+	if (descriptor.IsNull() || descriptor.Type() != Prospero::ImageType::kColor2D || descriptor.Depth() != 0 ||
+	    descriptor.TileMode() != Prospero::TileMode::kStandard64KB || (bytes != 8 && bytes != 16) || descriptor.MetaCompress() ||
+	    first_level >= levels || first_level > descriptor.LastLevel() || TexturePrefixEnabled(graphics.small_video_memory) ||
+	    TextureReduceLevels(graphics.reduce_texture_levels) != 0)
+		return false;
+	const auto surface_format = TextureGetSurfaceFormatInfo(format);
+	const auto width = static_cast<uint32_t>(descriptor.Width5()) + 1u, height = static_cast<uint32_t>(descriptor.Height5()) + 1u;
+	TileSizeAlign size {};
+	if (surface_format.vk_format == vk::Format::eUndefined || surface_format.conversion_format != Prospero::BufferFormat::kInvalid ||
+	    std::max(width, height) >> (levels - 1u) == 0 ||
+	    !TileGetTiledTextureLayout({format, descriptor.TileMode(), TileSurfaceDimension::Dim2D, width, height, 1u, levels, 1u}, surface) ||
+	    !TileGetTextureTotalSize(format, width, height, 1u, levels, descriptor.TileMode(), false, size) || size.size == 0 ||
+	    size.size != surface.total_size || size.size % 0x10000u != 0 || address % 0x10000u != 0 || address >= TRACKER_ADDRESS_SIZE ||
+	    size.size > TRACKER_ADDRESS_SIZE - address)
+		return false;
+	info                 = {};
+	info.data            = {address, size.size};
+	info.pixel_format    = surface_format.vk_format;
+	info.guest_format    = format;
+	info.type            = Prospero::ImageType::kColor2D;
+	info.extent          = vk::Extent3D {width, height, 1u};
+	info.resources       = {levels, 1u};
+	info.pitch           = TileGetTexturePitch(format, width, descriptor.TileMode());
+	info.bytes_per_block = bytes;
+	info.samples         = 1;
+	info.tile_mode       = descriptor.TileMode();
+	PopulateTextureMipLayout(info);
+	for (uint32_t level = 0; level < levels; ++level)
+		if (info.mip_layout[level].offset != surface.mips[level].offset || info.mip_layout[level].size != surface.mips[level].size) return false;
+	return true;
 }
 
 static void HoldFromBaseLevel(TextureCache& cache, TextureCache::ImageDesc& desc, const GraphicContext& graphics) {

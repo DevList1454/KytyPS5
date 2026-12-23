@@ -233,6 +233,7 @@ struct GraphicContext {
 	// The buffers the hidden scenery's helper makes (KYTY_HIDDEN_AHEAD): a pool of its own, whose lock no other thread's
 	// allocations take.
 	VmaPool                       ahead_buffer_pool = nullptr;
+	VmaPool                       ahead_image_pool  = nullptr;
 	// An image only sampled and copied (CreateImage places these apart on such a GPU).
 	[[nodiscard]] static bool     IsTextureUsage(vk::ImageUsageFlags usage) {
 		return !(usage & (vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eDepthStencilAttachment |
