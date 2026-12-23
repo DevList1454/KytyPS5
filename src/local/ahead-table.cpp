@@ -112,9 +112,13 @@ bool Table::Add(const std::shared_ptr<Piece>& piece) {
 }
 
 bool Table::Watch(Piece& piece, uint64_t begin, uint64_t end) {
+	// (Asked without the table's lock: it takes the lock of the mapped ranges, which a thread that wants to change them keeps others
+	// from, while it waits for one that holds it and wants a tracker region another holds as it calls Written. An unmap after the
+	// answer finds the piece, which is in the table since Add: it is Gone by the second look, or its watch ends with the unmap.)
+	const bool            mapped = m_pages.Mapped(begin, end - begin);
 	const std::lock_guard lock(m_mutex);
 	if (piece.state == Piece::State::Gone) return false;
-	if (!m_pages.Mapped(begin, end - begin)) {
+	if (!mapped) {
 		Drop(piece);
 		return false;
 	}

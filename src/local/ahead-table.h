@@ -16,9 +16,10 @@
 //   write-protected, and the write would fault on it for ever.
 // - A write through the emulator's second view of the memory, which no protection stops: Written, after the bytes are there. (A
 //   copy taken before them then finds its page marked; one taken after has them.)
-// - Memory unmapped: Unmapped, once the pages no longer count as mapped (Watch asks that under the same lock).
+// - Memory unmapped: Unmapped, once the pages no longer count as mapped (Watch asks that of pages of a piece the table has).
 //
-// Locks: the table's own mutex, and inside it the page manager's, never a cache's. Nothing here reads guest memory. The
+// Locks: the table's own mutex, and inside it the page manager's, never another: a write-back calls Written with a tracker region's
+// held. Nothing here reads guest memory. The
 // helper holds it for one protection change of at most WatchBytes at a time.
 #include <algorithm>
 #include <atomic>
