@@ -3841,7 +3841,7 @@ bool RenderExecutor::TableTransitPlaced(const TableImageSet& set, const NativeXp
 			continue;
 		}
 		if (dep.storage || dep.desc.info.metadata.kind == ImageMetadataKind::Dcc || image->IsBufferModified() ||
-		    image->IsStencilModified() || image->IsMaybeCpuDirty() || image->IsDefinitelyCpuDirty())
+		    image->IsStencilModified() || image->IsMaybeCpuDirty() || TextureCache::MayBeWritten(*image, dep.desc))
 			return false;
 		if (image->info.IsDepth() && (dep.desc.info.metadata.kind == ImageMetadataKind::Htile ||
 		                              image->info.metadata.kind == ImageMetadataKind::Htile))
