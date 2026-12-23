@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 #include "live-counters.h"
 
@@ -22,10 +23,12 @@ namespace Libs::Graphics::ShaderAhead {
 
 [[nodiscard]] int64_t NowNs() noexcept;
 
-// A draw's shaders by their code's hash (`pixel` 0: it has none).
+// A draw's shaders by their code's hash (`pixel` 0: it has none); and whether its scenery is shown by now (no part of its identity).
 struct Name {
-	uint64_t vertex = 0, pixel = 0;
-	auto     operator<=>(const Name&) const = default;
+	uint64_t           vertex = 0, pixel = 0;
+	bool               shown = false;
+	[[nodiscard]] bool operator==(const Name& other) const { return vertex == other.vertex && pixel == other.pixel; }
+	[[nodiscard]] auto operator<=>(const Name& other) const { return std::pair(vertex, pixel) <=> std::pair(other.vertex, other.pixel); }
 };
 
 // Why the GPU thread had to do itself what a job is for: its shader was never named; the job was queued, running or came to nothing

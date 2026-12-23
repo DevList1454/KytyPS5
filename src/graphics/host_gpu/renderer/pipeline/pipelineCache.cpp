@@ -1507,9 +1507,11 @@ struct PipelineCache::ProgramCache {
 			std::vector<Group*> groups; // its recorded inputs', then its guesses'
 			std::atomic<Group*> planned {nullptr};
 			bool                taken = false;
-			// (KYTY_PLAN_AHEAD, under m_mutex) Its shader was named; a plan read for it was let go unused: a shader's variant play
-			// doesn't draw, not read ahead again (on Windows its linear SRT plan's code is kept for good: JitArena).
+			// (KYTY_PLAN_AHEAD, under m_mutex) Its shader was named. `passed`: a plan read for it was let go unused though its scenery
+			// was shown: a shader's variant play doesn't draw, not read ahead again. Nor one let go three times (`let_go`) for scenery
+			// that went unseen: on Windows each reading's linear SRT plan leaves its code for good (JitArena).
 			bool                named = false, passed = false;
+			uint8_t             let_go = 0;
 		};
 		static const ProgramKey& KeyOf(const Group& group) { return group.program != nullptr ? *group.program->key : group.key; }
 		~Prefetch() {
@@ -3107,6 +3109,7 @@ struct PipelineCache::ProgramCache {
 	struct NamedPlan {
 		std::shared_ptr<ProgramPlanJob> job;
 		uint32_t                        asking = 0;
+		bool                            shown  = false; // its scenery is, or was
 	};
 	std::unordered_map<Prefetch::Program*, NamedPlan> named_plans;
 	// (Of both kinds, beside the plans' own budget (PlanBudget): one taken out of that budget would send another plan out, and its
@@ -3124,7 +3127,7 @@ struct PipelineCache::ProgramCache {
 	// one for: a program of the cache's whose plan is out, and one the prefetch made a plan for that the game hasn't taken (none
 	// made yet: asked for again with the next asking). `asking`: the helper names every shader it wants again and again, since a
 	// plan in memory now may be swept out before its draw.
-	void AskPlans(uint64_t hash, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs) {
+	void AskPlans(uint64_t hash, bool shown, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs) {
 		if (hash == 0 || !plans_by_hash) return;
 		const auto room = [this] {
 			if (sources_ahead.size() + named_plans.size() < MaxPlansAhead) return true;
@@ -3155,13 +3158,14 @@ struct PipelineCache::ProgramCache {
 			program.named = true;
 			if (const auto held = named_plans.find(&program); held != named_plans.end()) {
 				held->second.asking = asking;
+				held->second.shown |= shown;
 				continue;
 			}
 			const auto* planned = program.planned.load(std::memory_order_acquire);
 			if (planned == nullptr || planned->plan != nullptr || planned->plan_bytes == 0 || !room()) continue;
 			auto job = std::make_shared<ProgramPlanJob>(prefetch->spill, *planned);
 			jobs.push_back({job, ShaderAhead::Asked::LanePlans});
-			named_plans.emplace(&program, NamedPlan {std::move(job), asking});
+			named_plans.emplace(&program, NamedPlan {std::move(job), asking, shown});
 			LiveCounters::Add(LiveCounters::PlanAheadAsked);
 		}
 	}
@@ -3181,10 +3185,10 @@ struct PipelineCache::ProgramCache {
 			std::vector<Prefetch::Program*> go;
 			walk.Next(named_plans, [&](const auto& held) { if (held.second.asking != asking) go.push_back(held.first); });
 			for (auto* const program: go) {
-				auto& job = named_plans.find(program)->second.job;
-				(void)job->Drop();
-				program->passed = true;
-				gone.push_back(std::move(job));
+				auto& held = named_plans.find(program)->second;
+				(void)held.job->Drop();
+				program->passed = held.shown || ++program->let_go >= 3;
+				gone.push_back(std::move(held.job));
 				named_plans.erase(program);
 			}
 		}
@@ -5372,8 +5376,8 @@ bool PipelineCache::AskAhead(std::span<const ShaderAhead::Name> names, uint32_t 
 	for (const auto& name: names) {
 		if (!now) break;
 		if (plans) {
-			m_program_cache->AskPlans(name.vertex, asking, jobs);
-			m_program_cache->AskPlans(name.pixel, asking, jobs);
+			m_program_cache->AskPlans(name.vertex, name.shown, asking, jobs);
+			m_program_cache->AskPlans(name.pixel, name.shown, asking, jobs);
 		}
 		if (recorded != nullptr) recorded->Name(name, asking, m_ahead_room, jobs);
 	}

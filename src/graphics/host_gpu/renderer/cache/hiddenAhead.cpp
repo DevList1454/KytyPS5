@@ -528,11 +528,14 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 			if (!entry.names.empty()) order.push_back(&entry);
 		if (order.empty() && !m_asked) return false;
 		std::ranges::sort(order, {}, &Entry::distance);
-		std::set<ShaderAhead::Name> met;
+		std::map<ShaderAhead::Name, size_t> met;
 		m_names.clear();
 		for (const auto* entry: order)
-			for (const auto& name: entry->names)
-				if (met.insert(name).second) m_names.push_back(name);
+			for (const auto& name: entry->names) {
+				const auto [known, first] = met.try_emplace(name, m_names.size());
+				if (first) m_names.push_back(name);
+				m_names[known->second].shown |= entry->shown != Clock::time_point {};
+			}
 		m_name = 0;
 		m_walk = {};
 		m_asks = true;
