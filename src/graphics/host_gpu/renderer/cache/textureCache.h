@@ -393,6 +393,10 @@ public:
 	void RunGarbageCollector();
 	// (KYTY_HIDDEN_AHEAD) The video memory in use from which images go. Any thread.
 	[[nodiscard]] uint64_t CollectsAbove() const noexcept { return m_collects_above.load(std::memory_order_relaxed); }
+	// ... An image that starts there ({}: none), asked once under the lock; and whether that one stands yet, by its slot, whose number moves as it
+	// is freed: any thread, without a lock.
+	[[nodiscard]] ImageId  ImageStartingAt(uint64_t address);
+	[[nodiscard]] bool     Stands(ImageId id) const noexcept { return m_slot_images.is_allocated(id); }
 	// KYTY_TEXTURE_OFFLOAD(_PROBE) (texture-offload.h): the guest bytes of clean sampled textures probed for touches, or
 	// dropped from RAM after a download checked to give them back exactly (RunGarbageCollector).
 	void OffloadScan(uint64_t tick);

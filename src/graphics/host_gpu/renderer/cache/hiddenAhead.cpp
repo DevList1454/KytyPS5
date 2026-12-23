@@ -467,8 +467,7 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 	for (const auto object: objects) {
 		if (!entry.asked_textures.insert(object).second) continue;
 		SectionLists::Texture read;
-		uint32_t              first   = 0;
-		auto                  texture = std::make_shared<Texture>();
+		uint32_t              first = 0;
 		// (Not made up by the game yet: unreadable, without an address, or its first level above its last.)
 		if (!reader.ReadTexture(object, read) || (read.descriptor[0] | (read.descriptor[1] & 0xffu)) == 0 ||
 		    (read.descriptor[3] >> 12u & 15u) > (read.descriptor[3] >> 16u & 15u)) {
@@ -476,6 +475,17 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 			Refuse(object);
 			continue;
 		}
+		// (The texture cache had an image there, and has it still: known by its slot, so nothing is asked of the cache.)
+		if (const auto there = m_there.find(object); there != m_there.end()) {
+			const uint64_t address = (uint64_t {read.descriptor[0]} | uint64_t {read.descriptor[1] & 0xffu} << 32u) << 8u;
+			if (there->second.begin == address && Stands(there->second.slot)) {
+				entry.asked_textures.erase(object);
+				m_told.skipped++;
+				continue;
+			}
+			m_there.erase(there);
+		}
+		auto texture = std::make_shared<Texture>();
 		if (!AheadTextureInfo(m_graphics, read.descriptor, texture->info, texture->surface, first)) {
 			// (Of a kind that isn't made here, or read as the game wrote it: the same words half a second later are final.)
 			auto& later = m_later[object];
@@ -492,7 +502,8 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 			if (std::ranges::find(owners, entry.serial) == owners.end()) owners.push_back(entry.serial);
 			continue;
 		}
-		if (Held(begin)) {
+		if (const auto id = Held(begin)) {
+			m_there.insert_or_assign(object, There {begin, SlotOf(id)});
 			entry.asked_textures.erase(object);
 			m_told.skipped++;
 			continue;
@@ -601,9 +612,13 @@ void HiddenAhead::ForgetShaders() {
 	m_asked = false;
 }
 
-// (The texture cache holds an image there: the scenery shares it, or was shown before.)
-bool HiddenAhead::Held(uint64_t address) {
-	return m_resources.GetTextureCache().HasImageStartingAt(address);
+// (The texture cache holds an image there: the scenery shares it, or was shown before. Its lock is the GPU thread's at every lookup, so
+// this is asked once a texture, before one is made; whether that image stands yet, by its slot.)
+Common::SlotId HiddenAhead::Held(uint64_t address) {
+	return m_resources.GetTextureCache().ImageStartingAt(address);
+}
+bool HiddenAhead::Stands(uint64_t slot) const {
+	return m_resources.GetTextureCache().Stands(IdOf(slot));
 }
 
 // The game streams a texture in from its smallest levels and lowers its T#'s first level as each larger one is there. (The T#'s words as
@@ -697,7 +712,7 @@ void HiddenAhead::FindLost() {
 	}
 	for (auto at = m_textures.begin(); at != m_textures.end();) {
 		const auto& texture = *at->second;
-		if (!texture.taken.load(std::memory_order_acquire) || Held(texture.begin)) {
+		if (!texture.taken.load(std::memory_order_acquire) || Stands(texture.slot.load(std::memory_order_relaxed))) {
 			++at;
 			continue;
 		}
@@ -757,6 +772,7 @@ void HiddenAhead::ForgetAll() {
 	m_waiting.clear();
 	m_waiting_textures.clear();
 	m_later.clear();
+	m_there.clear();
 	m_entries.clear();
 }
 
@@ -1541,6 +1557,14 @@ void BufferCache::NoteAhead(uint64_t ns, bool took) {
 
 // --- The GPU thread: the texture cache takes an image over ---
 
+ImageId TextureCache::ImageStartingAt(uint64_t address) {
+	if (!HasImageStartingAt(address)) return {}; // (mostly without the lock)
+	const std::scoped_lock lock {m_lock};
+	for (const auto id: FindImagesInRegion(address, 1, false))
+		if (const auto* image = m_slot_images.try_get(id); image != nullptr && image->info.data.address == address) return id;
+	return {};
+}
+
 // The same texture in the same bytes: what an image made of one serves as if made of the other.
 bool HiddenAhead::SameTexture(const ImageInfo& a, const ImageInfo& b) {
 	return a.data == b.data && a.pixel_format == b.pixel_format && a.guest_format == b.guest_format && a.type == b.type &&
@@ -1589,6 +1613,7 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 				bytes = address < whole ? std::min(bytes, whole - address) : 0;
 				if (bytes != 0) m_page_manager.UpdatePageWatchers<true>(address, bytes);
 			}
+			made.slot.store(HiddenAhead::SlotOf(id), std::memory_order_relaxed); // (before it counts as taken)
 			table.EndTake(made);
 			std::vector<std::pair<uint64_t, uint64_t>> clean; // [begin, end)
 			for (const auto& [address, bytes]: watched) {

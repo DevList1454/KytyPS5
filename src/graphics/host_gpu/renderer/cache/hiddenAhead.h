@@ -123,6 +123,7 @@ public:
 		bool                    queued = false, begun = false; // (the helper's: in its queue; its image made)
 		float                   distance = 0.0f;               // (the nearest package's that names it, at the last choice)
 		std::vector<uint32_t>   owners;
+		std::atomic<uint64_t>   slot {0}; // (taken: its image's in the texture cache, as SlotOf has it)
 		[[nodiscard]] uint64_t LevelEnd(uint32_t level) const { return surface.mips[level].offset + surface.mips[level].size; }
 		// The levels that are on the card whole: the first bytes of it.
 		[[nodiscard]] uint64_t Whole() const;
@@ -167,6 +168,11 @@ public:
 	static void                 NoteMismatch(const char* what, uint64_t address, uint64_t size);
 	[[nodiscard]] int64_t       Mode() const { return m_switch->load(std::memory_order_relaxed); }
 	[[nodiscard]] static int    Fault(); // (KYTY_HIDDEN_AHEAD_FAULT)
+	// An image's slot in one word (0: none).
+	[[nodiscard]] static uint64_t       SlotOf(Common::SlotId id) { return id ? uint64_t {id.generation} << 32u | id.index : 0; }
+	[[nodiscard]] static Common::SlotId IdOf(uint64_t slot) {
+		return slot != 0 ? Common::SlotId {static_cast<uint32_t>(slot), static_cast<uint32_t>(slot >> 32u)} : Common::SlotId {};
+	}
 	// The copy engine's timeline and the value it has reached: what waits on it sees every finished run's bytes.
 	[[nodiscard]] VkSemaphore Timeline() const { return m_semaphore; }
 	[[nodiscard]] uint64_t    Reached() const { return m_reached.load(std::memory_order_acquire); }
@@ -236,7 +242,8 @@ private:
 	void               Choose(Clock::time_point now, bool sure); // (`sure`: a package's lists read the same twice just now)
 	void               AddRuns(Entry& entry, const std::vector<SectionLists::Range>& ranges);
 	void               AddTextures(Entry& entry, const std::vector<uint64_t>& objects);
-	[[nodiscard]] bool Held(uint64_t address);
+	[[nodiscard]] Common::SlotId Held(uint64_t address);
+	[[nodiscard]] bool Stands(uint64_t slot) const;
 	void               AddNames(Entry& entry, const std::vector<SectionLists::Choice::Use>& sets);
 	bool               Shaders(Clock::time_point now); // a few names asked for, or a job done; false: nothing to do
 	void               ForgetShaders();
@@ -307,6 +314,10 @@ private:
 		std::array<uint32_t, 8> words {}; // (its T# as it was found to be of a kind that isn't made here)
 	};
 	std::map<uint64_t, Later>                 m_later;           // the textures' objects that couldn't be made: when they are asked for again
+	struct There {
+		uint64_t begin = 0, slot = 0;
+	};
+	std::unordered_map<uint64_t, There>       m_there; // the textures' objects whose image the texture cache had already: where, and which
 	bool                                      m_refused = false; // (runs that couldn't be made: with the next look for what was lost)
 	Clock::time_point                         m_next_lost {};
 	// The shaders: this asking's names (Shaders), and the jobs they gave.
