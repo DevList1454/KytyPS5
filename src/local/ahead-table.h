@@ -61,6 +61,8 @@ struct Piece {
 	uint64_t begin = 0, end = 0; // whole pages
 	State    state = State::Waiting;
 	uint8_t  why   = 0; // (Gone: the one who gave it up says why, for the counts)
+	// (KYTY_HIDDEN_AHEAD=2) Each 4 KiB page's bytes as they were copied, by their hash.
+	std::vector<uint64_t> proof;
 
 	virtual ~Piece() = default;
 	[[nodiscard]] uint64_t Size() const { return end - begin; }

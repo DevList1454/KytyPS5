@@ -28,11 +28,13 @@
 #include "weave.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <utility>
+#include <xxhash.h>
 
 extern "C" {
 extern volatile std::atomic<uint32_t> kyty_local_unmap_protect_skip_mode; // (gpuResourceManager.cpp)
@@ -84,6 +86,13 @@ bool Asked() {
 	const char* const set = std::getenv("KYTY_HIDDEN_AHEAD");
 	return set != nullptr && *set != '\0' ? std::strtoll(set, nullptr, 10) != 0
 	                                      : Weave::Predicted() && LiveSwitch::BaseValueOf("hidden_ahead") != 0;
+}
+
+// (Value 2) What was copied of whole pages, `bytes` read at `address`.
+void Prove(Ahead::Piece& piece, uint64_t address, const uint8_t* bytes, uint64_t size) {
+	piece.proof.resize(piece.Size() / PageSize);
+	for (uint64_t at = 0; at < size; at += PageSize)
+		piece.proof[(address + at - piece.begin) / PageSize] = XXH3_64bits(bytes + at, PageSize);
 }
 
 } // namespace
@@ -207,6 +216,7 @@ void HiddenAhead::Main() {
 		}
 		LetGo();
 		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
+			if (Mode() == 3) Again();
 			Report(now);
 			// (Some may wait for room.)
 			const auto next = m_waiting.empty() && m_waiting_textures.empty() ? std::min(m_next_look, m_next_asking) : now + 20ms;
@@ -521,6 +531,22 @@ void HiddenAhead::Forget(std::map<uint64_t, Entry>::iterator entry) {
 	m_entries.erase(entry);
 }
 
+// (Value 3) All that is there let go, to be made again.
+void HiddenAhead::Again() {
+	if ((m_runs.empty() && m_textures.empty()) || !m_waiting.empty() || !m_waiting_textures.empty()) return;
+	for (const auto& [begin, run]: m_runs) m_buffers.GiveUp(*run, Unused);
+	for (const auto& [begin, texture]: m_textures) m_images.GiveUp(*texture, Unused);
+	m_runs.clear();
+	m_textures.clear();
+	for (auto& [object, entry]: m_entries) {
+		entry.asked.clear();
+		entry.asked_textures.clear();
+	}
+	ForgetShaders();
+	m_next_asking = {};
+	Choose(Clock::now(), true);
+}
+
 void HiddenAhead::ForgetAll() {
 	for (const auto& [begin, run]: m_runs) m_buffers.GiveUp(*run, Unused);
 	for (const auto& [begin, texture]: m_textures) m_images.GiveUp(*texture, Unused);
@@ -769,12 +795,14 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 			const LocalPlatform::GamePriority raised;
 			read = m_buffers.Watch(*run, from, from + size);
 		}
-		if (read) read = m_backing.Read(from, m_staging->Mapped().data() + m_staged, size);
+		auto* const to = m_staging->Mapped().data() + m_staged;
+		if (read) read = m_backing.Read(from, to, size);
 		if (!read) {
 			m_buffers.GiveUp(*run, Unused);
 			m_waiting.pop_front();
 			continue;
 		}
+		if (Mode() == 2) Prove(*run, from, to, size);
 		m_slices.push_back({run, run->copied, size, m_staged});
 		run->copied += size;
 		m_staged += (size + 255) & ~uint64_t {255};
@@ -838,6 +866,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			m_block.resize(BlockBytes);
 			read = m_backing.Read(from + at, m_block.data(), BlockBytes);
 			if (!read) break;
+			if (Mode() == 2) Prove(*texture, from + at, m_block.data(), BlockBytes);
 			copies.clear();
 			const auto& info = texture->info;
 			Ahead::UntileBlock(texture->surface, info.resources.levels, info.extent.width, info.extent.height, info.bytes_per_block,
@@ -881,6 +910,15 @@ void HiddenAhead::Submit() {
 	}
 	for (const auto& slice: m_image_slices)
 		d.vkCmdCopyBufferToImage(m_command, m_staging->Handle(), slice.image, VK_IMAGE_LAYOUT_GENERAL, 1, &slice.copy);
+	Finish();
+	if (Mode() == 2) Verify();
+}
+
+void HiddenAhead::Finish() {
+	const auto& d     = Vk();
+	const auto  check = [](VkResult result, const char* what) {
+        if (result != VK_SUCCESS) EXIT("hidden scenery ahead: %s failed: %d\n", what, static_cast<int>(result));
+	};
 	check(d.vkEndCommandBuffer(m_command), "end its commands");
 	const uint64_t                value = ++m_value;
 	VkTimelineSemaphoreSubmitInfo values {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
@@ -911,6 +949,77 @@ void HiddenAhead::Submit() {
 	}
 	m_reached.store(value, std::memory_order_release);
 	LiveCounters::Add(LiveCounters::HiddenAheadBatches);
+}
+
+// (Value 2) What the card has of this batch, copied back over the same engine, against the staging memory; a page's proof stays for
+// the take-over. A fault planted: a byte of every 50th copy is compared as another.
+void HiddenAhead::Verify() {
+	const auto& d = Vk();
+	if (m_back == nullptr)
+		m_back = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0, vk::BufferUsageFlagBits::eTransferDst, StagingBytes);
+	if (d.vkResetCommandBuffer(m_command, 0) != VK_SUCCESS) EXIT("hidden scenery ahead: reset its commands failed\n");
+	VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	if (d.vkBeginCommandBuffer(m_command, &begin) != VK_SUCCESS) EXIT("hidden scenery ahead: begin its commands failed\n");
+	for (const auto& slice: m_slices) {
+		const VkBufferCopy copy {slice.offset, slice.staged, slice.size};
+		d.vkCmdCopyBuffer(m_command, slice.run->buffer, m_back->Handle(), 1, &copy);
+	}
+	for (const auto& slice: m_image_slices)
+		d.vkCmdCopyImageToBuffer(m_command, slice.image, VK_IMAGE_LAYOUT_GENERAL, m_back->Handle(), 1, &slice.copy);
+	VkMemoryBarrier host {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+	host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+	d.vkCmdPipelineBarrier(m_command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, nullptr, 0, nullptr);
+	Finish();
+	m_back->Invalidate(0, m_back->Size());
+	const uint8_t *const back = m_back->Mapped().data(), *const staged = m_staging->Mapped().data();
+	static uint64_t      copies = 0;
+	const auto           alike  = [&](uint64_t at, uint64_t size) {
+        return std::memcmp(back + at, staged + at, size) == 0 && !(Fault() == 1 && ++copies % 50 == 0);
+	};
+	for (const auto& slice: m_slices) {
+		LiveCounters::Add(LiveCounters::HiddenAheadCompared);
+		if (!alike(slice.staged, slice.size)) NoteMismatch("a buffer read back", slice.run->begin + slice.offset, slice.size);
+	}
+	for (const auto& slice: m_image_slices) {
+		LiveCounters::Add(LiveCounters::HiddenAheadCompared);
+		const auto owner = std::ranges::find_if(m_filled, [&](const auto& texture) { return static_cast<VkImage>(texture->image.image) == slice.image; });
+		if (owner == m_filled.end()) continue;
+		const uint64_t bytes = (*owner)->info.bytes_per_block, columns = (slice.copy.imageExtent.width + 3) / 4;
+		bool           same = true;
+		for (uint64_t row = 0; row < (slice.copy.imageExtent.height + 3) / 4; ++row)
+			same &= alike(slice.copy.bufferOffset + row * slice.copy.bufferRowLength / 4 * bytes, columns * bytes);
+		if (!same) NoteMismatch("a level of an image read back", (*owner)->begin, slice.copy.imageSubresource.mipLevel);
+	}
+}
+
+int HiddenAhead::Fault() {
+	static const int fault = [] {
+		const char* const value = std::getenv("KYTY_HIDDEN_AHEAD_FAULT");
+		return value != nullptr ? std::atoi(value) : 0;
+	}();
+	return fault;
+}
+
+void HiddenAhead::NoteMismatch(const char* what, uint64_t address, uint64_t size) {
+	LiveCounters::Add(LiveCounters::HiddenAheadMismatch);
+	static std::atomic<uint32_t> reports {0};
+	if (reports.fetch_add(1, std::memory_order_relaxed) >= 16) return;
+	std::printf("Hidden scenery ahead: MISMATCH: %s: 0x%llx, 0x%llx\n", what, u(address), u(size));
+	std::fflush(stdout);
+}
+
+bool HiddenAhead::Proven(const Ahead::Piece& piece, uint64_t address, uint64_t size) {
+	std::array<uint8_t, PageSize> page;
+	bool                          same = true;
+	for (uint64_t at = address; at < address + size; at += PageSize) {
+		const uint64_t index = (at - piece.begin) / PageSize;
+		if (index >= piece.proof.size() || piece.proof[index] == 0) continue; // (copied before the value was set)
+		if (!LibKernel::Memory::TryReadBackingToHost(at, page.data(), PageSize)) continue;
+		same &= XXH3_64bits(page.data(), PageSize) == piece.proof[index];
+	}
+	return same;
 }
 
 // Nothing made for 2 s after something was: one line.
@@ -974,6 +1083,14 @@ BufferId BufferCache::AheadTake(HiddenAhead& ahead, uint64_t vaddr, uint64_t siz
 					if (!m_memory_tracker.IsRegionCpuModified(at, PageSize)) m_memory_tracker.MarkRegionAsCpuModified(at, PageSize);
 			});
 			pages = run.WrittenPages();
+			if (ahead.Mode() == 2) [[unlikely]] {
+				for (uint64_t at = run.begin; at < run.end; at += PageSize) {
+					if (run.WrittenSince(at) && HiddenAhead::Fault() != 2) continue;
+					// (A write since is the tracker's by now: it says so.)
+					if (!HiddenAhead::Proven(run, at, PageSize) && (HiddenAhead::Fault() == 2 || !m_memory_tracker.IsRegionCpuModified(at, PageSize)))
+						HiddenAhead::NoteMismatch("a buffer taken over", at, PageSize);
+				}
+			}
 			id    = m_slot_buffers.insert(m_graphics, m_scheduler, run.begin, run.Size(), run.buffer, run.allocation, run.address);
 			run.buffer = VK_NULL_HANDLE; // (the cache's now)
 			Register(id);
@@ -1069,6 +1186,15 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 				}
 			}
 			AdoptPages(image, clean);
+			if (ahead.Mode() == 2) [[unlikely]] {
+				// (A write to one of them waits for m_lock with its page protected, this thread's.)
+				for (const auto& [from, to]: clean)
+					if (!HiddenAhead::Proven(made, from, to - from)) HiddenAhead::NoteMismatch("an image taken over", from, to - from);
+				if (HiddenAhead::Fault() == 2)
+					made.ForEachWritten([&](uint64_t address, uint64_t bytes) {
+						if (!HiddenAhead::Proven(made, address, bytes)) HiddenAhead::NoteMismatch("an image's written page", address, bytes);
+					});
+			}
 			LiveCounters::Add(LiveCounters::HiddenAheadImageTaken);
 			if (image.IsCpuDirty()) LiveCounters::Add(LiveCounters::HiddenAheadImagePartly);
 		}
@@ -1082,6 +1208,7 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 		case Answer::None: break;
 	}
 	m_buffer_cache.NoteAhead(ns, answer == Answer::Taken);
+	LiveCounters::Add(LiveCounters::HiddenAheadImageTakeNs, ns);
 	return id;
 }
 

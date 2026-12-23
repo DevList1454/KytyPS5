@@ -611,7 +611,10 @@ enum Id : uint32_t {
 	HiddenAheadImageBytes, // ... their bytes copied
 	HiddenAheadImageTaken, // ... taken over at a first lookup
 	HiddenAheadImagePartly, // ... of those, with levels or pages left for that use's own upload
+	HiddenAheadImageTakeNs, // ... nanoseconds of the GPU thread for it (in hidden_ahead_take_ns too)
 	HiddenAheadImageMissed, // ... sampled textures' images the GPU thread made itself
+	HiddenAheadCompared, // ... KYTY_HIDDEN_AHEAD=2: copies read back and compared
+	HiddenAheadMismatch, // ... of them, or of what was taken over, that differ (must read 0)
 	HiddenAheadBatches, // ... copies on the copy engine (256 KB at most)
 	HiddenAheadReadUs, // ... microseconds of the helper reading the game's lists
 	HiddenAheadWorkUs, // ... and making buffers, its waits in between included
@@ -679,7 +682,8 @@ inline constexpr const char* Names[Count] = {
     "hidden_ahead_taken_bytes", "hidden_ahead_written_pages", "hidden_ahead_missed", "hidden_ahead_late",
     "hidden_ahead_busy", "hidden_ahead_refused", "hidden_ahead_take_ns", "hidden_ahead_calm_ns",
     "hidden_ahead_protects", "hidden_ahead_faults", "hidden_ahead_images", "hidden_ahead_image_bytes",
-    "hidden_ahead_image_taken", "hidden_ahead_image_partly", "hidden_ahead_image_missed", "hidden_ahead_batches",
+    "hidden_ahead_image_taken", "hidden_ahead_image_partly", "hidden_ahead_image_take_ns", "hidden_ahead_image_missed", "hidden_ahead_compared",
+    "hidden_ahead_mismatch", "hidden_ahead_batches",
     "hidden_ahead_read_us", "hidden_ahead_work_us", "shaders_ahead_lock_ns", "shaders_ahead_us",
     "plan_ahead_asked", "plan_ahead_ready", "plan_ahead_dropped", "plan_ahead_failed", "plan_ahead_let_go",
     "plan_ahead_refused", "plan_sync_unnamed", "plan_sync_unnamed_us", "plan_sync_waiting", "plan_sync_waiting_us",

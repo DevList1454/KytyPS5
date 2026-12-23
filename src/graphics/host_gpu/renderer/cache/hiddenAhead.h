@@ -28,6 +28,11 @@
 // a page mapped twice, a texture of another shape at that address. Textures are left alone where a T# isn't held whole (a card
 // that leaves their largest levels out, or holds a texture from its T#'s first level).
 //
+// Checks and tests. Value 2: every buffer and image is read back over the copy engine once it is filled and compared with what was
+// staged, and at its take-over the game's memory with what was copied, page by page (hidden_ahead_mismatch must read 0;
+// KYTY_HIDDEN_AHEAD_FAULT=1|2 plants a wrong byte in every 50th copy, or takes pages written since for clean: both must be caught).
+// Value 3, for a test of the frame rate: what is made is let go and made again without end.
+//
 // Which processor time. The helper runs below normal priority, off the GPU thread's core, and only while the weave's workers
 // have no parcel to make (Weave::WorkLeft), which it asks between two pieces of a batch. While it holds a lock another thread
 // may want, it runs at the priority of the game's threads.
@@ -125,6 +130,11 @@ public:
 	[[nodiscard]] Ahead::Table& Buffers() { return m_buffers; }
 	[[nodiscard]] Ahead::Table& Images() { return m_images; }
 	[[nodiscard]] static bool   SameTexture(const ImageInfo& a, const ImageInfo& b);
+	// (Value 2, the one who takes) Whether the game's memory still holds what was copied of [address, address + size), whole pages.
+	[[nodiscard]] static bool   Proven(const Ahead::Piece& piece, uint64_t address, uint64_t size);
+	static void                 NoteMismatch(const char* what, uint64_t address, uint64_t size);
+	[[nodiscard]] int64_t       Mode() const { return m_switch->load(std::memory_order_relaxed); }
+	[[nodiscard]] static int    Fault(); // (KYTY_HIDDEN_AHEAD_FAULT)
 	// The copy engine's timeline and the value it has reached: what waits on it sees every finished run's bytes.
 	[[nodiscard]] VkSemaphore Timeline() const { return m_semaphore; }
 	[[nodiscard]] uint64_t    Reached() const { return m_reached.load(std::memory_order_acquire); }
@@ -181,6 +191,9 @@ private:
 	void               LetGo();
 	[[nodiscard]] bool OpenLane();
 	void               Submit();
+	void               Finish();                      // the commands ended, submitted and waited for
+	void               Verify();                      // (value 2) this batch read back
+	void               Again();                       // (value 3)
 	void               Report(Clock::time_point now);
 	[[nodiscard]] bool Room(uint64_t bytes, Clock::time_point now);
 
@@ -229,7 +242,7 @@ private:
 	VkSemaphore             m_semaphore = VK_NULL_HANDLE;
 	uint64_t                m_value     = 0;
 	std::atomic<uint64_t>   m_reached {0};
-	std::unique_ptr<Buffer> m_staging;
+	std::unique_ptr<Buffer> m_staging, m_back; // (m_back: value 2's)
 	uint64_t                m_staged = 0, m_batch = 0; // this batch's bytes in it, padded, and its bytes
 	std::vector<Slice>      m_slices;
 	std::vector<ImageSlice> m_image_slices;
