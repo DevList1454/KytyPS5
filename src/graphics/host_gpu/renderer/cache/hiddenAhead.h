@@ -283,6 +283,7 @@ private:
 	uint64_t                                  m_pace_flip = 0; // Pace: the flip it looked at last, and what is left of the frames' share
 	uint32_t                                  m_pace_left = 0;
 	bool                                      m_paced     = false; // it said no since the last batch
+	bool                                      m_pace_spent = false; // its last yes came out of the share
 	uint64_t                                  m_usage = 0;
 	bool                                      m_short = false;
 	struct {

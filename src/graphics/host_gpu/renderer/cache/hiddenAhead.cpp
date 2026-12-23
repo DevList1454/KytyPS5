@@ -61,6 +61,7 @@ constexpr auto     SureAfter = 500ms, SureSoon = 20ms; // the second reading of 
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
 constexpr uint32_t PacePerFlip = 3;    // (protections)
+constexpr uint32_t PaceAtLimit = 24;   // (held at the frame limit)
 constexpr auto     NoFlips     = 50ms; // (without one the game loads, or waits)
 constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
 constexpr uint64_t TouchFlips  = 600;  // (a buffer nobody uses goes stale after 1,800, an image after 20 s)
@@ -228,7 +229,8 @@ void HiddenAhead::Main() {
 			if (Mode() == 3) Again();
 			Report(now);
 			// (Some may wait for room.)
-			const auto next = m_waiting.empty() && m_waiting_textures.empty() ? std::min(m_next_look, m_next_asking) : now + (m_paced ? 4ms : 20ms);
+			const bool more = !m_waiting.empty() || !m_waiting_textures.empty() || m_buffers.AnyGone() || m_images.AnyGone();
+			const auto next = more ? now + (m_paced ? 4ms : 20ms) : std::min(m_next_look, m_next_asking);
 			std::this_thread::sleep_for(std::clamp<Clock::duration>(next - Clock::now(), 1ms, LookEvery));
 		}
 	}
@@ -594,14 +596,16 @@ void HiddenAhead::ForgetAll() {
 bool HiddenAhead::Pace() {
 	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
 	if (flips != m_pace_flip) {
-		m_pace_left = static_cast<uint32_t>(std::min<uint64_t>(m_pace_left + (flips - m_pace_flip) * PacePerFlip, uint64_t {2} * PacePerFlip));
+		const uint64_t share = AtLimit(flips) ? PaceAtLimit : PacePerFlip;
+		m_pace_left          = static_cast<uint32_t>(std::min<uint64_t>(m_pace_left + (flips - m_pace_flip) * share, 2 * share));
 		m_pace_flip = flips;
 	}
-	if (m_pace_left != 0) {
+	m_pace_spent = m_pace_left != 0;
+	if (m_pace_spent) {
 		m_pace_left--;
 		return true;
 	}
-	if (m_again || flips == 0 || AtLimit(flips)) return true;
+	if (m_again || flips == 0) return true;
 	const auto last = LiveControl::g_flip_times[(flips - 1) % LiveControl::FlipTimes].load(std::memory_order_relaxed);
 	if (Clock::now().time_since_epoch() - std::chrono::nanoseconds(last) > NoFlips) return true;
 	m_paced = true;
@@ -613,9 +617,11 @@ void HiddenAhead::LetGo(bool all) {
 	m_graphics.FreeAheadImages();
 	while ((m_buffers.AnyGone() || m_images.AnyGone()) && (all || Pace())) {
 		std::shared_ptr<Ahead::Piece> buffer, image;
-		buffer = m_buffers.TakeGone();
-		if (buffer == nullptr) image = m_images.TakeGone();
+		bool                          watched = false;
+		buffer = m_buffers.TakeGone(watched);
+		if (buffer == nullptr) image = m_images.TakeGone(watched);
 		if (buffer == nullptr && image == nullptr) return;
+		if (!watched && m_pace_spent) m_pace_left++; // (its watch had ended, with its mapping mostly: no protection now)
 		if (buffer != nullptr) {
 			auto& run = static_cast<Run&>(*buffer);
 			if (const auto known = m_runs.find(run.begin); known != m_runs.end() && known->second == buffer) m_runs.erase(known);

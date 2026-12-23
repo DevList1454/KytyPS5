@@ -121,7 +121,7 @@ public:
 	bool Refill(Piece& piece);
 	void GiveUp(Piece& piece, uint8_t why);
 	// A piece nobody will take, out of the table and unwatched: what was made of it is the caller's to let go. Null: none.
-	std::shared_ptr<Piece> TakeGone();
+	std::shared_ptr<Piece> TakeGone(bool& watched); // (watched: pages of it were still)
 	[[nodiscard]] bool     AnyGone() const { return m_gone_count.load(std::memory_order_acquire) != 0; }
 
 	// --- Any thread ---

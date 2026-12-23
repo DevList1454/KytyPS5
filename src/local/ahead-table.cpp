@@ -155,13 +155,15 @@ void Table::Drop(Piece& piece) {
 	m_gone_count.fetch_add(1, std::memory_order_acq_rel);
 }
 
-std::shared_ptr<Piece> Table::TakeGone() {
+std::shared_ptr<Piece> Table::TakeGone(bool& watched) {
 	const std::lock_guard lock(m_mutex);
 	if (m_gone.empty()) return nullptr;
 	const auto at = m_pieces.find(m_gone.back());
 	m_gone.pop_back();
 	m_gone_count.fetch_sub(1, std::memory_order_acq_rel);
 	auto piece = std::move(at->second); // (a Gone piece leaves the table here alone)
+	watched    = false;
+	piece->ForEachWatched([&](uint64_t, uint64_t) { watched = true; });
 	Release(*piece);
 	piece->m_in = false;
 	m_pieces.erase(at);
