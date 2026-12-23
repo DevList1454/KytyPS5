@@ -453,14 +453,17 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 		SectionLists::Texture read;
 		uint32_t              first   = 0;
 		auto                  texture = std::make_shared<Texture>();
-		if (!reader.ReadTexture(object, read) || (read.descriptor[0] | (read.descriptor[1] & 0xffu)) == 0) { // (not made up by the game yet)
+		// (Not made up by the game yet: unreadable, without an address, or its first level above its last.)
+		if (!reader.ReadTexture(object, read) || (read.descriptor[0] | (read.descriptor[1] & 0xffu)) == 0 ||
+		    (read.descriptor[3] >> 12u & 15u) > (read.descriptor[3] >> 16u & 15u)) {
 			Tell(true, Why::Unread);
 			Refuse(object);
 			continue;
 		}
 		if (!AheadTextureInfo(m_graphics, read.descriptor, texture->info, texture->surface, first)) {
-			// (Of a kind that isn't made here, or read as the game wrote it: the same words twice are final.)
-			if (std::exchange(m_later[object].words, read.descriptor) != read.descriptor) Refuse(object);
+			// (Of a kind that isn't made here, or read as the game wrote it: the same words half a second later are final.)
+			auto& later = m_later[object];
+			if (std::exchange(later.words, read.descriptor) != read.descriptor || Clock::now() < later.at) Refuse(object);
 			continue;
 		}
 		if (texture->info.data.size > PoolBlock) { // (nor one larger than a block of its memory)
