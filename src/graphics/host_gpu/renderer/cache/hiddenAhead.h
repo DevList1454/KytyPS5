@@ -55,7 +55,7 @@
 // that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 1 GiB
 // under the line where the caches' collectors begin to take things, whose work is the GPU thread's: a hall's frame alone can ask for half
 // of that. A 16 GB card leaves about 4 GiB under the line there in play. Within 768 MiB of it the farthest go again, before a collector
-// starts; past it all goes, the images first, 24 protections a frame. A buffer, small beside them, needs 256 MiB (512 once it was short). Where a T# isn't held whole (12 GB cards and less) buffers
+// starts; past it all goes, the images first, 24 protections a frame (those of two at most). A buffer, small beside them, needs 256 MiB (512 once it was short). Where a T# isn't held whole (12 GB cards and less) buffers
 // alone are made, as long as they fit under the same line.
 #include "ahead-table.h"
 #include "common/slotVector.h"
@@ -238,7 +238,7 @@ private:
 	void               ForgetShaders();
 	void               FollowLevels();              // the textures whose further levels came in meanwhile
 	void               AskAgain(Clock::time_point now);
-	void               Refuse(uint64_t object, Ahead::Why why); // a texture not made, or given up: asked for again later
+	void               Refuse(uint64_t object);   // a texture not made, or given up: asked for again later
 	void               Tell(bool image, Ahead::Why why); // (for the log: one not made, or given up)
 	bool               Make(Clock::time_point now); // one batch; false: nothing to do
 	void               StageRuns(Clock::time_point now);
@@ -297,8 +297,8 @@ private:
 	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {}, m_reported {}, m_next_levels {};
 	bool                                      m_lost  = false; // something is to be made again: a choice without a step taken
 	struct Later {
-		Clock::time_point at {};
-		uint32_t          tries = 0;
+		Clock::time_point       at {};
+		std::array<uint32_t, 8> words {}; // (its T# as it was found to be of a kind that isn't made here)
 	};
 	std::map<uint64_t, Later>                 m_later;           // the textures' objects that couldn't be made: when they are asked for again
 	bool                                      m_refused = false; // (runs that couldn't be made: with the next look for what was lost)

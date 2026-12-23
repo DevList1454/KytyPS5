@@ -73,7 +73,7 @@ constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} 
 constexpr uint64_t ImagesLeft = uint64_t {1024} << 20u, ImagesGiven = uint64_t {768} << 20u; // (under the line, for images: made; given back)
 constexpr uint64_t UndrawnImages = uint64_t {2048} << 20u; // (at most, of images nobody has drawn)
 constexpr uint64_t PoolBlock = uint64_t {64} << 20u;       // (the helper's memory, a block at a time: 2.5 ms of its own)
-constexpr auto     LaterFirst = 250ms, LaterMost = 8000ms; // (what couldn't be made: asked for again after the first, twice as long each time)
+constexpr auto     AskLater = 500ms;                       // (what couldn't be made is asked for again)
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
 
 // The driver's own functions: the recording layer's stand in the default dispatcher.
@@ -452,10 +452,15 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 		uint32_t              first   = 0;
 		auto                  texture = std::make_shared<Texture>();
 		if (!reader.ReadTexture(object, read) || (read.descriptor[0] | (read.descriptor[1] & 0xffu)) == 0) { // (not made up by the game yet)
-			Refuse(object, Why::Unread);
+			Tell(true, Why::Unread);
+			Refuse(object);
 			continue;
 		}
-		if (!AheadTextureInfo(m_graphics, read.descriptor, texture->info, texture->surface, first)) continue; // (of a kind that isn't made here)
+		if (!AheadTextureInfo(m_graphics, read.descriptor, texture->info, texture->surface, first)) {
+			// (Of a kind that isn't made here, or read as the game wrote it: the same words twice are final.)
+			if (std::exchange(m_later[object].words, read.descriptor) != read.descriptor) Refuse(object);
+			continue;
+		}
 		if (texture->info.data.size > PoolBlock) { // (nor one larger than a block of its memory)
 			Tell(true, Why::NoMemory);
 			continue;
@@ -595,7 +600,7 @@ void HiddenAhead::FollowLevels() {
 		uint32_t              first = 0;
 		if (!reader.ReadTexture(texture->object, read) || !AheadTextureInfo(m_graphics, read.descriptor, info, surface, first) ||
 		    !SameTexture(info, texture->info)) { // (gone, or another by now)
-			Refuse(texture->object, Why::Different);
+			Refuse(texture->object);
 			m_images.GiveUp(*texture, Why::Unwanted);
 			at = m_textures.erase(at);
 			continue;
@@ -628,12 +633,8 @@ void HiddenAhead::Tell(bool image, Why why) {
 	m_told.why[image ? 1 : 0][static_cast<size_t>(why)]++;
 }
 
-void HiddenAhead::Refuse(uint64_t object, Why why) {
-	auto& later = m_later[object];
-	// (One given up for the room it took isn't at fault.)
-	if (why == Why::Displaced) later.tries = 0;
-	later.at    = Clock::now() + std::min<Clock::duration>(LaterFirst * (uint32_t {1} << later.tries), LaterMost);
-	later.tries = std::min(later.tries + 1, 5u);
+void HiddenAhead::Refuse(uint64_t object) {
+	m_later[object].at = Clock::now() + AskLater;
 	for (auto& [package, entry]: m_entries)
 		if (entry.asked_textures.contains(object)) entry.again.insert(object);
 }
@@ -773,7 +774,7 @@ void HiddenAhead::LetGo(bool all) {
 		} else {
 			auto& texture = static_cast<Texture&>(*image);
 			if (const auto known = m_textures.find(texture.begin); known != m_textures.end() && known->second == image) {
-				Refuse(texture.object, texture.why);
+				Refuse(texture.object);
 				m_textures.erase(known);
 			}
 			if (texture.image.image) vmaDestroyImage(m_graphics.allocator, texture.image.image, texture.image.allocation);
@@ -1060,7 +1061,7 @@ std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point
 // meanwhile, the rest of its levels is the texture cache's.
 void HiddenAhead::StageTextures(Clock::time_point now) {
 	std::vector<Ahead::LevelCopy> copies;
-	while (m_batch < BatchBytes) {
+	while (m_batch < BatchBytes && Quiet()) {
 		const auto texture = NextTexture(now);
 		if (texture == nullptr || !Pace()) return;
 		const auto done = [&] {
@@ -1086,7 +1087,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			const bool alone = Alone(texture->begin, texture->wanted);
 			if (!alone || !m_images.Add(texture)) {
 				Tell(true, alone ? Why::InTheWay : Mapped(texture->begin, texture->wanted) ? Why::Shared : Why::NotThere);
-				Refuse(texture->object, Why::NotThere);
+				Refuse(texture->object);
 				m_textures.erase(known);
 				unmade();
 				continue;
@@ -1145,7 +1146,6 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			continue;
 		}
 		if (texture->copied >= texture->wanted) done();
-		if (!Quiet()) return;
 	}
 }
 
