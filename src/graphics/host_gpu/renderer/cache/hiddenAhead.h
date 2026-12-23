@@ -294,7 +294,7 @@ private:
 	std::map<uint64_t, std::shared_ptr<Texture>> m_textures; // every texture not let go, by its address
 	std::deque<std::shared_ptr<Texture>>      m_waiting_textures;
 	bool                                      m_textures_on = false; // (this card's copy queue takes them)
-	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {}, m_next_levels {};
+	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {}, m_reported {}, m_next_levels {};
 	bool                                      m_lost  = false; // something is to be made again: a choice without a step taken
 	struct Later {
 		Clock::time_point at {};

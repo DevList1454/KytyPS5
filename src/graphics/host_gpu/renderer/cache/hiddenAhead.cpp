@@ -59,7 +59,7 @@ constexpr size_t   BatchSlices  = 64;
 constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
 constexpr auto     LookEvery = 100ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 250ms;
 constexpr auto     AskEvery = 10s; // (the shaders of all that is hidden, from the first; a plan nobody uses is swept out after 30 s)
-constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's lock is held for some 5 us
+constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's lock is held for some 5 us (the first ones longer: cold)
 constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
@@ -1278,9 +1278,15 @@ bool HiddenAhead::Proven(const Ahead::Piece& piece, uint64_t address, uint64_t s
 	return same;
 }
 
-// Nothing made for 2 s after something was: one line.
+// Nothing made for 2 s after something was: one line. And one every 30 s at most where nothing could be made.
 void HiddenAhead::Report(Clock::time_point now) {
-	if (m_told.runs + m_told.textures + m_told.shaders == 0 || m_last_work == Clock::time_point {} || now < m_last_work + 2s) return;
+	if (m_told.runs + m_told.textures + m_told.shaders == 0) {
+		const auto none = [](const auto& kind) { return std::ranges::all_of(kind, [](uint64_t count) { return count == 0; }); };
+		if (now < m_reported + 30s || std::ranges::all_of(m_told.why, none)) return;
+	} else if (m_last_work == Clock::time_point {} || now < m_last_work + 2s) {
+		return;
+	}
+	m_reported = now;
 	size_t hidden = 0;
 	for (const auto& [object, entry]: m_entries) hidden += entry.sure ? 1 : 0;
 	// (Why each thing wasn't made, or was given up; one asked for again counts each time.)
