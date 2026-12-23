@@ -364,18 +364,34 @@ void Reader::Mark(const View& view, Marks& marks) const {
 	marks.marks.clear();
 	marks.scale = view.scale;
 	const std::array<double, 4> x {view.eye[0], view.eye[1], view.eye[2], static_cast<double>(view.scale) * view.scale};
-	const size_t                step = std::max<size_t>(1, view.agree / Marks::Most);
-	size_t                      n    = 0;
-	for (const auto& s: m_seen) {
-		if (!Agrees(s, x) || n++ % step != 0 || marks.marks.size() == Marks::Most) continue;
-		marks.marks.push_back({s.object, s.package,
-		                       {{static_cast<float>(s.at[0]), static_cast<float>(s.at[1]), static_cast<float>(s.at[2])}, static_cast<float>(s.radius)},
-		                       static_cast<float>(view.scale * s.radius / s.size)});
+	// (A step across the line to an object hardly changes how far it is: some of them lie as nearly as any along each of four directions on
+	// the ground, and some up or down.)
+	constexpr double                                    Half = 0.70710678;
+	constexpr std::array<std::pair<std::array<double, 3>, size_t>, 5> Along {{{{1, 0, 0}, 5}, {{Half, 0, Half}, 5}, {{0, 0, 1}, 5}, {{Half, 0, -Half}, 5}, {{0, 1, 0}, 4}}};
+	static_assert(5 * 4 + 4 == Marks::Most);
+	for (const auto& [axis, count]: Along) {
+		for (size_t n = 0; n < count; ++n) {
+			const Seen* best  = nullptr;
+			double      along = 0.0;
+			for (const auto& s: m_seen) {
+				const double d = view.scale * s.radius / s.size;
+				const double a = std::abs((s.at[0] - x[0]) * axis[0] + (s.at[1] - x[1]) * axis[1] + (s.at[2] - x[2]) * axis[2]) / d;
+				if (a <= along || !Agrees(s, x) ||
+				    std::any_of(marks.marks.begin(), marks.marks.end(), [&](const Marks::Mark& m) { return m.object == s.object; }))
+					continue;
+				best = &s, along = a;
+			}
+			if (best == nullptr) break;
+			marks.marks.push_back({best->object, best->package,
+			                       {{static_cast<float>(best->at[0]), static_cast<float>(best->at[1]), static_cast<float>(best->at[2])},
+			                        static_cast<float>(best->radius)},
+			                       static_cast<float>(view.scale * best->radius / best->size)});
+		}
 	}
 }
 
 bool Reader::Still(const World& world, const Marks& marks) {
-	constexpr float  Moved = 0.25f;
+	constexpr float  Moved = 0.15f;
 	constexpr size_t Least = 8;
 	size_t           there = 0, moved = 0;
 	for (const auto& mark: marks.marks) {

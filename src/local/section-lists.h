@@ -199,9 +199,9 @@ public:
 	[[nodiscard]] bool ReadContents(uint64_t part, Contents& contents);
 	// The view from the sizes stored in the objects of the parts shown now. False: too few, or they don't agree.
 	[[nodiscard]] bool Fit(const World& world, View& view);
-	// Of the objects of the last Fit, which gave `view`: some that agree with it, from all over its lists.
+	// Of the objects of the last Fit, which gave `view`: some that agree with it, on all sides of it.
 	void               Mark(const View& view, Marks& marks) const;
-	// Whether the view stands within some 0.25 m of where they were noted, by their sizes as the game stores them now (each frame, for
+	// Whether the view stands within some 0.3 m of where they were noted, by their sizes as the game stores them now (each frame, for
 	// those it draws: one whose package isn't shown any more keeps an old one, and says nothing): two short reads of each, in place of
 	// every shown object's record, whose lines the game's threads write.
 	[[nodiscard]] bool Still(const World& world, const Marks& marks);
