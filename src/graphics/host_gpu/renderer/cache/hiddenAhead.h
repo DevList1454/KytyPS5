@@ -45,9 +45,11 @@
 // of it waiting, the GPU thread's too (on Windows it reads there only what the game's own view can't show it). Below it, on a PC whose processors are busy, it would be put aside holding that for some 15 ms.
 // How many protections. Each changes the page tables of a process whose other threads run (the game's and the emulator's own are some
 // 900 a frame at the Inner Ward). While the game runs below its limit the helper makes, or ends, at most three a frame (Pace): a
-// zone's 2,300 buffers take some 10 s then, the nearest first. Not so held at the limit, where frames have time to spare, while
-// nothing is shown (a level loading), or while scenery is on its way to be shown at once: its first use would make them all in one
-// frame.
+// zone's 2,300 buffers take some 10 s then, the nearest first. Held at the limit, where frames have time to spare, it is 24, and
+// without a cap while nothing is shown (a level loading).
+//
+// What it can't help: a section the game loads to show at once. The game fills its lists as it creates it, in the last 40 ms before
+// its first draw (38 before, one of its 25 technique sets was there), and hides it for no frame: it is met as shown, and left alone.
 // Which video memory. An image is made at its full size, though the game has loaded its small levels alone: the 500 round that hall
 // take 1.7 GB for 230 MB of bytes, the nearest 270 of them, with nearly all it needs, 0.95. So the nearest first, and at most 1.25 GiB
 // that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 256 MiB
@@ -174,7 +176,7 @@ private:
 		HiddenAhead& owner;
 		uint32_t     reads = 0; // since the workers were asked after
 	};
-	// A package that is hidden, or about to be shown: what its lists hold, once they read the same twice.
+	// A package that is hidden, or was: what its lists hold, once they read the same twice.
 	struct Entry {
 		SectionLists::Package             package;
 		SectionLists::Contents            contents;
@@ -290,7 +292,6 @@ private:
 	std::deque<std::shared_ptr<Texture>>      m_waiting_textures;
 	bool                                      m_textures_on = false; // (this card's copy queue takes them)
 	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {}, m_next_levels {};
-	bool                                      m_again = false; // a package is on its way: looked at sooner
 	bool                                      m_lost  = false; // something is to be made again: a choice without a step taken
 	bool                                      m_refused = false; // (runs that couldn't be made: with the next look for what was lost)
 	Clock::time_point                         m_next_lost {};

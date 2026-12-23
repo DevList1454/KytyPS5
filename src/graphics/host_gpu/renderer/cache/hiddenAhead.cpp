@@ -56,10 +56,10 @@ constexpr uint64_t PieceBytes   = 64 * 1024;        // read between two question
 constexpr uint64_t StagingBytes = 512 * 1024;       // (a batch and its slices' padding)
 constexpr size_t   BatchSlices  = 64;
 constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
-constexpr auto     LookEvery = 100ms, LookSoon = 10ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 500ms;
+constexpr auto     LookEvery = 100ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 500ms;
 constexpr auto     AskEvery = 10s; // (the shaders of all that is hidden, from the first; a plan nobody uses is swept out after 30 s)
 constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's lock is held for some 5 us
-constexpr auto     SureAfter = 500ms, SureSoon = 20ms; // the second reading of a package's lists, hidden or being shown
+constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
 constexpr uint32_t PacePerFlip = 3;    // (protections)
@@ -251,7 +251,7 @@ void HiddenAhead::Main() {
 		}
 		if (now >= m_next_look) {
 			Look(now);
-			m_next_look = now + (m_again ? LookSoon : LookEvery);
+			m_next_look = now + LookEvery;
 			LiveCounters::Add(LiveCounters::HiddenAheadReadUs, Us(Clock::now() - now));
 		}
 		LetGo(critical);
@@ -268,10 +268,9 @@ void HiddenAhead::Main() {
 	LetGo(true);
 }
 
-// The packages' states, and the lists of those hidden or on their way; each second what of them would be seen from here.
+// The packages' states, and the lists of those hidden; each second what of them would be seen from here.
 void HiddenAhead::Look(Clock::time_point now) {
 	SectionLists::Reader reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
-	m_again = false;
 	if (!reader.ReadWorld(m_manager, m_world)) {
 		// (The world gone, or in the middle of a change: read again at the next look.)
 		uint64_t vtable = 0;
@@ -283,13 +282,9 @@ void HiddenAhead::Look(Clock::time_point now) {
 	bool               sure = false;
 	for (const auto& package: m_world.packages) {
 		const bool hidden = package.state == State::Hidden && package.target == State::Hidden;
-		// (Loaded only now, to be shown at once: some 0.1 s are left.)
-		const bool coming = package.target == State::Shown && (package.state == State::Loading || package.state == State::Loaded ||
-		                                                       package.state == State::Creating);
 		const bool shown = package.state == State::Shown || package.state == State::FadingIn;
-		m_again |= coming;
 		const auto known = m_entries.find(package.object);
-		if (package.part == 0 || !(hidden || shown || (coming && package.state != State::Loading))) continue;
+		if (package.part == 0 || !(hidden || shown)) continue;
 		if (shown && known == m_entries.end()) continue; // (shown before it was met: its first uses are over)
 		there.insert(package.object);
 		auto& entry = known != m_entries.end() ? known->second : m_entries[package.object];
@@ -300,7 +295,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 			continue;
 		}
 		entry.shown = {};
-		if (entry.sure || now < entry.read + (coming ? SureSoon : SureAfter)) continue;
+		if (entry.sure || now < entry.read + SureAfter) continue;
 		SectionLists::Contents contents;
 		if (!Quiet() || !reader.ReadContents(package.part, contents)) continue;
 		entry.sure = entry.read != Clock::time_point {} && contents == entry.contents;
@@ -714,7 +709,7 @@ bool HiddenAhead::Pace() {
 		m_pace_left--;
 		return true;
 	}
-	if (m_again || flips == 0) return true;
+	if (flips == 0) return true;
 	const auto last = LiveControl::g_flip_times[(flips - 1) % LiveControl::FlipTimes].load(std::memory_order_relaxed);
 	if (Clock::now().time_since_epoch() - std::chrono::nanoseconds(last) > NoFlips) return true;
 	m_paced = true;
