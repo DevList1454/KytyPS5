@@ -89,6 +89,7 @@ public:
 	[[nodiscard]] bool WaitWork();
 	void               DoWaitWork();
 	[[nodiscard]] bool BlockedWork();
+	bool               m_blocked_slice = false; // (a take-over was BlockedWork's last answer)
 	void               DoBlockedWork();
 	void               ServiceFreedReadback();
 	// upload_at_copy: from the streamer's thread, right after its copy into [vaddr, vaddr + size): the GPU thread uploads

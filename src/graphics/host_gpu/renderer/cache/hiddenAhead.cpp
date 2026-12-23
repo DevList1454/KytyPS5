@@ -1430,8 +1430,11 @@ void GpuResourceManager::DoWaitWork() {
 	if (FreedReadbackReady()) ServiceFreedReadback();
 	else if (HiddenAhead::HeldReady()) m_hidden_ahead.TakeHeld();
 }
+// (One slice, then the wait as ever: only after it the thread looks again whether a blocked front may go on.)
 bool GpuResourceManager::BlockedWork() {
-	return m_scheduler.FlushPending() || HiddenAhead::HeldReady();
+	if (m_scheduler.FlushPending()) return true;
+	m_blocked_slice = !m_blocked_slice && HiddenAhead::HeldReady();
+	return m_blocked_slice;
 }
 void GpuResourceManager::DoBlockedWork() {
 	if (m_scheduler.FlushPending()) m_scheduler.FlushDeferred();
