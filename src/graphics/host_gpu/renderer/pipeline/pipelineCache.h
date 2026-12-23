@@ -416,6 +416,7 @@ public:
 	// wasn't there, room comes where there was none, or a switch is set; and whether the PC's memory is short now, or no longer. Both
 	// without the lock: the helper asks the same names again only then.
 	[[nodiscard]] uint64_t AheadNews() const noexcept;
+	void                   NoteAheadFailed() noexcept; // (news too: the helper did a job in vain, whose place may go to another)
 	[[nodiscard]] bool     AheadRoomMoved() const;
 	// The session's numbers in the log (shader prefetch, unoptimized first builds, shader plans), once: at the window's
 	// close, before the process may end without this cache's destructor.

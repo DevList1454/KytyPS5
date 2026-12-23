@@ -580,6 +580,7 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 			lane.pop_front();
 			if (job->Now() == ShaderAhead::Job::Queued) m_told.shaders++;
 			job->Do();
+			if (job->Now() == ShaderAhead::Job::Failed) pipelines->NoteAheadFailed();
 			LiveCounters::Add(LiveCounters::ShadersAheadUs, Us(Clock::now() - now));
 			m_last_work = now;
 			return true;

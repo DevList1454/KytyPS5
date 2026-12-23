@@ -1036,8 +1036,17 @@ struct PipelineCache::ProgramCache {
 	// (PipelineCache::AheadNews: moved under the lock, or by a worker; read without it.) `ahead_turned`: a plan was turned down for want of room.
 	mutable std::atomic<uint64_t>                   ahead_news {1};
 	bool                                            ahead_turned = false;
-	std::unordered_set<uint64_t>                    named_hashes; // the shaders the last asking named, and that asking
+	// The shaders the last asking named, and that asking: a bit each by the top of their hashes. (One that shares its bit with a named one counts
+	// as named: an asking for nothing, now and then.)
+	std::vector<uint64_t>                           named_bits;
 	uint32_t                                        named_asking = 0;
+	void NameHash(uint64_t hash, uint32_t asking) {
+		if (std::exchange(named_asking, asking) != asking) named_bits.assign(1024, 0);
+		named_bits[hash >> 54u] |= uint64_t {1} << (hash >> 48u & 63u);
+	}
+	[[nodiscard]] bool NamedLast(uint64_t hash) const {
+		return !named_bits.empty() && (named_bits[hash >> 54u] >> (hash >> 48u & 63u) & 1u) != 0;
+	}
 	void AheadNew() const noexcept { ahead_news.fetch_add(1, std::memory_order_release); }
 	void AheadRoomMade() {
 		if (std::exchange(ahead_turned, false)) AheadNew();
@@ -1047,7 +1056,7 @@ struct PipelineCache::ProgramCache {
 	void NoteProgram(const ProgramKey& key, SourceEntry& source) {
 		if (!plans_by_hash) return;
 		by_hash.emplace(key.hash, &source);
-		source.plan_named |= named_hashes.contains(key.hash);
+		source.plan_named |= NamedLast(key.hash);
 	}
 	void UnnoteProgram(const ProgramKey& key, const SourceEntry& source) {
 		const auto [first, last] = by_hash.equal_range(key.hash);
@@ -1179,6 +1188,7 @@ struct PipelineCache::ProgramCache {
 		// erase.)
 		const auto relist = [this](SourceEntry& entry) {
 			entry.plan_loading = false;
+			ahead_news.fetch_add(static_cast<uint64_t>(entry.plan_named), std::memory_order_release); // (an asking passed it over as loading)
 			if (!entry.plan_out || entry.plan_listed) return;
 			ListOut(entry);
 		};
@@ -1831,7 +1841,10 @@ struct PipelineCache::ProgramCache {
 	}
 	// A recorded input's translation offered to the pipelines recorded of it (before its group is done, or its worker goes on).
 	void OfferPiece(const Prefetch::Group& group) const {
-		AheadNew(); // (its plan too: PublishPlan, just before)
+		const struct News { // (once it is offered; its plan is there too: PublishPlan, just before)
+			const ProgramCache& cache;
+			~News() { cache.AheadNew(); }
+		} news {*this};
 		auto* const pipelines = RecordedPipelines();
 		if (pipelines == nullptr || !group.piece || group.unwritten || group.modules.size() != 1 ||
 		    !pipelines->Wants(group.form, group.push_cursor))
@@ -3155,8 +3168,7 @@ struct PipelineCache::ProgramCache {
 	// plan in memory now may be swept out before its draw.
 	void AskPlans(uint64_t hash, bool shown, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs) {
 		if (hash == 0 || !plans_by_hash) return;
-		if (std::exchange(named_asking, asking) != asking) named_hashes.clear();
-		named_hashes.insert(hash);
+		NameHash(hash, asking);
 		const auto room = [this] {
 			if (sources_ahead.size() + named_plans.size() < MaxPlansAhead) return true;
 			ahead_turned = true;
@@ -5402,6 +5414,10 @@ bool PipelineCache::AheadRoom(bool had) {
 uint64_t PipelineCache::AheadNews() const noexcept {
 	const uint64_t switches = (PlanAheadOn() ? 4u : 0u) | static_cast<uint64_t>(PipelineAheadMode() & 3);
 	return m_program_cache->ahead_news.load(std::memory_order_acquire) << 3u | switches;
+}
+
+void PipelineCache::NoteAheadFailed() noexcept {
+	m_program_cache->AheadNew();
 }
 
 bool PipelineCache::AheadRoomMoved() const {
