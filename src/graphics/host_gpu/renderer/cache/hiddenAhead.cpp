@@ -914,7 +914,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			}
 			m_filled.push_back(texture);
 		}
-		const uint64_t size = std::min(texture->wanted - texture->copied, BatchBytes - m_batch), from = texture->begin + texture->copied;
+		const uint64_t size = std::min(texture->wanted - texture->copied, (BatchBytes - m_batch + BlockBytes - 1) & ~(BlockBytes - 1)), from = texture->begin + texture->copied;
 		bool           read = m_images.Watch(*texture, from, from + size);
 		for (uint64_t at = 0; read && at < size; at += BlockBytes) {
 			m_block.resize(BlockBytes);
