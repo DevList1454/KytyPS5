@@ -268,7 +268,7 @@ void HiddenAhead::Main() {
 		if (!Quiet()) break;
 		const auto now = Clock::now();
 		// (At the collector's critical level what nobody uses goes first; nothing is made for a while.)
-		const bool any = !m_runs.empty() || !m_textures.empty();
+		const bool any = !m_runs.empty() || !m_textures.empty() || !m_waiting.empty() || !m_waiting_textures.empty();
 		if (any) Usage();
 		const uint64_t line     = any ? Line() : UINT64_MAX;
 		const bool     critical = m_usage >= line;
@@ -343,7 +343,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 		if (over || entry->second.met != m_looks) Forget(entry);
 	}
 	if (sure || now >= m_next_choice) Choose(now, sure);
-	m_turns = m_waiting.empty() && m_waiting_textures.empty();
+	m_turns = m_waiting.empty() && (m_waiting_textures.empty() || m_full);
 	if (now >= m_next_lost) {
 		m_next_lost = now + LostEvery;
 		FindLost();
@@ -950,14 +950,18 @@ void HiddenAhead::Usage() {
 // Whether the textures that wait have no room yet (NextTexture's rules, by that figure and with some to spare: two figures a little apart must
 // not have the other one asked for again and again).
 bool HiddenAhead::StillFull() const {
-	const uint64_t line = Line();
+	const Texture* nearest = nullptr; // (of those without an image: none goes before it)
 	for (const auto& texture: m_waiting_textures) {
 		const auto known = m_textures.find(texture->begin);
-		if (texture->begun || known == m_textures.end() || known->second != texture || texture->copied >= texture->wanted) return false;
-		return Undrawn() + texture->Size() > UndrawnImages || m_usage >= line ||
-		       line - m_usage < texture->Size() + ImagesLeft + RoomAgain; // (the nearest: none goes before it)
+		if (texture->begun || known == m_textures.end() || known->second != texture || texture->copied >= texture->wanted)
+			return false; // (a further level of one that has its image, or one to leave the queue: no room is needed)
+		if (nearest == nullptr) nearest = texture.get();
 	}
-	return false;
+	if (nearest == nullptr) return false;
+	constexpr uint64_t Apart = uint64_t {16} << 20u;
+	const uint64_t     line  = Line();
+	return Undrawn() + nearest->Size() > UndrawnImages || m_usage >= line ||
+	       line - m_usage < nearest->Size() + ImagesLeft - RoomLeft + RoomAgain + Apart;
 }
 
 // (Before something is made: the figure of this moment. Where nothing is shown, as a level loads, no flip brings one.)
