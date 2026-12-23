@@ -44,7 +44,7 @@
 // it does holds something others wait for, a lock, or (as it copies a thing's bytes) the slot of a reader of the memory's second view,
 // which keeps every writer of it waiting, the GPU thread's too. Below it, on a PC whose processors are busy, it would be put aside holding
 // that for some 15 ms. The lists it reads in a way nobody waits for (ReadLists). So at rest, when it looks at them and does nothing else, it
-// holds nothing at all. Its processor it gives up every 15 us or so of such a look (Backing::Turn), for whoever is ready for it: on a PC with
+// holds nothing at all. Its processor it gives up every 7 us or so of such a look (HiddenAhead::Turn), for whoever is ready for it: on a PC with
 // none to spare a thread whose turn it takes waits that long, not for a whole look. (A lower priority instead would leave it without a
 // processor there for seconds, and so would giving it up as it reads what is new: nothing would be ready.)
 // How many protections. Each changes the page tables of a process whose other threads run (the game's and the emulator's own are some
@@ -190,8 +190,6 @@ private:
 		bool         Read(uint64_t address, void* data, uint64_t size) override;
 		HiddenAhead& owner;
 		uint32_t     reads = 0; // since the workers were asked after
-		static constexpr uint32_t Turn = 96; // (reads, some 150 ns each, between two yields)
-		bool                      turns = true; // (what stands is looked at again: it can wait)
 	};
 	// A package that is hidden, or was: what its lists hold, once they read the same twice.
 	struct Entry {
@@ -246,6 +244,7 @@ private:
 
 	void Main();
 	[[nodiscard]] bool Quiet(); // waits until the workers have nothing to do; false: stopping
+	void               Turn();  // the processor given up, if this look has had it for 7 us
 	void               Look(Clock::time_point now);
 	void               Forget(std::map<uint64_t, Entry>::iterator entry);
 	void               ForgetAll();
@@ -311,6 +310,8 @@ private:
 	uint64_t                                  m_manager = 0;
 	std::optional<SectionLists::Reader>       m_reader; // (one for as long as the world stands: a look takes no memory)
 	uint64_t                                  m_looks = 0;
+	bool                                      m_turns = true; // (what stands is looked at again: it can wait)
+	Clock::time_point                         m_turn {};      // since when it has the processor
 	SectionLists::World                       m_world;
 	std::map<uint64_t, Entry>                 m_entries; // by their package's address
 	uint32_t                                  m_serials = 0;

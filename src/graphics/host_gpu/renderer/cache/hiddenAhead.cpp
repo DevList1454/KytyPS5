@@ -61,6 +61,7 @@ constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
 constexpr auto     LookEvery = 100ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 250ms;
 constexpr auto     AskEvery = 10s; // (at most: the shaders of all that is hidden, where the cache has news; new names at once)
 constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's lock is held for some 5 us (the first ones longer: cold)
+constexpr auto     TurnTime  = 7us;   // (at rest: what a thread whose processor it took waits, but for the last reads' own time)
 constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
@@ -212,12 +213,18 @@ static bool ReadLists(uint64_t address, uint8_t* to, uint64_t size) {
 }
 
 bool HiddenAhead::Backing::Read(uint64_t address, void* data, uint64_t size) {
-	if (++reads % Turn == 0 && turns) std::this_thread::yield();
-	if (reads >= 2 * Turn) { // (some 30 us of small ones)
+	if (++reads % 4 == 0) owner.Turn();
+	if (reads >= 256) { // (some 40 us of small ones)
 		reads = 0;
 		if (!owner.Quiet()) return false;
 	}
 	return ReadLists(address, static_cast<uint8_t*>(data), size);
+}
+
+void HiddenAhead::Turn() {
+	if (!m_turns || Clock::now() - m_turn < TurnTime) return;
+	std::this_thread::yield();
+	m_turn = Clock::now();
 }
 
 // The bytes of a thing to be copied, its pages watched.
@@ -294,8 +301,8 @@ void HiddenAhead::Main() {
 
 // The packages' states, and the lists of those hidden; each second what of them would be seen from here.
 void HiddenAhead::Look(Clock::time_point now) {
-	auto& reader    = *m_reader;
-	m_backing.turns = true;
+	auto& reader = *m_reader;
+	m_turns = true, m_turn = now;
 	if (!reader.ReadWorld(m_manager, m_world)) {
 		// (The world gone, or in the middle of a change: read again at the next look.)
 		uint64_t vtable = 0;
@@ -306,6 +313,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 	bool sure = false;
 	++m_looks;
 	for (const auto& package: m_world.packages) {
+		Turn();
 		const bool hidden = package.state == State::Hidden && package.target == State::Hidden;
 		const bool shown = package.state == State::Shown || package.state == State::FadingIn;
 		const auto known = m_entries.find(package.object);
@@ -321,7 +329,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 		}
 		if (entry.shown != Clock::time_point {}) entry.shown = {}, m_names_moved = true;
 		if (entry.sure || now < entry.read + SureAfter) continue;
-		m_backing.turns = false;
+		m_turns = false;
 		SectionLists::Contents contents;
 		if (!Quiet() || !reader.ReadContents(package.part, contents)) continue;
 		entry.sure = entry.read != Clock::time_point {} && contents == entry.contents;
@@ -335,7 +343,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 		if (over || entry->second.met != m_looks) Forget(entry);
 	}
 	if (sure || now >= m_next_choice) Choose(now, sure);
-	m_backing.turns = m_waiting.empty() && m_waiting_textures.empty();
+	m_turns = m_waiting.empty() && m_waiting_textures.empty();
 	if (now >= m_next_lost) {
 		m_next_lost = now + LostEvery;
 		FindLost();
@@ -351,7 +359,7 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	m_next_choice = now + ChooseEvery;
 	if (std::ranges::none_of(m_entries, [](const auto& entry) { return entry.second.sure; })) return;
 	if (!sure && !m_lost && m_reader->Still(m_world, m_marks)) return; // (nothing else would choose anew)
-	m_backing.turns = false;
+	m_turns = false;
 	SectionLists::View view;
 	m_marks.marks.clear();
 	if (!m_reader->Fit(m_world, view)) return;
@@ -769,7 +777,7 @@ void HiddenAhead::FindLost() {
 	size_t looked = 0;
 	for (auto at = m_runs.begin(); at != m_runs.end();) {
 		auto& run = at++->second;
-		if (++looked % 256 == 0) std::this_thread::yield(); // (as Backing::Read's)
+		if (++looked % 8 == 0) Turn();
 		if (!run->taken.load(std::memory_order_acquire) || m_resources.GetBufferCache().AheadCovered(run->begin, run->end)) continue;
 		if (!Hidden(run->owners)) { // (shown by now: it was drawn, and its first use is over)
 			Unask({run->begin, run->end});
@@ -785,6 +793,7 @@ void HiddenAhead::FindLost() {
 	}
 	for (auto at = m_textures.begin(); at != m_textures.end();) {
 		const auto& texture = *at->second;
+		if (++looked % 8 == 0) Turn();
 		if (!texture.taken.load(std::memory_order_acquire) || Stands(texture.slot.load(std::memory_order_relaxed))) {
 			++at;
 			continue;
