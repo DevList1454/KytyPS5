@@ -206,6 +206,7 @@ private:
 
 	// Ahead::Pages
 	bool Mapped(uint64_t address, uint64_t size) override;
+	bool Alone(uint64_t address, uint64_t size) override;
 	void Watch(uint64_t address, uint64_t size) override;
 	void Unwatch(uint64_t address, uint64_t size) override;
 

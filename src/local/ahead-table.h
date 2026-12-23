@@ -16,7 +16,9 @@
 //   write-protected, and the write would fault on it for ever.
 // - A write through the emulator's second view of the memory, which no protection stops: Written, after the bytes are there. (A
 //   copy taken before them then finds its page marked; one taken after has them.)
-// - Memory unmapped: Unmapped, once the pages no longer count as mapped (Watch asks that of pages of a piece the table has).
+// - Memory unmapped: Unmapped, once the pages no longer count as mapped (Watch asks that of pages of a piece the table has). Under
+//   pages copied, the piece is over: other memory comes there. Elsewhere in it, nothing is lost: the game reserves a texture's
+//   whole range and gives each larger level its memory as it streams it in, and the emulator clears those addresses first.
 //
 // Locks: the table's own mutex, and inside it the page manager's, never another: a write-back calls Written with a tracker region's
 // held. Nothing here reads guest memory. The
@@ -48,8 +50,26 @@ struct Span {
 struct Pages {
 	virtual ~Pages()                                            = default;
 	virtual bool Mapped(uint64_t address, uint64_t size)  = 0;
+	virtual bool Alone(uint64_t address, uint64_t size)   = 0; // no byte of it shown at another address too: a write there meets no watch
 	virtual void Watch(uint64_t address, uint64_t size)   = 0; // one more watcher of writes to whole pages
 	virtual void Unwatch(uint64_t address, uint64_t size) = 0; // ... one less
+};
+
+// Why a piece was given up, or never made.
+enum class Why : uint8_t {
+	Unwanted,  // nobody's any more
+	Joined,    // part of a larger run now
+	NotThere,  // its memory isn't there (yet)
+	Shared,    // ... or shown at another address too
+	Remapped,  // memory taken away under pages copied
+	TooLate,   // its first use came before it was ready
+	Different, // its first use wanted another thing there, or the GPU wrote it
+	InTheWay,  // another piece lies there
+	NoMemory,  // no video memory for it
+	System,    // the driver gave it system memory
+	Displaced, // nearer things needed its room
+	Unread,    // its bytes couldn't be read
+	Count,
 };
 
 struct Piece {
@@ -62,7 +82,7 @@ struct Piece {
 	};
 	uint64_t begin = 0, end = 0; // whole pages
 	State    state = State::Waiting;
-	uint8_t  why   = 0; // (Gone: the one who gave it up says why, for the counts)
+	Why      why   = Why::Unwanted; // (Gone)
 	std::atomic<bool> taken {false};  // the caches have it, or had it (set by EndTake; any thread reads it)
 	std::atomic<bool> keep {true};    // the helper would have it kept there though nothing has used it yet
 	// (KYTY_HIDDEN_AHEAD=2) Each 4 KiB page's bytes as they were copied, by their hash.
@@ -93,12 +113,15 @@ private:
 			f(from, at - from);
 		}
 	}
+	// Whether any page of [from, to), whole pages of it, was watched, or is still: copied, or about to be.
+	[[nodiscard]] bool Touched(uint64_t from, uint64_t to) const;
 	[[nodiscard]] bool Bit(const std::vector<uint64_t>& bits, uint64_t address) const {
 		const uint64_t page = (address - begin) / PageSize;
 		return page / 64 < bits.size() && (bits[page / 64] >> (page % 64) & 1u) != 0;
 	}
 	void Set(std::vector<uint64_t>& bits, uint64_t address, bool on);
 	std::vector<uint64_t> m_watched, m_written;
+	std::atomic<uint32_t> m_unmaps {0}; // how often memory went anywhere in its range (Watch)
 	bool                  m_in = false; // in the table
 };
 
@@ -112,14 +135,15 @@ public:
 	// --- The helper's ---
 	// False: a piece is over some of it already, or it isn't a new one.
 	bool Add(const std::shared_ptr<Piece>& piece);
-	// The pages of [begin, end), at most WatchBytes of the piece's own, watched from now on. False: the piece is Gone, or not all
-	// of it is mapped (then it is Gone). Read them only after it.
-	bool Watch(Piece& piece, uint64_t begin, uint64_t end);
+	// The pages of [begin, end), at most WatchBytes of the piece's own, watched from now on. Read them only after a Yes. The other
+	// answers change nothing: the piece is Gone; not all of it is mapped (NotThere); some of it is shown elsewhere too (Shared).
+	enum class Watched : uint8_t { Yes, Gone, NotThere, Shared };
+	[[nodiscard]] Watched Watch(Piece& piece, uint64_t begin, uint64_t end);
 	// The copy is there. False: it is Gone meanwhile.
 	bool SetReady(Piece& piece);
 	// More of a Ready piece is to be copied: Waiting until it is Ready again. False: it is taken, or Gone.
 	bool Refill(Piece& piece);
-	void GiveUp(Piece& piece, uint8_t why);
+	void GiveUp(Piece& piece, Why why);
 	// A piece nobody will take, out of the table and unwatched: what was made of it is the caller's to let go. Null: none.
 	std::shared_ptr<Piece> TakeGone(bool& watched); // (watched: pages of it were still)
 	[[nodiscard]] bool     AnyGone() const { return m_gone_count.load(std::memory_order_acquire) != 0; }
@@ -173,12 +197,12 @@ private:
 	static bool LockSoon(std::unique_lock<std::mutex>& lock);
 	Map::iterator FindHolding(uint64_t address, uint64_t size);
 	Map::iterator FirstOver(uint64_t address);
-	bool          GiveUpOver(uint64_t address, uint64_t size);
+	bool          GiveUpOver(uint64_t address, uint64_t size, Why why);
 	void          WrittenSlow(uint64_t address, uint64_t size);
 	// The piece's watched pages of [begin, end) let go: as written since, or not.
 	void Unwatch(Piece& piece, uint64_t begin, uint64_t end, bool written);
 	void Release(Piece& piece);
-	void Drop(Piece& piece); // (Gone, and noted for TakeGone)
+	void Drop(Piece& piece, Why why); // (Gone, and noted for TakeGone)
 	void Mark(const Piece& piece, bool on);
 
 	Pages&                 m_pages;
