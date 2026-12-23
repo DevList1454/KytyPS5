@@ -1288,14 +1288,14 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 		const uint64_t size = std::min(texture->wanted - texture->copied, (BatchBytes - m_batch + BlockBytes - 1) & ~(BlockBytes - 1)), from = texture->begin + texture->copied;
 		// (The game is changing this part: what is copied stays, and the rest is asked for again as a level that came in. Asked before
 		// the texture is made to wait for it too: a first use meanwhile would find none.)
-		const auto later = [&] {
+		const auto later = [&](bool shared) {
 			texture->wanted = texture->copied;
-			texture->shared = LibKernel::Memory::IsBackedUnheld(from, size) ? changes : 0; // (there, but it can't be watched)
+			texture->shared = shared ? changes : 0; // (there, but it can't be watched)
 			texture->descriptor.fill(~0u); // (FollowLevels: the same words don't end it)
 			unmade();
 		};
 		if (texture->copied != 0 && !Alone(from, size)) {
-			later();
+			later(Mapped(from, size));
 			continue;
 		}
 		if (std::ranges::find(m_filled, texture) == m_filled.end()) {
@@ -1308,7 +1308,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 		const auto watched = m_images.Watch(*texture, from, from + size);
 		bool       read    = watched == Ahead::Table::Watched::Yes;
 		if ((watched == Ahead::Table::Watched::NotThere || watched == Ahead::Table::Watched::Shared) && texture->copied != 0) {
-			later();
+			later(watched == Ahead::Table::Watched::Shared);
 			continue;
 		}
 		for (uint64_t at = 0; read && at < size; at += BlockBytes) {
