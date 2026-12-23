@@ -1,0 +1,239 @@
+#include "ahead-table.h"
+
+#include <algorithm>
+#include <bit>
+#include <chrono>
+#include <thread>
+
+#if defined(_M_X64) || defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
+namespace Ahead {
+
+std::vector<Span> Join(const std::vector<std::pair<uint64_t, uint64_t>>& ranges) {
+	std::vector<Span> spans;
+	for (const auto& [address, size]: ranges) {
+		const uint64_t begin = address & ~(GranuleSize - 1), end = (address + size + GranuleSize - 1) & ~(GranuleSize - 1);
+		if (!spans.empty() && begin < spans.back().end) spans.back().end = std::max(spans.back().end, end);
+		else spans.push_back({begin, end});
+	}
+	return spans;
+}
+
+void Piece::Set(std::vector<uint64_t>& bits, uint64_t address, bool on) {
+	const uint64_t page = (address - begin) / PageSize;
+	if (page / 64 >= bits.size()) {
+		if (!on) return;
+		bits.resize((Size() / PageSize + 63) / 64);
+	}
+	if (on) bits[page / 64] |= uint64_t {1} << (page % 64);
+	else bits[page / 64] &= ~(uint64_t {1} << (page % 64));
+}
+
+uint64_t Piece::WrittenPages() const {
+	uint64_t pages = 0;
+	for (const auto bits: m_written) pages += static_cast<uint64_t>(std::popcount(bits));
+	return pages;
+}
+
+Table::Table(Pages& pages)
+    : m_pages(pages), m_granules(static_cast<std::atomic<uint64_t>*>(std::calloc(Granules / 64, sizeof(std::atomic<uint64_t>)))),
+      m_shared(std::make_unique<std::map<uint64_t, uint32_t>>()) {}
+
+Table::~Table() {
+	const std::lock_guard lock(m_mutex);
+	for (auto& [begin, piece]: m_pieces) Release(*piece);
+	m_pieces.clear();
+}
+
+// A granule's bit is set while any piece lies in it (two can: their ends share one).
+void Table::Mark(const Piece& piece, bool on) {
+	for (uint64_t granule = piece.begin / GranuleSize; granule <= (piece.end - 1) / GranuleSize; ++granule) {
+		auto&          word = m_granules[granule / 64];
+		const uint64_t bit  = uint64_t {1} << (granule % 64);
+		if (on) {
+			if ((word.fetch_or(bit, std::memory_order_acq_rel) & bit) != 0) ++(*m_shared)[granule];
+		} else if (const auto shared = m_shared->find(granule); shared != m_shared->end()) {
+			if (--shared->second == 0) m_shared->erase(shared);
+		} else {
+			word.fetch_and(~bit, std::memory_order_acq_rel);
+		}
+	}
+	m_count.fetch_add(on ? 1u : ~0u, std::memory_order_acq_rel);
+}
+
+// The first piece that ends after `address`.
+Table::Map::iterator Table::FirstOver(uint64_t address) {
+	auto at = m_pieces.upper_bound(address);
+	if (at != m_pieces.begin() && std::prev(at)->second->end > address) --at;
+	return at;
+}
+
+Table::Map::iterator Table::FindHolding(uint64_t address, uint64_t size) {
+	const auto at = FirstOver(address);
+	return at != m_pieces.end() && at->second->begin <= address && address + size <= at->second->end ? at : m_pieces.end();
+}
+
+// The pieces that lie over some of a range no piece holds whole: what is made for it now would be in their way.
+bool Table::GiveUpOver(uint64_t address, uint64_t size) {
+	bool any = false;
+	for (auto at = FirstOver(address); at != m_pieces.end() && at->first < address + size; ++at) {
+		Drop(*at->second);
+		any = true;
+	}
+	return any;
+}
+
+// (The helper holds the lock for a protection change, some 4 to 10 us, at the priority of the game's threads. Past that it
+// isn't running: whoever asks for something made ahead does without.)
+bool Table::LockSoon(std::unique_lock<std::mutex>& lock) {
+	if (lock.try_lock()) return true;
+	const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(30);
+	while (std::chrono::steady_clock::now() < until) {
+		for (int spin = 0; spin < 16; ++spin) {
+#if defined(_M_X64) || defined(__x86_64__)
+			_mm_pause();
+#endif
+		}
+		if (lock.try_lock()) return true;
+	}
+	return false;
+}
+
+bool Table::Add(const std::shared_ptr<Piece>& piece) {
+	const std::lock_guard lock(m_mutex);
+	const auto            at = FirstOver(piece->begin);
+	if (at != m_pieces.end() && at->first < piece->end) return false;
+	Mark(*piece, true);
+	piece->m_in = true;
+	m_pieces.emplace(piece->begin, piece);
+	return true;
+}
+
+bool Table::Watch(Piece& piece, uint64_t begin, uint64_t end) {
+	const std::lock_guard lock(m_mutex);
+	if (piece.state == Piece::State::Gone) return false;
+	if (!m_pages.Mapped(begin, end - begin)) {
+		Drop(piece);
+		return false;
+	}
+	m_pages.Watch(begin, end - begin);
+	for (uint64_t at = begin; at < end; at += PageSize) piece.Set(piece.m_watched, at, true);
+	return true;
+}
+
+bool Table::SetReady(Piece& piece) {
+	const std::lock_guard lock(m_mutex);
+	if (piece.state != Piece::State::Waiting) return false;
+	piece.state = Piece::State::Ready;
+	return true;
+}
+
+void Table::GiveUp(Piece& piece, uint8_t why) {
+	const std::lock_guard lock(m_mutex);
+	if (piece.state != Piece::State::Gone) piece.why = why;
+	Drop(piece);
+}
+
+void Table::Drop(Piece& piece) {
+	if (piece.state == Piece::State::Gone || piece.state == Piece::State::Taking || piece.state == Piece::State::Taken) return;
+	piece.state = Piece::State::Gone;
+	if (piece.m_in) m_gone.push_back(piece.begin);
+}
+
+std::shared_ptr<Piece> Table::TakeGone() {
+	const std::lock_guard lock(m_mutex);
+	if (m_gone.empty()) return nullptr;
+	const auto at = m_pieces.find(m_gone.back());
+	m_gone.pop_back();
+	auto piece = std::move(at->second); // (a Gone piece leaves the table here alone)
+	Release(*piece);
+	piece->m_in = false;
+	m_pieces.erase(at);
+	return piece;
+}
+
+Table::Answer Table::BeginTake(uint64_t address, uint64_t size, std::shared_ptr<Piece>& piece, Runs& watched) {
+	if (!MayHold(address, size)) return Answer::None;
+	std::unique_lock lock(m_mutex, std::defer_lock);
+	if (!LockSoon(lock)) return Answer::Busy;
+	const auto found = FindHolding(address, size);
+	if (found == m_pieces.end()) return GiveUpOver(address, size) ? Answer::NotReady : Answer::None;
+	if (found->second->state != Piece::State::Ready) {
+		Drop(*found->second);
+		return Answer::NotReady;
+	}
+	piece        = found->second;
+	piece->state = Piece::State::Taking;
+	watched.clear();
+	piece->ForEachWatched([&](uint64_t at, uint64_t bytes) { watched.emplace_back(at, bytes); });
+	return Answer::Taken;
+}
+
+void Table::EndTake(Piece& piece) {
+	const std::lock_guard lock(m_mutex);
+	Release(piece);
+	piece.state = Piece::State::Taken;
+	piece.m_in  = false;
+	m_pieces.erase(piece.begin); // (the caller holds the piece)
+}
+
+void Table::CancelTake(Piece& piece) {
+	const std::lock_guard lock(m_mutex);
+	piece.state = Piece::State::Ready;
+	Drop(piece);
+}
+
+void Table::Unwatch(Piece& piece, uint64_t begin, uint64_t end, bool written) {
+	begin = std::max(begin, piece.begin), end = std::min(end, piece.end);
+	for (uint64_t at = begin; at < end;) {
+		if (!piece.Watched(at)) {
+			at += PageSize;
+			continue;
+		}
+		const uint64_t from = at;
+		for (; at < end && piece.Watched(at); at += PageSize) {
+			piece.Set(piece.m_watched, at, false);
+			if (written) piece.Set(piece.m_written, at, true);
+		}
+		m_pages.Unwatch(from, at - from);
+	}
+}
+
+void Table::Release(Piece& piece) {
+	Unwatch(piece, piece.begin, piece.end, false);
+	Mark(piece, false);
+}
+
+bool Table::WriteFault(uint64_t address) {
+	if (!MayHold(address, 1)) return false;
+	const std::lock_guard lock(m_mutex);
+	const auto            at = FindHolding(address, 1);
+	if (at == m_pieces.end()) return false;
+	auto&          piece = *at->second;
+	const uint64_t page  = address & ~(PageSize - 1);
+	if (!piece.Watched(page)) return false;
+	// (Two pages in a row: a stream of writes. The next 64 KiB go with it, not a fault each.)
+	const bool stream = page > piece.begin && piece.WrittenSince(page - PageSize);
+	Unwatch(piece, page, page + (stream ? 16 * PageSize : PageSize), true);
+	return true;
+}
+
+void Table::WrittenSlow(uint64_t address, uint64_t size) {
+	const uint64_t        begin = address & ~(PageSize - 1), end = (address + size + PageSize - 1) & ~(PageSize - 1);
+	const std::lock_guard lock(m_mutex);
+	for (auto at = FirstOver(begin); at != m_pieces.end() && at->first < end; ++at) Unwatch(*at->second, begin, end, true);
+}
+
+void Table::Unmapped(uint64_t address, uint64_t size) {
+	if (!MayHold(address, size)) return;
+	const std::lock_guard lock(m_mutex);
+	for (auto at = FirstOver(address); at != m_pieces.end() && at->first < address + size; ++at) {
+		auto& piece = *at->second;
+		Drop(piece);
+		Unwatch(piece, piece.begin, piece.end, false); // (its watch ends here, with the mapping; the rest is the helper's)
+	}
+}
+
+} // namespace Ahead

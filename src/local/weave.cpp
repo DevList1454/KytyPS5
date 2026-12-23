@@ -983,6 +983,13 @@ uint64_t Published() noexcept {
 	return r != nullptr ? r->published.load(std::memory_order_acquire) : 0;
 }
 
+// (Each worker holds the next serial it will make, and spins or sleeps until that is published: with none published that isn't
+// one of theirs to come, all of them wait.)
+bool WorkLeft() noexcept {
+	const auto* r = Started();
+	return r != nullptr && r->take.load(std::memory_order_relaxed) < r->published.load(std::memory_order_acquire) + r->workers;
+}
+
 Parcel& ParcelAt(uint64_t serial) noexcept {
 	auto* r = Started();
 	if (r == nullptr) {

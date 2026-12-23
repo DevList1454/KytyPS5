@@ -24,6 +24,8 @@ namespace Libs::Graphics {
 class CommandScheduler;
 class GuestGpu;
 
+class HiddenAhead;
+
 class GpuResourceManager {
 public:
 	GpuResourceManager(GraphicContext& graphics, CommandScheduler& scheduler);
@@ -52,6 +54,8 @@ public:
 	}
 
 	[[nodiscard]] bool HandleFault(PageFaultAccess access, uint64_t fault_vaddr) noexcept;
+	// ... after the hidden scenery's helper, whose watch a write ends first (KYTY_HIDDEN_AHEAD, hiddenAhead.cpp).
+	[[nodiscard]] bool HandleFaultFirst(PageFaultAccess access, uint64_t fault_vaddr) noexcept;
 	[[nodiscard]] bool InvalidateMemory(uint64_t vaddr, uint64_t size);
 	// Before a host write of the whole range: GPU-written bytes it replaces are dropped (BufferCache::InvalidateMemoryForWrite).
 	[[nodiscard]] bool InvalidateMemoryForWrite(uint64_t vaddr, uint64_t size);
@@ -129,6 +133,7 @@ private:
 	// The GPU thread's side of MapMemory / UnmapMemory (and of their batch forms).
 	void MapOnGpuThread(uint64_t vaddr, uint64_t size);
 	void UnmapOnGpuThread(uint64_t vaddr, uint64_t size, bool releasing);
+	void AheadUnmapped(uint64_t vaddr, uint64_t size, bool releasing); // (after it)
 	void                      RunCollectors();
 	[[nodiscard]] bool        TryInvalidateCpuWriteWindow(uint64_t fault);
 	// One window of the fault's mapped range: [window_begin, window_begin + window_size) within it.
@@ -157,6 +162,7 @@ private:
 	CommandScheduler&         m_scheduler;
 	BufferCache               m_buffer_cache;
 	TextureCache              m_texture_cache;
+	HiddenAhead&              m_hidden_ahead; // (KYTY_HIDDEN_AHEAD: made once and never freed, HiddenAhead::~HiddenAhead)
 	mutable std::shared_mutex m_mapped_ranges_mutex;
 	RangeSet                  m_mapped_ranges;
 	std::atomic<uint64_t> m_mapping_epoch {1};

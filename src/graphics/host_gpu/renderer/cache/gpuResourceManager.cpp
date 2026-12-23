@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/cache/gpuResourceManager.h"
+#include "graphics/host_gpu/renderer/cache/hiddenAhead.h"
 #include "live-census.h"
 #include "write-guard.h"
 #include "live-counters.h"
@@ -55,9 +56,14 @@ uint64_t                                   g_weave_unmap_logged = 0;
 
 GpuResourceManager::GpuResourceManager(GraphicContext& graphics, CommandScheduler& scheduler)
     : m_scheduler(scheduler), m_buffer_cache(graphics, scheduler, m_page_manager, m_texture_cache, this),
-      m_texture_cache(graphics, scheduler, m_page_manager, m_buffer_cache) {}
+      m_texture_cache(graphics, scheduler, m_page_manager, m_buffer_cache),
+      m_hidden_ahead(*new HiddenAhead(graphics, scheduler, m_page_manager, *this)) {
+	m_hidden_ahead.Start();
+}
 
-GpuResourceManager::~GpuResourceManager() = default;
+GpuResourceManager::~GpuResourceManager() {
+	m_hidden_ahead.Stop();
+}
 
 void GpuResourceManager::BeginAliasWrite() noexcept {
 	{
@@ -188,6 +194,7 @@ bool GpuResourceManager::InvalidateMemory(uint64_t vaddr, uint64_t size) {
 	FreshOverwrite(vaddr, size); // (a host write follows: its pages are writable, its granules written)
 	m_buffer_cache.InvalidateMemory(vaddr, size);
 	m_texture_cache.InvalidateMemory(vaddr, size);
+	HiddenAhead::NoteWrite(vaddr, size);
 	return true;
 }
 
@@ -206,6 +213,7 @@ bool GpuResourceManager::InvalidateMemoryForWrite(uint64_t vaddr, uint64_t size)
 	FreshOverwrite(vaddr, size);
 	m_buffer_cache.InvalidateMemoryForWrite(vaddr, size);
 	m_texture_cache.InvalidateMemory(vaddr, size);
+	HiddenAhead::NoteWrite(vaddr, size);
 	return true;
 }
 
@@ -276,7 +284,10 @@ void GpuResourceManager::UnmapMemoryBatch(const std::vector<std::pair<uint64_t, 
 	}
 	for (const auto& [vaddr, size]: ranges) TextureOffload::OnHostAccess(vaddr, size, true, false);
 	const auto unmap = [this, &ranges, releasing] {
-		for (const auto& [vaddr, size]: ranges) UnmapOnGpuThread(vaddr, size, releasing);
+		for (const auto& [vaddr, size]: ranges) {
+			UnmapOnGpuThread(vaddr, size, releasing);
+			AheadUnmapped(vaddr, size, releasing);
+		}
 	};
 	if (m_gpu == nullptr) unmap();
 	else m_gpu->SendCommandSync(unmap);
@@ -289,7 +300,10 @@ void GpuResourceManager::UnmapMemory(uint64_t vaddr, uint64_t size, bool releasi
 		     vaddr, size);
 	}
 	TextureOffload::OnHostAccess(vaddr, size, true, false);
-	const auto unmap = [this, vaddr, size, releasing] { UnmapOnGpuThread(vaddr, size, releasing); };
+	const auto unmap = [this, vaddr, size, releasing] {
+		UnmapOnGpuThread(vaddr, size, releasing);
+		AheadUnmapped(vaddr, size, releasing);
+	};
 	if (m_gpu == nullptr) {
 		unmap();
 		return;

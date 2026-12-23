@@ -3624,7 +3624,7 @@ BufferId BufferCache::FindBuffer(uint64_t vaddr, uint64_t size) {
 			return *owner;
 		}
 	}
-	return CreateBuffer(vaddr, size);
+	return NewBuffer(vaddr, size); // (KYTY_HIDDEN_AHEAD: made ahead, or CreateBuffer)
 }
 
 // A speculative translation's FindBuffer: no drain (its work reads the buffer on the GPU, after its commit), the range

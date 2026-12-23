@@ -41,6 +41,7 @@ struct GraphicContext;
 class CommandScheduler;
 class TextureCache;
 class GpuResourceManager;
+class HiddenAhead;
 
 using BufferId = Common::SlotId;
 inline constexpr BufferId NULL_BUFFER_ID {0};
@@ -57,6 +58,11 @@ public:
 	            TextureCache& texture_cache, GpuResourceManager* resources = nullptr);
 	~BufferCache();
 	KYTY_CLASS_NO_COPY(BufferCache);
+
+	// (KYTY_HIDDEN_AHEAD) A live buffer over any of a range: any thread, as FindLiveBuffer.
+	[[nodiscard]] bool     AheadCovered(uint64_t begin, uint64_t end) const;
+	// The video memory in use at which the collector takes what it can (set once, by the constructor).
+	[[nodiscard]] uint64_t CriticalMemory() const noexcept { return m_critical_gc_memory; }
 
 	void                   InvalidateMemory(uint64_t vaddr, uint64_t size);
 	// Before a host write of all of [vaddr, vaddr + size) (any thread): as InvalidateMemory, but the GPU-written bytes the
@@ -572,6 +578,13 @@ private:
 	int64_t               m_table_upload_mode   = 0;       // as the last flip read it (0 under KYTY_SPECULATE)
 	// KYTY_LIGHT_AHEAD (light-ahead.h; lightAhead.cpp): the level's baked lighting given its buffers when the game
 	// finishes loading it (the collector, once a flip; two loads while there is none), and those kept until their first use.
+	// KYTY_HIDDEN_AHEAD (cache/hiddenAhead.cpp): a new buffer over a range, one the helper made where there is one (AheadTake;
+	// {}: none), else CreateBuffer's.
+	[[nodiscard]] BufferId NewBuffer(uint64_t vaddr, uint64_t size);
+	[[nodiscard]] BufferId AheadTake(HiddenAhead& ahead, uint64_t vaddr, uint64_t size);
+	uint64_t               m_ahead_tick = 0, m_ahead_ns = 0; // the frame of its last question, and its time in it
+	bool                   m_ahead_took = false;
+
 	void LightAheadFrame(uint64_t tick);
 	void LightAheadFlip(uint64_t tick);
 	void LightAheadLearn(LightAhead::Table& light);

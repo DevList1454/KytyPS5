@@ -192,6 +192,15 @@ bool GraphicContext::CreateAllocator() {
 
 static void DestroyImagePool(VmaAllocator allocator);
 
+// (KYTY_HIDDEN_AHEAD's; only empty ones, as the game buffers' pool.)
+void GraphicContext::DestroyAheadPools() {
+	if (ahead_buffer_pool == nullptr) return;
+	VmaStatistics statistics {};
+	vmaGetPoolStatistics(allocator, ahead_buffer_pool, &statistics);
+	if (statistics.allocationCount == 0) vmaDestroyPool(allocator, ahead_buffer_pool);
+	ahead_buffer_pool = nullptr;
+}
+
 void GraphicContext::DestroyAllocator() {
 	if (allocator == nullptr) {
 		return;
@@ -208,6 +217,7 @@ void GraphicContext::DestroyAllocator() {
 		if (statistics.allocationCount == 0) vmaDestroyPool(allocator, game_buffer_pool);
 		game_buffer_pool = nullptr;
 	}
+	DestroyAheadPools();
 	vmaDestroyAllocator(allocator);
 	allocator = nullptr;
 	for (const auto memory: simulation_ballast) device.freeMemory(memory);

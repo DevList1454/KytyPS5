@@ -45,6 +45,9 @@ public:
 	[[nodiscard]] bool FlushPending() const noexcept { return m_flush_deferred; }
 	CommandBuffer& BeginCommand();
 	uint64_t       Submit(SubmitInfo submit = {});
+	// The next submission sees what another queue wrote before `timeline` reached `value`, which it has: the wait is over at
+	// once, and makes the writes visible to this queue (KYTY_HIDDEN_AHEAD, cache/hiddenAhead.cpp). GPU thread.
+	void           WaitForCopies(VkSemaphore timeline, uint64_t value) noexcept { m_copies = timeline, m_copies_value = value; }
 	// Deferred callbacks can observe an externally owned drain, but cannot initiate shutdown:
 	// the priority runner cannot join itself.
 	void                      Shutdown();
@@ -192,6 +195,10 @@ private:
 		uint32_t          timestamp_slot = UINT32_MAX;
 	};
 	uint64_t SubmitBuffers(std::span<const SubmitEntry> entries, SubmitInfo submit);
+	// `submit` with the wait WaitForCopies asked for, if any (KYTY_HIDDEN_AHEAD).
+	[[nodiscard]] SubmitInfo AfterCopies(SubmitInfo submit);
+	VkSemaphore              m_copies       = VK_NULL_HANDLE;
+	uint64_t                 m_copies_value = 0;
 	uint64_t SubmitBuffer(vk::CommandBuffer buffer, bool ended, uint32_t timestamp_slot, SubmitInfo submit) {
 		const SubmitEntry entry {buffer, ended, timestamp_slot};
 		return SubmitBuffers({&entry, 1}, submit);

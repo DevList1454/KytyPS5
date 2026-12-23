@@ -470,6 +470,8 @@ list(APPEND kyty_emulator_src
 	"${KYTY_SOURCE_DIR}/local/frame-gen.cpp"
 	"${KYTY_SOURCE_DIR}/local/frame-gen-hudless.h"
 	"${KYTY_SOURCE_DIR}/local/frame-gen-hudless.cpp"
+	"${KYTY_SOURCE_DIR}/local/ahead-table.h"
+	"${KYTY_SOURCE_DIR}/local/ahead-table.cpp"
 	"${KYTY_SOURCE_DIR}/local/section-lists.h"
 	"${KYTY_SOURCE_DIR}/local/section-lists.cpp"
 	"${KYTY_SOURCE_DIR}/local/screenshot.h"

@@ -75,6 +75,8 @@ void ApplyStartGates();
 // start that fails later, at queue 0's first draw (Start), is not foreseen. KYTY_SPECULATE set stands it down unless
 // mode 4 stands down itself (its memory and CPU gates, as InitializePerformanceSwitches applies them).
 [[nodiscard]] bool Predicted();
+// Whether a parcel waits for a worker or is being made (any thread; false while the weave isn't there).
+[[nodiscard]] bool WorkLeft() noexcept;
 // What an unset KYTY_RENDER_CORE stands for (KeepRenderCoreAlone's fallback; the start line names it): "auto" while
 // the weave stays up after its gates (the GPU thread's core kept for it), else null.
 [[nodiscard]] const char* RenderCoreFallback() noexcept;

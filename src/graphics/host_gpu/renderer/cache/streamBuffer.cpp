@@ -378,6 +378,16 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t c
 	}
 }
 
+Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t cpu_address, uint64_t size, VkBuffer buffer,
+               VmaAllocation allocation, VkDeviceAddress address)
+    : m_graphics(&graphics), m_scheduler(&scheduler), m_usage(MemoryUsage::DeviceLocal), m_cpu_address(cpu_address),
+      m_device_address(address), m_buffer(buffer), m_allocation(allocation), m_size(size) {
+	VkMemoryPropertyFlags properties = 0;
+	vmaGetAllocationMemoryProperties(graphics.allocator, allocation, &properties);
+	m_coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+	DeviceFault::NoteCreated(m_device_address, size, cpu_address);
+}
+
 Buffer::~Buffer() {
 	DeviceFault::NoteDestroyed(m_device_address);
 	if (m_buffer != nullptr) {

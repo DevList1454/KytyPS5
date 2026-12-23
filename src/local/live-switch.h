@@ -100,6 +100,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"table_upload", 1},      {"plan_preload_use", 1},    {"pipeline_key_ids", 1},
     {"prefetch_forms", 1},    {"prefetch_pieces", 1},
     {"table_needed_only", 1}, {"light_ahead", 1},         {"file_follow_loads", 1},
+    {"hidden_ahead", 0},
     {"shared_page_reads", 1},
 };
 

@@ -190,6 +190,16 @@ private:
 	bool m_changed = false;
 };
 
+// While it lives, a background thread (MakeBackgroundThread) at the priority of the game's threads: it holds a lock one of them
+// or the render thread may want. (Linux: unchanged. A thread there can't raise itself again.)
+class GamePriority {
+public:
+	GamePriority();
+	~GamePriority();
+	GamePriority(const GamePriority&)            = delete;
+	GamePriority& operator=(const GamePriority&) = delete;
+};
+
 // The refresh rate in Hz of the display a window is on (its HWND on Windows; 0 when unknown or elsewhere).
 int DisplayRefreshHz(void* window);
 // The HDR luminance range in nits of the display a window is on (its HWND), as Windows reports it to apps (DXGI 1.6

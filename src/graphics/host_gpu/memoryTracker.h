@@ -102,6 +102,9 @@ public:
 	void               MarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
 	void               UnmarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
 	void               UntrackMemory(uint64_t vaddr, uint64_t size);
+	// Pages whose bytes a buffer has, write-protected by another watcher: not CPU-dirty, watched for the tracker too from here
+	// on (KYTY_HIDDEN_AHEAD, cache/hiddenAhead.cpp).
+	void               AdoptClean(uint64_t vaddr, uint64_t size);
 	// Removes protection from a range and flushes GPU-owned data when required.
 	template <typename Flush>
 	void InvalidateRegion(uint64_t vaddr, uint64_t size, Flush&& on_flush) noexcept {

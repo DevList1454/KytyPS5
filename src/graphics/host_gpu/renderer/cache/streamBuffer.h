@@ -44,6 +44,10 @@ public:
 	// A game buffer bound to `allocation` (a defragmentation pass's destination: BufferCache::Defragment).
 	Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t cpu_address, vk::BufferUsageFlags flags,
 	       uint64_t size, VmaAllocation allocation);
+	// A game buffer over one the hidden scenery's helper made and filled, as the first constructor would have made it
+	// (KYTY_HIDDEN_AHEAD): `buffer`, `allocation` and `address` are its own from here on.
+	Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t cpu_address, uint64_t size, VkBuffer buffer,
+	       VmaAllocation allocation, VkDeviceAddress address);
 	~Buffer();
 	KYTY_CLASS_NO_COPY(Buffer);
 

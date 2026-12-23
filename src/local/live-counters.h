@@ -593,6 +593,23 @@ enum Id : uint32_t {
 	BdaFullRebuilds, // BDA preparations rebuilt over the whole address space: more changes than KYTY_BDA_SPAN_CAP, or too far apart
 	ArgsBackingReads, // KYTY_ARGS_BACKING: indirect draws' arguments read from the backing on a read-watched page
 	ArgsFaults,       // ... read on such a page the plain way, a fault: GPU work wrote them
+	HiddenAheadMade, // KYTY_HIDDEN_AHEAD: buffers the helper made and filled
+	HiddenAheadMadeBytes, // ... their bytes
+	HiddenAheadLetGo, // ... of them (or not finished), let go unused
+	HiddenAheadTaken, // ... taken over at a first use
+	HiddenAheadTakenBytes, // ... their bytes
+	HiddenAheadWrittenPages, // ... 4 KiB pages of those the game wrote since: that use's own upload
+	HiddenAheadMissed, // ... buffers the GPU thread made itself
+	HiddenAheadLate, // ... of them, with one on its way, or one over a part of the range alone
+	HiddenAheadBusy, // ... with the table's lock held too long
+	HiddenAheadRefused, // ... with one there that wasn't to be used (a buffer reached into it, GPU-written bytes, ...)
+	HiddenAheadTakeNs, // ... nanoseconds of the GPU thread for it
+	HiddenAheadCalmNs, // ... of them, in frames that took nothing over
+	HiddenAheadProtects, // ... write protections the helper made
+	HiddenAheadFaults, // ... write faults that ended one
+	HiddenAheadBatches, // ... copies on the copy engine (256 KB at most)
+	HiddenAheadReadUs, // ... microseconds of the helper reading the game's lists
+	HiddenAheadWorkUs, // ... and making buffers, its waits in between included
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -616,6 +633,11 @@ inline constexpr const char* Names[Count] = {
     "light_ahead_caught",
     "files_ahead", "files_ahead_play", "files_ahead_held", "files_ahead_let_go",
     "bda_full_rebuilds", "args_backing_reads", "args_faults",
+    "hidden_ahead_made", "hidden_ahead_made_bytes", "hidden_ahead_let_go", "hidden_ahead_taken",
+    "hidden_ahead_taken_bytes", "hidden_ahead_written_pages", "hidden_ahead_missed", "hidden_ahead_late",
+    "hidden_ahead_busy", "hidden_ahead_refused", "hidden_ahead_take_ns", "hidden_ahead_calm_ns",
+    "hidden_ahead_protects", "hidden_ahead_faults", "hidden_ahead_batches", "hidden_ahead_read_us",
+    "hidden_ahead_work_us",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 

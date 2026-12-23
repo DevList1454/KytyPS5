@@ -737,6 +737,14 @@ CommandScheduler::SubmitEntry CommandScheduler::ClosePrologue() {
 	return entry;
 }
 
+SubmitInfo CommandScheduler::AfterCopies(SubmitInfo submit) {
+	if (m_copies != VK_NULL_HANDLE) [[unlikely]] {
+		submit.AddWait(m_copies, m_copies_value);
+		m_copies = VK_NULL_HANDLE;
+	}
+	return submit;
+}
+
 uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 	if (Rec() != nullptr) throw RecorderRefusal {"Submit"};
 	EXIT_IF(m_command.IsInvalid());
@@ -752,7 +760,7 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 	m_batched = 0;
 	if (!m_prologue.IsInvalid()) entries[n++] = ClosePrologue();
 	entries[n++]          = {m_command.m_buffer, false, m_command.m_timestamp_slot};
-	const auto tick       = SubmitBuffers({entries.data(), n}, submit);
+	const auto tick       = SubmitBuffers({entries.data(), n}, AfterCopies(submit));
 	m_command.m_buffer    = nullptr;
 	m_recorded_dispatches = 0;
 	m_recorded_draws      = 0;

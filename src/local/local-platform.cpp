@@ -1522,6 +1522,14 @@ NormalPriority::~NormalPriority() {
 	if (m_changed) (void)SetThreadPriority(GetCurrentThread(), m_saved);
 }
 
+GamePriority::GamePriority() {
+	(void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+}
+
+GamePriority::~GamePriority() {
+	(void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+}
+
 static std::vector<Core> MachineCores(uint64_t& allowed) {
 	std::vector<Core> cores;
 	DWORD             length = 0;
@@ -3399,6 +3407,9 @@ NormalPriority::NormalPriority() {
 NormalPriority::~NormalPriority() {
 	if (m_changed) (void)setpriority(PRIO_PROCESS, static_cast<id_t>(ThreadId()), m_saved);
 }
+
+GamePriority::GamePriority()  = default;
+GamePriority::~GamePriority() = default;
 
 int DisplayRefreshHz(void* /*window*/) {
 	return 0;
