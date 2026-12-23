@@ -67,7 +67,9 @@ constexpr auto     NoFlips     = 50ms; // (without one the game loads, or waits)
 constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
 constexpr uint64_t TouchFlips  = 600;  // (a buffer nobody uses goes stale after 1,800, an image after 20 s)
 constexpr size_t   TouchAtOnce = 64;
-constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u;
+constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u, RoomGiven = uint64_t {128} << 20u;
+constexpr uint64_t UndrawnImages = uint64_t {1280} << 20u; // (at most, of images nobody has drawn)
+constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
 
 // The driver's own functions: the recording layer's stand in the default dispatcher.
 const vk::detail::DispatchLoaderDynamic& Vk() {
@@ -224,10 +226,14 @@ void HiddenAhead::Main() {
 		// (At the collector's critical level what nobody uses goes first; nothing is made for a while.)
 		const bool any = !m_runs.empty() || !m_textures.empty();
 		if (any) (void)Room(0, now);
-		const bool critical = any && m_usage >= m_resources.GetBufferCache().CriticalMemory();
+		const uint64_t line     = any ? Line() : UINT64_MAX;
+		const bool     critical = m_usage >= line;
 		if (critical) {
 			ForgetAll();
 			m_next_look = now + 10s;
+		} else if (m_usage > line - std::min(line, RoomGiven) && now >= m_next_give) {
+			m_next_give = now + GiveEvery;
+			GiveBack(m_usage + RoomLeft - line, -std::numeric_limits<float>::infinity());
 		}
 		if (now >= m_next_look) {
 			Look(now);
@@ -239,7 +245,7 @@ void HiddenAhead::Main() {
 			if (Mode() == 3) Again();
 			Report(now);
 			// (Some may wait for room.)
-			const bool more = !m_waiting.empty() || !m_waiting_textures.empty() || m_buffers.AnyGone() || m_images.AnyGone();
+			const bool more = !m_waiting.empty() || (!m_waiting_textures.empty() && !m_full) || m_buffers.AnyGone() || m_images.AnyGone();
 			const auto next = more ? now + (m_paced ? 4ms : 20ms) : std::min(m_next_look, m_next_asking);
 			std::this_thread::sleep_for(std::clamp<Clock::duration>(next - Clock::now(), 1ms, LookEvery));
 		}
@@ -329,6 +335,48 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 		AddTextures(*entry, choice.textures);
 		AddNames(*entry, choice.sets);
 	}
+	Rank();
+}
+
+void HiddenAhead::Rank() {
+	std::unordered_map<uint32_t, float> distances;
+	for (const auto& [object, entry]: m_entries) distances.emplace(entry.serial, entry.distance);
+	for (const auto& [begin, texture]: m_textures) {
+		texture->distance = std::numeric_limits<float>::max();
+		for (const auto owner: texture->owners)
+			if (const auto at = distances.find(owner); at != distances.end()) texture->distance = std::min(texture->distance, at->second);
+	}
+	std::ranges::stable_sort(m_waiting_textures, {}, [](const auto& texture) { return texture->distance; });
+	// (The nearest that waits for the room others hold gets it from those farther by a quarter and five metres: walking to and fro
+	// on the spot moves nothing.)
+	const auto next = std::ranges::find_if(m_waiting_textures, [](const auto& texture) { return !texture->begun; });
+	if (next != m_waiting_textures.end() && Undrawn() + (*next)->Size() > UndrawnImages)
+		GiveBack((*next)->Size(), (*next)->distance + std::abs((*next)->distance) * 0.25f + 5.0f);
+}
+
+uint64_t HiddenAhead::Undrawn() const {
+	uint64_t bytes = 0; // (one taken over in a wait too: whether it has been drawn since isn't asked)
+	for (const auto& [begin, texture]: m_textures)
+		if (texture->begun && (!texture->taken.load(std::memory_order_relaxed) || texture->early.load(std::memory_order_relaxed)))
+			bytes += texture->Size();
+	return bytes;
+}
+
+void HiddenAhead::GiveBack(uint64_t bytes, float beyond) {
+	std::vector<Texture*> farthest;
+	for (const auto& [begin, texture]: m_textures)
+		if (texture->begun && !texture->taken.load(std::memory_order_relaxed) && texture->distance > beyond) farthest.push_back(texture.get());
+	std::ranges::sort(farthest, std::ranges::greater {}, &Texture::distance);
+	uint64_t given = 0;
+	for (auto* const texture: farthest) {
+		if (given >= bytes) break;
+		m_images.GiveUp(*texture, Why::Displaced); // (LetGo frees it, at the frames' pace)
+		given += texture->Size();
+	}
+}
+
+uint64_t HiddenAhead::Line() const {
+	return std::min(m_resources.GetBufferCache().CriticalMemory(), m_resources.GetTextureCache().CollectsAbove());
 }
 
 // The ranges not asked for before, those that share a 16 KiB page as one run; a run made already that reaches into a new one's
@@ -402,6 +450,7 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 		texture->descriptor = read.descriptor;
 		texture->wanted     = texture->LevelEnd(first);
 		texture->queued     = true;
+		texture->distance   = entry.distance;
 		texture->owners.push_back(entry.serial);
 		m_textures.emplace(begin, texture);
 		m_waiting_textures.push_back(std::move(texture));
@@ -529,6 +578,7 @@ void HiddenAhead::FollowLevels() {
 // What couldn't be made. (Of a texture asked for every half second nothing is made before its memory is there: StageTextures.)
 void HiddenAhead::AskAgain() {
 	std::vector<uint64_t> objects;
+	const size_t          waiting = m_waiting_textures.size();
 	for (auto& [package, entry]: m_entries) {
 		if (entry.again.empty() || entry.shown != Clock::time_point {}) continue;
 		objects.assign(entry.again.begin(), entry.again.end());
@@ -536,6 +586,7 @@ void HiddenAhead::AskAgain() {
 		for (const auto object: objects) entry.asked_textures.erase(object);
 		AddTextures(entry, objects);
 	}
+	if (m_waiting_textures.size() != waiting) Rank();
 }
 
 void HiddenAhead::Refuse(uint64_t object, Why why) {
@@ -692,8 +743,8 @@ bool HiddenAhead::Room(uint64_t bytes, Clock::time_point now) {
 		m_next_usage = now + UsageEvery;
 		m_usage      = m_graphics.CanReportMemoryUsage() ? m_graphics.GetDeviceMemoryUsage() : UINT64_MAX;
 	}
-	const uint64_t critical = m_resources.GetBufferCache().CriticalMemory();
-	m_short = m_usage > critical || m_usage + bytes + (m_short ? RoomAgain : RoomLeft) > critical;
+	const uint64_t line = Line();
+	m_short = m_usage > line || m_usage + bytes + (m_short ? RoomAgain : RoomLeft) > line;
 	return !m_short;
 }
 
@@ -834,7 +885,7 @@ uint64_t HiddenAhead::Texture::Whole() const {
 bool HiddenAhead::Make(Clock::time_point now) {
 	if ((m_waiting.empty() && m_waiting_textures.empty()) || !Room(BatchBytes, now) || !OpenLane()) return false;
 	const auto start = Clock::now();
-	m_paced  = false;
+	m_paced = m_full = false;
 	m_staged = m_batch = 0;
 	m_slices.clear();
 	m_image_slices.clear();
@@ -843,7 +894,7 @@ bool HiddenAhead::Make(Clock::time_point now) {
 	StageRuns(now);
 	if (m_waiting.empty()) StageTextures(now);
 	if (m_stop.load(std::memory_order_acquire)) return false;
-	if (m_batch == 0) return (!m_waiting.empty() || !m_waiting_textures.empty()) && !m_short && !m_paced;
+	if (m_batch == 0) return (!m_waiting.empty() || !m_waiting_textures.empty()) && !m_short && !m_paced && !m_full;
 	Submit();
 	for (const auto& slice: m_slices) {
 		if (slice.offset + slice.size != slice.run->Size()) continue;
@@ -922,30 +973,44 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 	}
 }
 
+// The first of the queue that has its image, or room for one: what waits for room keeps none behind it from a level that came in.
+// Those that are over leave the queue. (Taken between two batches: the rest is the texture cache's, and its image isn't looked at
+// here any more.)
+std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point now) {
+	uint64_t undrawn = UINT64_MAX; // (asked once, where it is needed)
+	bool     room    = true;
+	for (auto at = m_waiting_textures.begin(); at != m_waiting_textures.end();) {
+		const auto& texture = *at;
+		const auto  known   = m_textures.find(texture->begin);
+		if (texture->copied >= texture->wanted || known == m_textures.end() || known->second != texture ||
+		    texture->taken.load(std::memory_order_acquire)) {
+			texture->queued = false;
+			at              = m_waiting_textures.erase(at);
+			continue;
+		}
+		if (texture->begun) return texture;
+		if (undrawn == UINT64_MAX) undrawn = Undrawn();
+		room = room && undrawn + texture->Size() <= UndrawnImages && Room(texture->Size(), now); // (none farther goes before it)
+		if (room) return texture;
+		++at;
+	}
+	m_full = !m_waiting_textures.empty();
+	return nullptr;
+}
+
 // The next textures' next 64 KB blocks, their tiling undone. A texture whose batch is over is Ready with what it has; taken
 // meanwhile, the rest of its levels is the texture cache's.
 void HiddenAhead::StageTextures(Clock::time_point now) {
 	std::vector<Ahead::LevelCopy> copies;
-	// (Taken between two batches: the rest is the texture cache's, and its image isn't looked at here any more.)
-	const auto over = [this](const Texture& texture) {
-		const auto known = m_textures.find(texture.begin);
-		return texture.copied >= texture.wanted || known == m_textures.end() || known->second.get() != &texture ||
-		       texture.taken.load(std::memory_order_acquire);
-	};
 	while (m_batch < BatchBytes) {
-		while (!m_waiting_textures.empty() && over(*m_waiting_textures.front())) {
-			m_waiting_textures.front()->queued = false;
-			m_waiting_textures.pop_front();
-		}
-		if (m_waiting_textures.empty() || !Pace()) return;
-		const auto texture = m_waiting_textures.front();
-		const auto done    = [&] {
+		const auto texture = NextTexture(now);
+		if (texture == nullptr || !Pace()) return;
+		const auto done = [&] {
             texture->queued = false;
-            m_waiting_textures.pop_front();
+            std::erase(m_waiting_textures, texture);
 		};
 		const auto known = m_textures.find(texture->begin);
 		if (!texture->begun) {
-			if (!Room(texture->Size(), now)) break;
 			if (Held(texture->begin)) { // (its first use came first)
 				Unask(texture->object);
 				m_textures.erase(known);
@@ -1224,6 +1289,7 @@ bool HiddenAhead::TakeOne() {
 			id = cache.AheadTake(*this, static_cast<const Texture&>(*offer.piece).info);
 	}
 	if (!id) return true;
+	offer.piece->early.store(true, std::memory_order_relaxed);
 	LiveCounters::Add(LiveCounters::HiddenAheadHeld);
 	m_kept.push_back({std::move(offer), id});
 	return true;

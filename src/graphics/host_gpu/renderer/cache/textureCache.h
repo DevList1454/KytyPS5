@@ -391,6 +391,8 @@ public:
 	void UploadLevelAhead(uint64_t vaddr, uint64_t size);
 	void ProcessDownloadImages();
 	void RunGarbageCollector();
+	// (KYTY_HIDDEN_AHEAD) The video memory in use from which images go. Any thread.
+	[[nodiscard]] uint64_t CollectsAbove() const noexcept { return m_collects_above.load(std::memory_order_relaxed); }
 	// KYTY_TEXTURE_OFFLOAD(_PROBE) (texture-offload.h): the guest bytes of clean sampled textures probed for touches, or
 	// dropped from RAM after a download checked to give them back exactly (RunGarbageCollector).
 	void OffloadScan(uint64_t tick);
@@ -749,6 +751,7 @@ private:
 	uint64_t                                          m_total_used_memory  = 0;
 	uint64_t                                          m_trigger_gc_memory  = 0;
 	uint64_t                                          m_start_trigger_gc_memory = 0; // (the trigger at start-up)
+	std::atomic<uint64_t>                             m_collects_above {UINT64_MAX}; // (as the last flip had it: CollectsAbove)
 	uint64_t                                          m_logged_video_memory = 0; // RunGarbageCollector's log line
 	uint64_t                                          m_logged_shared_memory = 0;
 	uint64_t                                          m_logged_working_set   = 0; // (and its line on the PC's memory)

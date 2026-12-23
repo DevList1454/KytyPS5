@@ -6637,6 +6637,7 @@ void TextureCache::RunGarbageCollector() {
 	                                 : std::min(stale_tick, tick - std::min(tick, MinIdleTicks));
 	// Less the room game buffers in use that got system memory need back (BufferCache::MoveSpilledBufferBack).
 	const uint64_t collect_above = m_trigger_gc_memory - std::min(m_trigger_gc_memory, m_buffer_cache.SpilledRoom());
+	m_collects_above.store(collect_above, std::memory_order_relaxed);
 	if (m_total_used_memory < collect_above || below == 0) {
 		return;
 	}

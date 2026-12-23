@@ -48,7 +48,12 @@
 // zone's 2,300 buffers take some 10 s then, the nearest first. Not so held at the limit, where frames have time to spare, while
 // nothing is shown (a level loading), or while scenery is on its way to be shown at once: its first use would make them all in one
 // frame.
-// Which video memory: made only while what is in use stays 256 MiB under the collector's critical level (512 once it was short).
+// Which video memory. An image is made at its full size, though the game has loaded its small levels alone: the 500 round that hall
+// take 1.7 GB for 230 MB of bytes, the nearest 270 of them, with nearly all it needs, 0.95. So the nearest first, and at most 1.25 GiB
+// that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 256 MiB
+// under the line where the caches' collectors begin to take things, whose work is the GPU thread's (512 once it was short): a
+// 16 GB card leaves about 4 GiB of room there in play. Nearer the line than 128 MiB, the farthest go again, before a collector starts.
+// Where a T# isn't held whole (12 GB cards and less) buffers alone are made, as long as they fit under the same line.
 #include "ahead-table.h"
 #include "common/slotVector.h"
 #include "section-lists.h"
@@ -111,6 +116,7 @@ public:
 		uint64_t                copied = 0; // its bytes on the card so far (whole 64 KB blocks)
 		uint64_t                wanted = 0; // ... and to be: up to the largest level streamed in
 		bool                    queued = false, begun = false; // (the helper's: in its queue; its image made)
+		float                   distance = 0.0f;               // (the nearest package's that names it, at the last choice)
 		std::vector<uint32_t>   owners;
 		[[nodiscard]] uint64_t LevelEnd(uint32_t level) const { return surface.mips[level].offset + surface.mips[level].size; }
 		// The levels that are on the card whole: the first bytes of it.
@@ -232,6 +238,11 @@ private:
 	bool               Make(Clock::time_point now); // one batch; false: nothing to do
 	void               StageRuns(Clock::time_point now);
 	void               StageTextures(Clock::time_point now);
+	[[nodiscard]] std::shared_ptr<Texture> NextTexture(Clock::time_point now); // ... whose part comes next; null: none, or no room
+	void               Rank();                                      // the textures' distances, and the queue in their order
+	void               GiveBack(uint64_t bytes, float beyond);      // the farthest images nobody has drawn, farther than that
+	[[nodiscard]] uint64_t Undrawn() const;                         // the bytes of images made and not drawn yet
+	[[nodiscard]] uint64_t Line() const;                            // the video memory in use from which a collector works
 	[[nodiscard]] bool Begin(Run& run);             // its buffer; false: none for now
 	[[nodiscard]] bool Begin(Texture& texture);     // its image
 	void               LetGo(bool all); // (`all`: at once, not at the frames' pace)
@@ -293,6 +304,8 @@ private:
 	uint32_t                                  m_pace_left = 0;
 	bool                                      m_paced     = false; // it said no since the last batch
 	bool                                      m_pace_spent = false; // its last yes came out of the share
+	bool                                      m_full = false; // the textures that wait have no room (as of the last batch)
+	Clock::time_point                         m_next_give {};
 	uint64_t                                  m_usage = 0;
 	bool                                      m_short = false;
 	struct {

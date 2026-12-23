@@ -84,6 +84,7 @@ struct Piece {
 	State    state = State::Waiting;
 	Why      why   = Why::Unwanted; // (Gone)
 	std::atomic<bool> taken {false};  // the caches have it, or had it (set by EndTake; any thread reads it)
+	std::atomic<bool> early {false};  // ... before any use of it (set by the one who took it)
 	std::atomic<bool> keep {true};    // the helper would have it kept there though nothing has used it yet
 	// (KYTY_HIDDEN_AHEAD=2) Each 4 KiB page's bytes as they were copied, by their hash.
 	std::vector<uint64_t> proof;
