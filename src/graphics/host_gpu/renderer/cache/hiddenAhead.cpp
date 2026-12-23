@@ -70,6 +70,7 @@ constexpr uint64_t TouchFlips  = 600;  // (a buffer nobody uses goes stale after
 constexpr size_t   TouchAtOnce = 64;
 constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u, RoomGiven = uint64_t {128} << 20u;
 constexpr uint64_t UndrawnImages = uint64_t {1280} << 20u; // (at most, of images nobody has drawn)
+constexpr uint64_t PoolBlock = uint64_t {64} << 20u;       // (the helper's memory, a block at a time: 2.5 ms of its own)
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
 
 // The driver's own functions: the recording layer's stand in the default dispatcher.
@@ -787,6 +788,7 @@ bool HiddenAhead::OpenLane() {
 		VmaAllocationCreateInfo allocation {};
 		allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 		VmaPoolCreateInfo memory {};
+		memory.blockSize = PoolBlock;
 		if (vmaFindMemoryTypeIndexForBufferInfo(m_graphics.allocator, &buffer, &allocation, &memory.memoryTypeIndex) != VK_SUCCESS ||
 		    vmaCreatePool(m_graphics.allocator, &memory, &m_graphics.ahead_buffer_pool) != VK_SUCCESS)
 			m_graphics.ahead_buffer_pool = nullptr;
@@ -849,6 +851,7 @@ bool HiddenAhead::Begin(Texture& texture) {
 	// (Memory of the helper's own, as the runs'.)
 	if (m_graphics.ahead_image_pool == nullptr) {
 		VmaPoolCreateInfo memory {};
+		memory.blockSize         = PoolBlock; // (one larger than a block is left to its first use)
 		allocation.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 		if (vmaFindMemoryTypeIndexForImageInfo(m_graphics.allocator, &info, &allocation, &memory.memoryTypeIndex) != VK_SUCCESS ||
 		    vmaCreatePool(m_graphics.allocator, &memory, &m_graphics.ahead_image_pool) != VK_SUCCESS)
