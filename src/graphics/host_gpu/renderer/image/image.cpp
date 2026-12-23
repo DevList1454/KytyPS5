@@ -1213,6 +1213,7 @@ void Image::PrepareReuse(const ImageInfo& image_info) {
 	track_addr          = 0;
 	track_addr_end      = 0;
 	untracked_holes.clear();
+	parts_allowance     = 0;
 	depth_id            = {};
 	frame_accessed_last = 0;
 	staged_ring         = nullptr;

@@ -1393,7 +1393,7 @@ bool TextureCache::PartialDirtyCandidate(const Image& image) {
 	// in a texture tile mode (the game's streamed shadow maps) uploads as a texture too; one
 	// that uploads as a depth target takes the whole-image path at refresh (UploadImagePartial).
 	return kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) != 0 &&
-	       info.data.size >= PartialDirtyCandidateSize && !image.depth_id &&
+	       info.data.size + image.parts_allowance >= PartialDirtyCandidateSize && !image.depth_id &&
 	       image.backing.image != nullptr && info.samples == 1 && !info.IsVolume() &&
 	       !info.HasStencil() && info.metadata.compression == VideoOutCompression::Uncompressed;
 }

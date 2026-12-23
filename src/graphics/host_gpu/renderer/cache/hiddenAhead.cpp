@@ -1439,6 +1439,9 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 void TextureCache::AdoptPages(Image& image, const std::vector<std::pair<uint64_t, uint64_t>>& clean) {
 	const uint64_t begin = image.info.data.address, end = image.info.data.End();
 	const bool     whole = clean.size() == 1 && clean.front().first == begin && clean.front().second == end;
+	// (Below 2 MiB a texture is refreshed whole: one write's granule is half of it. But this one's other levels aren't there: whole,
+	// its first use would send all of it, the levels the helper copied and memory the game hasn't given it.)
+	if (!whole) image.parts_allowance = uint64_t {1} << 40u;
 	if (!whole && (clean.empty() || !LevelRefreshCandidate(image))) {
 		for (const auto& [from, to]: clean) m_page_manager.UpdatePageWatchers<false>(from, to - from);
 		return;
