@@ -298,6 +298,7 @@ private:
 	size_t                                    m_name   = 0;
 	uint32_t                                  m_asking = 0;
 	bool                                      m_asks = false, m_asked = false; // under way; one with names has been
+	ShaderAhead::Walk                         m_walk; // (its end: what it didn't name let go)
 	Clock::time_point                         m_next_asking {};
 	std::array<std::deque<std::shared_ptr<ShaderAhead::Job>>, ShaderAhead::Asked::Lanes> m_jobs;
 	uint64_t                                  m_pace_flip = 0; // Pace: the flip it looked at last, and what is left of the frames' share

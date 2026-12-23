@@ -568,14 +568,21 @@ void Recorded::LetGo(HeldMap::iterator held, std::vector<std::shared_ptr<ShaderA
 	m_asked.erase(held);
 }
 
-void Recorded::LetGo(uint32_t asking, Room room, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
+void Recorded::LetGo(uint32_t asking, Room room, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
 	m_room = room;
-	for (auto it = m_asked.begin(); it != m_asked.end();) {
-		const auto  held = it++;
-		const auto& pair = *held->second.pair;
-		const bool  kept = m_recipes[held->second.recipe].state == None ? room.compute : room.graphics;
-		if (!kept || pair.made || pair.named != asking || held->second.job->Now() == ShaderAhead::Job::Failed) LetGo(held, gone);
-	}
+	std::vector<std::pair<uint64_t, const HeldPipeline*>> go;
+	walk.Next(m_asked, [&](const HeldMap::value_type& held) {
+		const auto& pair = *held.second.pair;
+		const bool  kept = m_recipes[held.second.recipe].state == None ? room.compute : room.graphics;
+		if (!kept || pair.made || pair.named != asking || held.second.job->Now() == ShaderAhead::Job::Failed)
+			go.emplace_back(held.first, &held.second);
+	});
+	for (const auto& [content, pipeline]: go)
+		for (auto [held, end] = m_asked.equal_range(content); held != end; ++held)
+			if (&held->second == pipeline) {
+				LetGo(held, gone);
+				break;
+			}
 }
 
 } // namespace Libs::Graphics::PipelineAhead

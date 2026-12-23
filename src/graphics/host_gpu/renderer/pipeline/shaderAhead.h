@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -56,6 +57,24 @@ protected:
 
 private:
 	std::atomic<uint32_t> m_state {Queued};
+};
+
+// How far LetGoAhead has gone through what is held, a part under each hold of the cache's lock: the maps one after another, each by
+// its buckets. (Nothing is added to them meanwhile: the one who asks is the one who lets go.)
+struct Walk {
+	static constexpr uint32_t Maps    = 3;
+	static constexpr size_t   Buckets = 64;
+	uint32_t                  map     = 0;
+	size_t                    bucket  = 0;
+	[[nodiscard]] bool        Over() const noexcept { return map == Maps; }
+	// The entries of the next buckets of `held`; f(entry): it goes. Their keys and entries' addresses, to be taken out afterwards.
+	template <typename Map, typename F>
+	void Next(const Map& held, F&& f) {
+		const size_t end = held.bucket_count();
+		for (const size_t to = bucket + Buckets < end ? bucket + Buckets : end; bucket < to; ++bucket)
+			for (auto at = held.begin(bucket); at != held.end(bucket); ++at) f(*at);
+		if (bucket >= end) ++map, bucket = 0;
+	}
 };
 
 // A job asked for, and which come first: every plan, then each pair's first pipeline, its second, ...

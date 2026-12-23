@@ -57,7 +57,7 @@ constexpr size_t   BatchSlices  = 64;
 constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
 constexpr auto     LookEvery = 100ms, LookSoon = 10ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 500ms;
 constexpr auto     AskEvery = 10s; // (the shaders of all that is hidden, from the first; a plan nobody uses is swept out after 30 s)
-constexpr size_t   AskNames = 8;      // ... at a time: the pipeline cache's lock is held for some 5 us
+constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's lock is held for some 5 us
 constexpr auto     SureAfter = 500ms, SureSoon = 20ms; // the second reading of a package's lists, hidden or being shown
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
@@ -511,6 +511,7 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 			for (const auto& name: entry->names)
 				if (met.insert(name).second) m_names.push_back(name);
 		m_name = 0;
+		m_walk = {};
 		m_asks = true;
 		++m_asking;
 	}
@@ -523,8 +524,8 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 		for (auto& [job, lane]: jobs) m_jobs[std::min<size_t>(lane, m_jobs.size() - 1)].push_back(std::move(job));
 	} else {
 		std::vector<std::shared_ptr<ShaderAhead::Job>> gone; // (freed here)
-		done = pipelines->LetGoAhead(m_asking, gone);
-		if (done) m_asks = false, m_asked = !m_names.empty();
+		done = pipelines->LetGoAhead(m_asking, m_walk, gone);
+		if (m_walk.Over()) m_asks = false, m_asked = !m_names.empty();
 	}
 	if (!done) std::this_thread::sleep_for(200us); // (the lock isn't free: a pipeline is being made)
 	return true;
@@ -538,7 +539,10 @@ void HiddenAhead::ForgetShaders() {
 	m_asks = false;
 	if (!m_asked || pipelines == nullptr) return;
 	std::vector<std::shared_ptr<ShaderAhead::Job>> gone;
-	if (pipelines->LetGoAhead(++m_asking, gone)) m_asked = false;
+	ShaderAhead::Walk                              walk;
+	for (++m_asking; !walk.Over();)
+		if (!pipelines->LetGoAhead(m_asking, walk, gone)) return; // (the next call goes through it again)
+	m_asked = false;
 }
 
 // (The texture cache holds an image there: the scenery shares it, or was shown before.)

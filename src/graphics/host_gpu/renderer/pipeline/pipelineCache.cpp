@@ -3109,7 +3109,10 @@ struct PipelineCache::ProgramCache {
 		uint32_t                        asking = 0;
 	};
 	std::unordered_map<Prefetch::Program*, NamedPlan> named_plans;
-	static constexpr size_t                           MaxPlansAhead = 200; // (of both kinds: ~77 KB each, 15 MB)
+	// (Of both kinds, beside the plans' own budget (PlanBudget): one taken out of that budget would send another plan out, and its
+	// next draw would read it back on the GPU thread. The lists round a hall want 510-590 that aren't in memory, of ~30 KB each: 17 MB.
+	// A place none of whose shaders is in memory yet wants some 870 for its ~530 shaders: the nearest scenery's come first.)
+	static constexpr size_t                           MaxPlansAhead = 768;
 
 	static void IndexPrograms(Prefetch& p) {
 		if (!BaseAsked("plan_ahead")) return;
@@ -3162,29 +3165,28 @@ struct PipelineCache::ProgramCache {
 			LiveCounters::Add(LiveCounters::PlanAheadAsked);
 		}
 	}
-	// The plans whose shaders this asking didn't name: into `gone`, for the helper to free.
-	void LetGoPlans(uint32_t asking, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
+	// The plans whose shaders this asking didn't name: into `gone`, for the helper to free. A part a call.
+	void LetGoPlans(uint32_t asking, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
 		const auto before = gone.size();
-		for (auto it = sources_ahead.begin(); it != sources_ahead.end();) {
-			auto& source = *it->first;
-			if (it->second == asking) {
-				++it;
-				continue;
+		if (walk.map == 0) {
+			std::vector<SourceEntry*> go;
+			walk.Next(sources_ahead, [&](const auto& held) { if (held.second != asking) go.push_back(held.first); });
+			for (auto* const source: go) {
+				(void)source->plan_job->Drop();
+				gone.push_back(std::move(source->plan_job));
+				if (source->plan_out && !source->plan_listed) ListOut(*source);
+				sources_ahead.erase(source);
 			}
-			(void)source.plan_job->Drop();
-			gone.push_back(std::move(source.plan_job));
-			if (source.plan_out && !source.plan_listed) ListOut(source);
-			it = sources_ahead.erase(it);
-		}
-		for (auto it = named_plans.begin(); it != named_plans.end();) {
-			if (it->second.asking == asking) {
-				++it;
-				continue;
+		} else {
+			std::vector<Prefetch::Program*> go;
+			walk.Next(named_plans, [&](const auto& held) { if (held.second.asking != asking) go.push_back(held.first); });
+			for (auto* const program: go) {
+				auto& job = named_plans.find(program)->second.job;
+				(void)job->Drop();
+				program->passed = true;
+				gone.push_back(std::move(job));
+				named_plans.erase(program);
 			}
-			(void)it->second.job->Drop();
-			it->first->passed = true;
-			gone.push_back(std::move(it->second.job));
-			it = named_plans.erase(it);
 		}
 		LiveCounters::Add(LiveCounters::PlanAheadLetGo, gone.size() - before);
 	}
@@ -5380,14 +5382,16 @@ bool PipelineCache::AskAhead(std::span<const ShaderAhead::Name> names, uint32_t 
 	return now;
 }
 
-bool PipelineCache::LetGoAhead(uint32_t asking, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
+bool PipelineCache::LetGoAhead(uint32_t asking, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
 	if (!m_mutex.TryLock()) return false;
 	const auto begin = ShaderAhead::NowNs();
 	const bool now   = m_program_cache->unlocked_readers == 0;
-	if (now) {
-		m_program_cache->LetGoPlans(asking, gone);
+	if (now && walk.map < 2) {
+		m_program_cache->LetGoPlans(asking, walk, gone);
+	} else if (now) {
 		const bool room = m_ahead_room && PipelineAheadMode() != 0;
-		if (auto* const recorded = m_program_cache->RecordedPipelines(); recorded != nullptr) recorded->LetGo(asking, {room, room}, gone);
+		if (auto* const recorded = m_program_cache->RecordedPipelines(); recorded != nullptr) recorded->LetGo(asking, {room, room}, walk, gone);
+		else walk.map = ShaderAhead::Walk::Maps;
 	}
 	m_mutex.Unlock();
 	LiveCounters::Add(LiveCounters::ShadersAheadLockNs, static_cast<uint64_t>(ShaderAhead::NowNs() - begin));

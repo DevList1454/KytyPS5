@@ -408,10 +408,10 @@ public:
 	// memory.
 	void PromoteFinished();
 	// KYTY_HIDDEN_AHEAD's helper (shaderAhead.h): what the draws of these shaders need that isn't there, as jobs for it to do. It
-	// names all it wants in one asking after another; LetGoAhead, after an asking's last name: the jobs of what it didn't name,
-	// its to free. False: the cache's lock wasn't free, nothing was done.
+	// names all it wants in one asking after another; LetGoAhead, after an asking's last name, until `walk` is over: the jobs of what
+	// it didn't name, its to free. False: the cache's lock wasn't free, nothing was done.
 	[[nodiscard]] bool AskAhead(std::span<const ShaderAhead::Name> names, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs);
-	[[nodiscard]] bool LetGoAhead(uint32_t asking, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone);
+	[[nodiscard]] bool LetGoAhead(uint32_t asking, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone);
 	// The session's numbers in the log (shader prefetch, unoptimized first builds, shader plans), once: at the window's
 	// close, before the process may end without this cache's destructor.
 	void ReportSession();

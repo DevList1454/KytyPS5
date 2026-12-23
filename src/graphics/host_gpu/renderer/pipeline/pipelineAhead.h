@@ -153,8 +153,9 @@ public:
 	// The game's cache got a pipeline of this content for these shaders from elsewhere (the warmup): one of the pair's is over
 	// too, and no more of the pair's are fetched. Returns a helper's that is wanted no more: the caller's to release.
 	std::shared_ptr<ShaderAhead::Job> NoteMade(uint64_t digest, const PairKey& pair);
-	// After an asking's last name: what it didn't name let go, into `gone` (`room`: what may be held, nothing with the switch at 0).
-	void LetGo(uint32_t asking, Room room, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone);
+	// After an asking's last name: what it didn't name let go, into `gone`, a part at a time (`room`: what may be held, nothing with
+	// the switch at 0).
+	void LetGo(uint32_t asking, Room room, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone);
 	[[nodiscard]] size_t Held() const noexcept { return m_asked.size(); }
 
 private:
