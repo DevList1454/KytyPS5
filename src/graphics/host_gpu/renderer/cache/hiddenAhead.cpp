@@ -259,7 +259,7 @@ void HiddenAhead::Main() {
 		const auto now = Clock::now();
 		// (At the collector's critical level what nobody uses goes first; nothing is made for a while.)
 		const bool any = !m_runs.empty() || !m_textures.empty();
-		if (any) (void)Room(0, now);
+		if (any) Usage();
 		const uint64_t line     = any ? Line() : UINT64_MAX;
 		const bool     critical = m_usage >= line;
 		if (critical) {
@@ -848,6 +848,17 @@ void HiddenAhead::LetGo(bool all) {
 	}
 }
 
+// (Asked for as long as anything is held, ten times a second: of nobody. The memory allocator's own figure is read under a lock of it that
+// the GPU thread takes at every flip and every buffer.)
+void HiddenAhead::Usage() {
+	// (Without a flip since, what was made meanwhile isn't in that figure: the count goes on from the last one, or Room's.)
+	if (const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed); !m_graphics.CanReportMemoryUsage()) m_usage = UINT64_MAX;
+	else if (std::exchange(m_usage_flip, flips) != flips) m_usage = m_resources.GetTextureCache().UsedAtFlip();
+	const uint64_t line = Line();
+	m_short = m_usage > line || m_usage + (m_short ? RoomAgain : RoomLeft) > line;
+}
+
+// (Before something is made: the figure of this moment. Where nothing is shown, as a level loads, no flip brings one.)
 bool HiddenAhead::Room(uint64_t bytes, Clock::time_point now) {
 	if (now >= m_next_usage) {
 		m_next_usage = now + UsageEvery;

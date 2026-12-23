@@ -271,6 +271,7 @@ private:
 	void               Again();                       // (value 3)
 	void               Report(Clock::time_point now);
 	[[nodiscard]] bool Room(uint64_t bytes, Clock::time_point now);
+	void               Usage(); // as the GPU thread found it at the last flip
 
 	GraphicContext&     m_graphics;
 	CommandScheduler&   m_scheduler;
@@ -336,7 +337,7 @@ private:
 	bool                                      m_pace_spent = false; // its last yes came out of the share
 	bool                                      m_full = false; // the textures that wait have no room (as of the last batch)
 	Clock::time_point                         m_next_give {};
-	uint64_t                                  m_usage = 0;
+	uint64_t                                  m_usage = 0, m_usage_flip = 0; // (and the flip it was read after: Usage)
 	bool                                      m_short = false;
 	struct {
 		uint64_t runs = 0, bytes = 0, textures = 0, texture_bytes = 0, shaders = 0, let_go = 0, skipped = 0;

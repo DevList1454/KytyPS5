@@ -393,6 +393,8 @@ public:
 	void RunGarbageCollector();
 	// (KYTY_HIDDEN_AHEAD) The video memory in use from which images go. Any thread.
 	[[nodiscard]] uint64_t CollectsAbove() const noexcept { return m_collects_above.load(std::memory_order_relaxed); }
+	// ... What was in use at the last flip (0: no flip yet, or the driver doesn't say). Any thread, without the driver or a lock.
+	[[nodiscard]] uint64_t UsedAtFlip() const noexcept { return m_used_at_flip.load(std::memory_order_relaxed); }
 	// ... An image that starts there ({}: none), asked once under the lock; and whether that one stands yet, by its slot, whose number moves as it
 	// is freed: any thread, without a lock.
 	[[nodiscard]] ImageId  ImageStartingAt(uint64_t address);
@@ -756,6 +758,7 @@ private:
 	uint64_t                                          m_trigger_gc_memory  = 0;
 	uint64_t                                          m_start_trigger_gc_memory = 0; // (the trigger at start-up)
 	std::atomic<uint64_t>                             m_collects_above {UINT64_MAX}; // (as the last flip had it: CollectsAbove)
+	std::atomic<uint64_t>                             m_used_at_flip {0};            // (UsedAtFlip)
 	uint64_t                                          m_logged_video_memory = 0; // RunGarbageCollector's log line
 	uint64_t                                          m_logged_shared_memory = 0;
 	uint64_t                                          m_logged_working_set   = 0; // (and its line on the PC's memory)
