@@ -69,7 +69,8 @@ constexpr auto     NoFlips     = 50ms; // (without one the game loads, or waits)
 constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
 constexpr uint64_t TouchFlips  = 600;  // (a buffer nobody uses goes stale after 1,800, an image after 20 s)
 constexpr size_t   TouchAtOnce = 64;
-constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u, RoomGiven = uint64_t {128} << 20u;
+constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u;
+constexpr uint64_t ImagesLeft = uint64_t {1024} << 20u, ImagesGiven = uint64_t {768} << 20u; // (under the line, for images: made; given back)
 constexpr uint64_t UndrawnImages = uint64_t {2048} << 20u; // (at most, of images nobody has drawn)
 constexpr uint64_t PoolBlock = uint64_t {64} << 20u;       // (the helper's memory, a block at a time: 2.5 ms of its own)
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
@@ -246,9 +247,9 @@ void HiddenAhead::Main() {
 		if (critical) {
 			ForgetAll();
 			m_next_look = now + 10s;
-		} else if (m_usage > line - std::min(line, RoomGiven) && now >= m_next_give) {
+		} else if (m_usage > line - std::min(line, ImagesGiven) && now >= m_next_give) {
 			m_next_give = now + GiveEvery;
-			GiveBack(m_usage + RoomLeft - line, -std::numeric_limits<float>::infinity());
+			GiveBack(m_usage + ImagesLeft - line, -std::numeric_limits<float>::infinity());
 		}
 		if (now >= m_next_look) {
 			Look(now);
@@ -1008,7 +1009,7 @@ std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point
 		}
 		if (texture->begun) return texture;
 		if (undrawn == UINT64_MAX) undrawn = Undrawn();
-		room = room && undrawn + texture->Size() <= UndrawnImages && Room(texture->Size(), now); // (none farther goes before it)
+		room = room && undrawn + texture->Size() <= UndrawnImages && Room(texture->Size() + ImagesLeft - RoomLeft, now); // (none farther goes before it)
 		if (room) return texture;
 		++at;
 	}

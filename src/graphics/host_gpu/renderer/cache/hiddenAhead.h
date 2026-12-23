@@ -52,10 +52,11 @@
 // its first draw (38 before, one of its 25 technique sets was there), and hides it for no frame: it is met as shown, and left alone.
 // Which video memory. An image is made at its full size, though the game has loaded its small levels alone: the 500 round that hall
 // take 1.7 GB for 230 MB of bytes, the nearest 270 of them, with nearly all it needs, 0.95. So the nearest first, and at most 2 GiB
-// that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 256 MiB
-// under the line where the caches' collectors begin to take things, whose work is the GPU thread's (512 once it was short): a
-// 16 GB card leaves about 4 GiB of room there in play. Nearer the line than 128 MiB, the farthest go again, before a collector starts.
-// Where a T# isn't held whole (12 GB cards and less) buffers alone are made, as long as they fit under the same line.
+// that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 1 GiB
+// under the line where the caches' collectors begin to take things, whose work is the GPU thread's: a hall's frame alone can ask for half
+// of that. A 16 GB card leaves about 4 GiB under the line there in play. Within 768 MiB of it the farthest go again, before a collector
+// starts. A buffer, small beside them, needs 256 MiB (512 once it was short). Where a T# isn't held whole (12 GB cards and less) buffers
+// alone are made, as long as they fit under the same line.
 #include "ahead-table.h"
 #include "common/slotVector.h"
 #include "section-lists.h"
