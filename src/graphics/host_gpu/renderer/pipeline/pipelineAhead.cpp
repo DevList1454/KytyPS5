@@ -286,6 +286,7 @@ void Recorded::AddPipelines(std::span<const std::vector<uint32_t>> recipes, std:
 		computes += key.first == PairKey::ComputePair ? list.size() : 0;
 	}
 	m_state_draws.assign(m_states.size(), 0);
+	m_asked.reserve(Keep); // (or it grows under the cache's lock)
 	m_history.fill(None);
 	m_words.shrink_to_fit();
 	std::printf("Pipelines ahead: the release's record: %zu graphics pipelines and %zu compute ones, %zu shader pairs, %zu forms, "

@@ -5947,6 +5947,7 @@ PipelineCache::PipelineCache(GraphicContext& graphics)
 	g_live_pipeline_cache          = this;
 	m_program_cache->graphics      = &m_graphics;
 	if (BaseAsked("pipeline_ahead")) ModuleStore::KeepHashes(); // (before the first module)
+	if (m_program_cache->plans_by_hash) m_program_cache->sources_ahead.reserve(ProgramCache::MaxPlansAhead); // (or it grows under m_mutex)
 	(void)LiveSwitch::FindBase("prefetch_forms"); // (made for the record: PrefetchForms reads the variable itself, once)
 	(void)LiveSwitch::FindBase("prefetch_pieces"); // (the same: PrefetchPieces)
 	LiveCounters::g_objects_report = [](uint64_t id) {
