@@ -245,7 +245,7 @@ private:
 	void               StageTextures(Clock::time_point now);
 	[[nodiscard]] std::shared_ptr<Texture> NextTexture(Clock::time_point now); // ... whose part comes next; null: none, or no room
 	void               Rank();                                      // the textures' distances, and the queue in their order
-	void               GiveBack(uint64_t bytes, float beyond);      // the farthest images nobody has drawn, farther than that
+	void               GiveBack(uint64_t bytes, float beyond, bool caches); // the farthest images nobody has drawn, farther than that
 	[[nodiscard]] uint64_t Undrawn() const;                         // the bytes of images made and not drawn yet
 	[[nodiscard]] uint64_t Line() const;                            // the video memory in use from which a collector works
 	[[nodiscard]] bool Begin(Run& run);             // its buffer; false: none for now

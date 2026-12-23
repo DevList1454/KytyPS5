@@ -250,7 +250,7 @@ void HiddenAhead::Main() {
 			m_next_look = now + 10s;
 		} else if (m_usage > line - std::min(line, ImagesGiven) && now >= m_next_give) {
 			m_next_give = now + GiveEvery;
-			GiveBack(m_usage + ImagesLeft - line, -std::numeric_limits<float>::infinity());
+			GiveBack(m_usage + ImagesLeft - line, -std::numeric_limits<float>::infinity(), true);
 		}
 		if (now >= m_next_look) {
 			Look(now);
@@ -364,7 +364,7 @@ void HiddenAhead::Rank() {
 	// on the spot moves nothing.)
 	const auto next = std::ranges::find_if(m_waiting_textures, [](const auto& texture) { return !texture->begun; });
 	if (next != m_waiting_textures.end() && Undrawn() + (*next)->Size() > UndrawnImages)
-		GiveBack((*next)->Size(), (*next)->distance + std::abs((*next)->distance) * 0.25f + 5.0f);
+		GiveBack((*next)->Size(), (*next)->distance + std::abs((*next)->distance) * 0.25f + 5.0f, false);
 }
 
 uint64_t HiddenAhead::Undrawn() const {
@@ -375,24 +375,26 @@ uint64_t HiddenAhead::Undrawn() const {
 	return bytes;
 }
 
-void HiddenAhead::GiveBack(uint64_t bytes, float beyond) {
+// (`caches`: of those taken over in a wait too. They are the texture cache's: no longer kept from going stale there, which frees
+// nothing yet, so they don't count.)
+void HiddenAhead::GiveBack(uint64_t bytes, float beyond, bool caches) {
 	std::vector<Texture*> farthest;
 	for (const auto& [begin, texture]: m_textures)
 		if (texture->begun && texture->distance > beyond &&
-		    (!texture->taken.load(std::memory_order_relaxed) || texture->early.load(std::memory_order_relaxed)))
+		    (!texture->taken.load(std::memory_order_relaxed) || (caches && texture->early.load(std::memory_order_relaxed))))
 			farthest.push_back(texture.get());
 	std::ranges::sort(farthest, std::ranges::greater {}, &Texture::distance);
 	uint64_t given = 0;
 	for (auto* const texture: farthest) {
 		if (given >= bytes) break;
-		given += texture->Size();
 		if (texture->taken.load(std::memory_order_acquire)) {
-			// (Taken over in a wait, it is the texture cache's: no longer kept from going stale there.)
+			if (!caches) continue;
 			texture->early.store(false, std::memory_order_relaxed);
 			texture->keep.store(false, std::memory_order_relaxed);
 			continue;
 		}
 		m_images.GiveUp(*texture, Why::Displaced); // (LetGo frees it, at the frames' pace)
+		given += texture->Size();
 	}
 }
 
@@ -1371,6 +1373,7 @@ bool HiddenAhead::TakeOne() {
 	}
 	if (offer.piece == nullptr) return false;
 	Common::SlotId id {};
+	offer.piece->early.store(true, std::memory_order_relaxed); // (before it is taken: GiveBack may end it at once)
 	if (!offer.image) {
 		if (m_buffers.Untouched(*offer.piece)) id = m_resources.GetBufferCache().AheadTake(*this, offer.piece->begin, offer.piece->Size());
 	} else if (m_images.Untouched(*offer.piece)) {
@@ -1380,8 +1383,10 @@ bool HiddenAhead::TakeOne() {
 		if (cache.FindImagesInRegion(offer.piece->begin, offer.piece->Size(), false).empty())
 			id = cache.AheadTake(*this, static_cast<const Texture&>(*offer.piece).info);
 	}
-	if (!id) return true;
-	offer.piece->early.store(true, std::memory_order_relaxed);
+	if (!id) {
+		offer.piece->early.store(false, std::memory_order_relaxed);
+		return true;
+	}
 	LiveCounters::Add(LiveCounters::HiddenAheadHeld);
 	m_kept.push_back({std::move(offer), id});
 	return true;
