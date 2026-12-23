@@ -301,6 +301,7 @@ void HiddenAhead::Look(Clock::time_point now) {
 	if (now >= m_next_levels) {
 		m_next_levels = now + LevelsEvery;
 		FollowLevels();
+		AskAgain();
 	}
 }
 
@@ -372,7 +373,7 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 	}
 }
 
-// The textures not asked for before.
+// The textures not asked for before, or no longer (Unask).
 void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects) {
 	if (!m_textures_on) return;
 	SectionLists::Reader reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
@@ -511,7 +512,7 @@ void HiddenAhead::FollowLevels() {
 		uint32_t              first = 0;
 		if (!reader.ReadTexture(texture->object, read) || !AheadTextureInfo(m_graphics, read.descriptor, info, surface, first) ||
 		    !SameTexture(info, texture->info)) { // (gone, or another by now)
-			for (auto& [object, entry]: m_entries) entry.asked_textures.erase(texture->object);
+			Unask(texture->object);
 			m_images.GiveUp(*texture, Why::Unwanted);
 			at = m_textures.erase(at);
 			continue;
@@ -525,6 +526,29 @@ void HiddenAhead::FollowLevels() {
 	}
 }
 
+// What couldn't be made. (Of a texture asked for every half second nothing is made before its memory is there: StageTextures.)
+void HiddenAhead::AskAgain() {
+	std::vector<uint64_t> objects;
+	for (auto& [package, entry]: m_entries) {
+		if (entry.again.empty() || entry.shown != Clock::time_point {}) continue;
+		objects.assign(entry.again.begin(), entry.again.end());
+		entry.again.clear();
+		for (const auto object: objects) entry.asked_textures.erase(object);
+		AddTextures(entry, objects);
+	}
+}
+
+void HiddenAhead::Refuse(uint64_t object, Why why) {
+	m_told.refused++;
+	(void)why;
+	for (auto& [package, entry]: m_entries)
+		if (entry.asked_textures.contains(object)) entry.again.insert(object);
+}
+
+void HiddenAhead::Unask(uint64_t object) {
+	for (auto& [package, entry]: m_entries) entry.asked_textures.erase(object);
+}
+
 // A run's ranges asked for again with their packages' next choice.
 void HiddenAhead::Unask(const Run& run) {
 	for (auto& [object, entry]: m_entries)
@@ -534,6 +558,7 @@ void HiddenAhead::Unask(const Run& run) {
 // What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again. (Kept from going stale only
 // while the game is held at its limit: TouchKept.)
 void HiddenAhead::FindLost() {
+	m_lost |= std::exchange(m_refused, false);
 	for (auto at = m_runs.begin(); at != m_runs.end();) {
 		const auto& run = *at->second;
 		if (!run.taken.load(std::memory_order_acquire) || m_resources.GetBufferCache().AheadCovered(run.begin, run.end)) {
@@ -550,7 +575,7 @@ void HiddenAhead::FindLost() {
 			++at;
 			continue;
 		}
-		for (auto& [object, entry]: m_entries) entry.asked_textures.erase(texture.object);
+		Unask(texture.object);
 		at     = m_textures.erase(at);
 		m_lost = true;
 	}
@@ -639,13 +664,20 @@ void HiddenAhead::LetGo(bool all) {
 		if (!all && !watched && m_pace_spent) m_pace_left++; // (its watch had ended, with its mapping mostly: no protection now)
 		if (buffer != nullptr) {
 			auto& run = static_cast<Run&>(*buffer);
-			if (const auto known = m_runs.find(run.begin); known != m_runs.end() && known->second == buffer) m_runs.erase(known);
+			// (Still wanted, where it is still listed: made again, of what is there then.)
+			if (const auto known = m_runs.find(run.begin); known != m_runs.end() && known->second == buffer) {
+				Unask(run);
+				m_refused = true;
+				m_runs.erase(known);
+			}
 			if (run.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(m_graphics.allocator, run.buffer, run.allocation);
 			run.buffer = VK_NULL_HANDLE;
 		} else {
 			auto& texture = static_cast<Texture&>(*image);
-			if (const auto known = m_textures.find(texture.begin); known != m_textures.end() && known->second == image)
+			if (const auto known = m_textures.find(texture.begin); known != m_textures.end() && known->second == image) {
+				Refuse(texture.object, texture.why);
 				m_textures.erase(known);
+			}
 			if (texture.image.image) vmaDestroyImage(m_graphics.allocator, texture.image.image, texture.image.allocation);
 			texture.image.image = nullptr;
 		}
@@ -737,12 +769,9 @@ bool HiddenAhead::Begin(Run& run) {
 	return true;
 }
 
-// A texture's image, as the texture cache makes one (Image::Image), but for both queues.
+// A texture's image, as the texture cache makes one (Image::Image), but for both queues. (Its own memory is asked after by who
+// copies it, as far as it is copied: StageTextures.)
 bool HiddenAhead::Begin(Texture& texture) {
-	if (!Alone(texture.begin, texture.Size())) {
-		m_images.GiveUp(texture, Mapped(texture.begin, texture.Size()) ? Why::Shared : Why::NotThere);
-		return false;
-	}
 	const auto              create = ImageOps::TextureCreateInfo(m_graphics, texture.info);
 	vk::ImageFormatProperties limits {};
 	VkImageCreateInfo       info = create;
@@ -859,7 +888,9 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 				m_waiting.pop_front();
 				continue;
 			}
-			if (!m_buffers.Add(run)) {
+			if (!m_buffers.Add(run)) { // (what lies there still is on its way out)
+				Unask(*run);
+				m_refused = true;
 				m_told.refused++;
 				m_runs.erase(run->begin);
 				m_waiting.pop_front();
@@ -916,20 +947,22 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 		if (!texture->begun) {
 			if (!Room(texture->Size(), now)) break;
 			if (Held(texture->begin)) { // (its first use came first)
-				for (auto& [object, entry]: m_entries) entry.asked_textures.erase(texture->object);
+				Unask(texture->object);
 				m_textures.erase(known);
 				m_told.skipped++;
 				done();
 				continue;
 			}
-			if (!m_images.Add(texture)) {
+			// (Before an image is made for it: whether the game has given memory to the levels it says are there, and shows it at
+			// no other address, where a write would meet no watch. Asked again with each part copied: Table::Watch.)
+			const bool alone = Alone(texture->begin, texture->wanted);
+			if (!alone || !m_images.Add(texture)) {
+				Refuse(texture->object, alone ? Why::InTheWay : Mapped(texture->begin, texture->wanted) ? Why::Shared : Why::NotThere);
 				m_textures.erase(known);
-				m_told.refused++;
 				done();
 				continue;
 			}
 			if (!Begin(*texture)) {
-				m_told.refused++;
 				done();
 				continue;
 			}
@@ -947,6 +980,12 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 		const uint64_t size = std::min(texture->wanted - texture->copied, (BatchBytes - m_batch + BlockBytes - 1) & ~(BlockBytes - 1)), from = texture->begin + texture->copied;
 		const auto     watched = m_images.Watch(*texture, from, from + size);
 		bool           read    = watched == Ahead::Table::Watched::Yes;
+		if ((watched == Ahead::Table::Watched::NotThere || watched == Ahead::Table::Watched::Shared) && texture->copied != 0) {
+			// (The game is changing this part: what is copied stays, and the rest is asked for again as a level that came in.)
+			texture->wanted = texture->copied;
+			done();
+			continue;
+		}
 		for (uint64_t at = 0; read && at < size; at += BlockBytes) {
 			m_block.resize(BlockBytes);
 			read = m_backing.Read(from + at, m_block.data(), BlockBytes);

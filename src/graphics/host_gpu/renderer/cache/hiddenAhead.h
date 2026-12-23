@@ -15,7 +15,9 @@
 // - then the textures: those of one layer in a block-compressed format and the 64 KB standard tiling (104 of that hall's 106),
 //   their tiling undone here, a 64 KB block at a time (src/local/ahead-untile.h: the copy engine has no shaders). Only the
 //   levels the game has streamed in, whose bytes come first in its memory; each further one as it comes in, while the
-//   scenery stays hidden. Their images belong to both queues (made so, concurrent: nothing to hand over at the first use).
+//   scenery stays hidden. The game gives a hidden texture memory for those levels alone (449 of the 500 round that hall), so the
+//   memory is asked after part by part, never of the whole texture. One that can't be made now is asked for again twice a second.
+//   Their images belong to both queues (made so, concurrent: nothing to hand over at the first use).
 // - then what its shaders need (KYTY_PLAN_AHEAD, pipeline/shaderAhead.h): the technique sets of what would be seen name them, for
 //   the passes that draw scenery. All of them are asked for again every 10 s while the scenery stays hidden: a plan in
 //   memory now may be swept out before its draw.
@@ -174,6 +176,7 @@ private:
 		Clock::time_point                 read {}, shown {}; // (`shown`: when it left the hidden state; 0: it hasn't)
 		std::set<SectionLists::Range>     asked;          // the ranges runs were made of
 		std::set<uint64_t>                asked_textures; // ... and the textures' objects
+		std::set<uint64_t>                again;          // those of them that couldn't be made, asked for again (AskAgain)
 		std::map<uint64_t, uint8_t>       asked_sets;     // ... and the technique sets, with their passes
 		std::vector<ShaderAhead::Name>    names;          // their shaders
 		float                             distance = 0.0f; // its nearest thing's, at the last choice
@@ -203,6 +206,7 @@ private:
 	void               TouchKept();
 	void               FindLost();
 	void               Unask(const Run& run);
+	void               Unask(uint64_t object);
 
 	// Ahead::Pages
 	bool Mapped(uint64_t address, uint64_t size) override;
@@ -223,6 +227,8 @@ private:
 	bool               Shaders(Clock::time_point now); // a few names asked for, or a job done; false: nothing to do
 	void               ForgetShaders();
 	void               FollowLevels();              // the textures whose further levels came in meanwhile
+	void               AskAgain();
+	void               Refuse(uint64_t object, Ahead::Why why); // a texture not made, or given up: asked for again
 	bool               Make(Clock::time_point now); // one batch; false: nothing to do
 	void               StageRuns(Clock::time_point now);
 	void               StageTextures(Clock::time_point now);
@@ -274,6 +280,7 @@ private:
 	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {}, m_next_levels {};
 	bool                                      m_again = false; // a package is on its way: looked at sooner
 	bool                                      m_lost  = false; // something is to be made again: a choice without a step taken
+	bool                                      m_refused = false; // (runs that couldn't be made: with the next look for what was lost)
 	Clock::time_point                         m_next_lost {};
 	// The shaders: this asking's names (Shaders), and the jobs they gave.
 	std::vector<ShaderAhead::Name>            m_names;
