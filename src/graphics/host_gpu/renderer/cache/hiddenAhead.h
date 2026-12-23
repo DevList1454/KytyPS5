@@ -312,6 +312,7 @@ private:
 	struct Later {
 		Clock::time_point       at {};
 		std::array<uint32_t, 8> words {}; // (its T# as it was found to be of a kind that isn't made here)
+		uint64_t                changes = 0; // (its memory shown elsewhere too: how often mappings had changed then; asked again once they do)
 	};
 	std::map<uint64_t, Later>                 m_later;           // the textures' objects that couldn't be made: when they are asked for again
 	struct There {

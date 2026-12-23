@@ -502,6 +502,12 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 			if (std::ranges::find(owners, entry.serial) == owners.end()) owners.push_back(entry.serial);
 			continue;
 		}
+		// (Its memory isn't there yet, by the table of offsets: no lock is taken to find that again and again.)
+		if (!LibKernel::Memory::IsBackedUnheld(begin, texture->LevelEnd(first))) {
+			Tell(true, Why::NotThere);
+			Refuse(object);
+			continue;
+		}
 		if (const auto id = Held(begin)) {
 			m_there.insert_or_assign(object, There {begin, SlotOf(id)});
 			entry.asked_textures.erase(object);
@@ -665,11 +671,16 @@ void HiddenAhead::FollowLevels() {
 void HiddenAhead::AskAgain(Clock::time_point now) {
 	std::vector<uint64_t> objects;
 	const size_t          waiting = m_waiting_textures.size();
+	const uint64_t        changes = LibKernel::Memory::BackingOffsetChanges();
+	const auto            due     = [&](uint64_t object) {
+        const auto later = m_later.find(object);
+        return later == m_later.end() || (later->second.at <= now && (later->second.changes == 0 || later->second.changes != changes));
+	};
 	for (auto& [package, entry]: m_entries) {
 		if (entry.again.empty() || entry.shown != Clock::time_point {}) continue;
 		objects.clear();
 		for (const auto object: entry.again)
-			if (const auto later = m_later.find(object); later == m_later.end() || later->second.at <= now) objects.push_back(object);
+			if (due(object)) objects.push_back(object);
 		for (const auto object: objects) entry.again.erase(object), entry.asked_textures.erase(object);
 		AddTextures(entry, objects);
 	}
@@ -681,7 +692,9 @@ void HiddenAhead::Tell(bool image, Why why) {
 }
 
 void HiddenAhead::Refuse(uint64_t object) {
-	m_later[object].at = Clock::now() + AskLater;
+	auto& later   = m_later[object];
+	later.at      = Clock::now() + AskLater;
+	later.changes = 0;
 	for (auto& [package, entry]: m_entries)
 		if (entry.asked_textures.contains(object)) entry.again.insert(object);
 }
@@ -1134,8 +1147,10 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			// no other address, where a write would meet no watch. Asked again with each part copied: Table::Watch.)
 			const bool alone = Alone(texture->begin, texture->wanted);
 			if (!alone || !m_images.Add(texture)) {
-				Tell(true, alone ? Why::InTheWay : Mapped(texture->begin, texture->wanted) ? Why::Shared : Why::NotThere);
+				const auto why = alone ? Why::InTheWay : Mapped(texture->begin, texture->wanted) ? Why::Shared : Why::NotThere;
+				Tell(true, why);
 				Refuse(texture->object);
+				if (why == Why::Shared) m_later[texture->object].changes = LibKernel::Memory::BackingOffsetChanges();
 				m_textures.erase(known);
 				unmade();
 				continue;
