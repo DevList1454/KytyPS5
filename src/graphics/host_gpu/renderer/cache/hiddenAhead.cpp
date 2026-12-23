@@ -663,7 +663,7 @@ bool HiddenAhead::Stands(uint64_t slot) const {
 // they were: no level came. That is all but a few, each time.)
 void HiddenAhead::FollowLevels() {
 	for (auto at = m_textures.begin(); at != m_textures.end();) {
-		const auto texture = at->second;
+		const auto& texture = at->second;
 		if (texture->queued || texture->wanted == texture->Size()) {
 			++at;
 			continue;
@@ -751,8 +751,8 @@ void HiddenAhead::Miss(const Ahead::Span& span, bool shared) {
 	entry            = {span, shared ? LibKernel::Memory::BackingOffsetChanges() : 0};
 }
 
-// What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again. (Kept from going stale only
-// while the game is held at its limit: TouchKept.)
+// What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again, that thing alone. (Kept from going
+// stale only while the game is held at its limit: TouchKept.)
 void HiddenAhead::FindLost() {
 	m_lost |= std::exchange(m_refused, false);
 	for (auto at = m_missing.begin(); at != m_missing.end();) {
@@ -766,16 +766,15 @@ void HiddenAhead::FindLost() {
 		at     = m_missing.erase(at);
 		m_lost = true;
 	}
-	for (auto at = m_runs.begin(); at != m_runs.end();) {
-		const auto& run = *at->second;
-		if (!run.taken.load(std::memory_order_acquire) || m_resources.GetBufferCache().AheadCovered(run.begin, run.end)) {
-			++at;
-			continue;
-		}
+	for (auto& [begin, run]: m_runs) {
+		if (!run->taken.load(std::memory_order_acquire) || m_resources.GetBufferCache().AheadCovered(run->begin, run->end)) continue;
 		Rest(false);
-		Unask({run.begin, run.end});
-		at     = m_runs.erase(at);
-		m_lost = true;
+		auto again    = std::make_shared<Run>();
+		again->begin  = run->begin;
+		again->end    = run->end;
+		again->owners = std::move(run->owners);
+		run           = again;
+		m_waiting.push_back(std::move(again));
 	}
 	for (auto at = m_textures.begin(); at != m_textures.end();) {
 		const auto& texture = *at->second;
@@ -784,9 +783,8 @@ void HiddenAhead::FindLost() {
 			continue;
 		}
 		Rest(false);
-		Unask(texture.object);
-		at     = m_textures.erase(at);
-		m_lost = true;
+		Refuse(texture.object); // (asked for again: AskAgain)
+		at = m_textures.erase(at);
 	}
 }
 
