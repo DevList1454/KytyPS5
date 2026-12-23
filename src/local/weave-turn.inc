@@ -616,7 +616,7 @@ void RenderExecutor::WeaveTest(uint32_t s) {
 			for (const auto& dep: set->images) {
 				if (dep.target) continue;
 				const auto* image = textures.TryGetImage(dep.id);
-				if (image == nullptr || !(image->IsMaybeCpuDirty() || TextureCache::MayBeWritten(*image, dep.desc))) continue;
+				if (image == nullptr || !(image->IsMaybeCpuDirty() || TextureCache::MayBeWrittenCompared(*image, dep.desc))) continue;
 				written = true;
 				// (Refreshed as the normal path's FindTexture would, unless it can't be, or an earlier draw of the
 				// strand renders into it.)

@@ -3611,7 +3611,7 @@ bool TextureCache::DirtyForView(const Image& image, const ImageDesc& desc) {
 // KYTY_LEVELS_CURRENT (live levels_current, a weave base switch): a view's levels found clean are remembered with the image, until any of its
 // bytes gets dirty. A texture still streamed in stays dirty below the levels its views read, for as long as the game hasn't loaded them:
 // each use of it asked DirtyForView again, and the weave took it for one to refresh. 0: as before. 2, the verify value: DirtyForView asked
-// each time all the same, and compared (levels_current_mismatch must read 0).
+// each time all the same, and compared (levels_current_mismatch must read 0); but for the weave's workers, who can't read the dirty ranges.
 bool TextureCache::WrittenForView(const Image& image, const ImageDesc& desc) {
 	const auto mode  = s_levels_current->load(std::memory_order_relaxed);
 	const bool known = !MayBeWritten(image, desc);
@@ -3620,7 +3620,10 @@ bool TextureCache::WrittenForView(const Image& image, const ImageDesc& desc) {
 	const bool dirty    = DirtyForView(image, desc);
 	if (known) {
 		LiveCounters::Add(LiveCounters::LevelsCurrentCompared);
-		if (dirty && image.validity.load(std::memory_order_acquire) == validity) { // (a write meanwhile moves it first)
+		// (A write meanwhile marks its bytes, then moves validity: one between the two is given the time to.)
+		const auto same = [&] { return image.validity.load(std::memory_order_acquire) == validity; };
+		for (int n = 0; n < 1000 && dirty && same(); ++n) std::this_thread::yield();
+		if (dirty && same()) {
 			LiveCounters::Add(LiveCounters::LevelsCurrentMismatch);
 			std::printf("Texture levels: MISMATCH: remembered as clean, dirty by the image: 0x%llx, levels %u + %u\n",
 			            static_cast<unsigned long long>(image.info.data.address), desc.view_info.base_level, desc.view_info.level_count);

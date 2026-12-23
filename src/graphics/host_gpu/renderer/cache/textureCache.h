@@ -575,6 +575,11 @@ private:
 		return image.IsDefinitelyCpuDirty() && !(s_levels_current->load(std::memory_order_relaxed) != 0 && desc.type == BindingType::Texture &&
 		                                         image.LevelsCurrent(desc.view_info.base_level, desc.view_info.level_count));
 	}
+	// The same on the GPU thread, which may read the dirty ranges: with the verify value what was remembered is compared here too.
+	[[nodiscard]] static bool MayBeWrittenCompared(const Image& image, const ImageDesc& desc) {
+		if (!image.IsDefinitelyCpuDirty()) return false;
+		return MayBeWritten(image, desc) || (s_levels_current->load(std::memory_order_relaxed) == 2 && WrittenForView(image, desc));
+	}
 	static inline std::atomic<int64_t> s_no_switch {0};
 	static inline std::atomic<int64_t>* s_levels_current = &s_no_switch; // (the switch, once a texture cache stands)
 	// (Of an image that is dirty) DirtyForView, its no noted with the image.
