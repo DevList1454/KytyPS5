@@ -108,7 +108,7 @@ public:
 		uint64_t                object = 0; // the game's
 		uint64_t                copied = 0; // its bytes on the card so far (whole 64 KB blocks)
 		uint64_t                wanted = 0; // ... and to be: up to the largest level streamed in
-		bool                    queued = false;
+		bool                    queued = false, begun = false; // (the helper's: in its queue; its image made)
 		std::vector<uint32_t>   owners;
 		[[nodiscard]] uint64_t LevelEnd(uint32_t level) const { return surface.mips[level].offset + surface.mips[level].size; }
 		// The levels that are on the card whole: the first bytes of it.

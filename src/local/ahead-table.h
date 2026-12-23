@@ -110,7 +110,7 @@ public:
 	Table& operator=(const Table&) = delete;
 
 	// --- The helper's ---
-	// False: a piece is over some of it already.
+	// False: a piece is over some of it already, or it isn't a new one.
 	bool Add(const std::shared_ptr<Piece>& piece);
 	// The pages of [begin, end), at most WatchBytes of the piece's own, watched from now on. False: the piece is Gone, or not all
 	// of it is mapped (then it is Gone). Read them only after it.

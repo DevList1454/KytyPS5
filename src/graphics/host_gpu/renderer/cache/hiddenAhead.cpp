@@ -877,11 +877,13 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
             m_waiting_textures.pop_front();
 		};
 		const auto known = m_textures.find(texture->begin);
-		if (texture->copied >= texture->wanted || known == m_textures.end() || known->second != texture) {
+		// (Taken between two batches: the rest is the texture cache's, and its image isn't looked at here any more.)
+		if (texture->copied >= texture->wanted || known == m_textures.end() || known->second != texture ||
+		    texture->taken.load(std::memory_order_acquire)) {
 			done();
 			continue;
 		}
-		if (!texture->image.image) {
+		if (!texture->begun) {
 			if (!Room(texture->Size(), now)) break;
 			if (Held(texture->begin)) { // (its first use came first)
 				m_textures.erase(known);
@@ -901,6 +903,7 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 				continue;
 			}
 			m_usage += texture->Size();
+			texture->begun = true;
 			m_new_images.push_back(texture->image.image);
 		}
 		if (std::ranges::find(m_filled, texture) == m_filled.end()) {
@@ -1055,7 +1058,7 @@ void HiddenAhead::NoteMismatch(const char* what, uint64_t address, uint64_t size
 	LiveCounters::Add(LiveCounters::HiddenAheadMismatch);
 	static std::atomic<uint32_t> reports {0};
 	if (reports.fetch_add(1, std::memory_order_relaxed) >= 16) return;
-	std::printf("Hidden scenery ahead: MISMATCH: %s: 0x%llx, 0x%llx\n", what, u(address), u(size));
+	std::printf("[tsc %llu] Hidden scenery ahead: MISMATCH: %s: 0x%llx, 0x%llx\n", static_cast<unsigned long long>(__rdtsc()), what, u(address), u(size));
 	std::fflush(stdout);
 }
 
