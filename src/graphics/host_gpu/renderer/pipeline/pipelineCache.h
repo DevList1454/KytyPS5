@@ -5,6 +5,7 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/threads.h"
+#include "graphics/host_gpu/renderer/pipeline/shaderAhead.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
@@ -403,6 +404,11 @@ public:
 	// Each flip (from the CPU or the GPU's commands): optimized builds in place, shader plans unused for a while out of
 	// memory.
 	void PromoteFinished();
+	// KYTY_HIDDEN_AHEAD's helper (shaderAhead.h): what the draws of these shaders need that isn't there, as jobs for it to do. It
+	// names all it wants in one asking after another; LetGoAhead, after an asking's last name: the jobs of what it didn't name,
+	// its to free. False: the cache's lock wasn't free, nothing was done.
+	[[nodiscard]] bool AskAhead(std::span<const ShaderAhead::Name> names, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs);
+	[[nodiscard]] bool LetGoAhead(uint32_t asking, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone);
 	// The session's numbers in the log (shader prefetch, unoptimized first builds, shader plans), once: at the window's
 	// close, before the process may end without this cache's destructor.
 	void ReportSession();

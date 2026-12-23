@@ -11,6 +11,8 @@
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/image/image.h"
+#include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
+#include "graphics/shader/shader.h"
 #include "kernel/memory.h"
 
 #include "ahead-copy.h"
@@ -50,6 +52,8 @@ constexpr uint64_t StagingBytes = 512 * 1024;       // (a batch and its slices' 
 constexpr size_t   BatchSlices  = 64;
 constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
 constexpr auto     LookEvery = 100ms, LookSoon = 10ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 500ms;
+constexpr auto     AskEvery = 3000ms; // (the shaders of all that is hidden, from the first)
+constexpr size_t   AskNames = 8;      // ... at a time: the pipeline cache's lock is held for some 5 us
 constexpr auto     SureAfter = 500ms, SureSoon = 20ms; // the second reading of a package's lists, hidden or being shown
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
 constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u;
@@ -116,6 +120,7 @@ void HiddenAhead::Stop() {
 	if (m_pool != VK_NULL_HANDLE) d.vkDestroyCommandPool(m_graphics.device, m_pool, nullptr);
 	m_semaphore = VK_NULL_HANDLE, m_pool = VK_NULL_HANDLE;
 	m_staging.reset();
+	for (auto& lane: m_jobs) lane.clear();
 }
 
 // --- Any thread ---
@@ -181,6 +186,7 @@ void HiddenAhead::Main() {
 		}
 		if (m_manager == 0 || m_lane_failed || m_switch->load(std::memory_order_relaxed) == 0) {
 			ForgetAll();
+			ForgetShaders();
 			LetGo();
 			std::this_thread::sleep_for(LookEvery);
 			continue;
@@ -200,9 +206,11 @@ void HiddenAhead::Main() {
 			LiveCounters::Add(LiveCounters::HiddenAheadReadUs, Us(Clock::now() - now));
 		}
 		LetGo();
-		if (!Make(Clock::now())) {
+		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
 			Report(now);
-			std::this_thread::sleep_for(m_waiting.empty() && m_waiting_textures.empty() ? 5ms : 20ms); // (some wait for room)
+			// (Some may wait for room.)
+			const auto next = m_waiting.empty() && m_waiting_textures.empty() ? std::min(m_next_look, m_next_asking) : now + 20ms;
+			std::this_thread::sleep_for(std::clamp<Clock::duration>(next - Clock::now(), 1ms, LookEvery));
 		}
 	}
 	ForgetAll();
@@ -274,7 +282,8 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	std::vector<std::pair<float, Entry*>> order;
 	for (auto& [object, entry]: m_entries) {
 		if (!entry.sure || entry.shown != Clock::time_point {}) continue;
-		order.emplace_back(SectionLists::Nearest(entry.contents, view), &entry);
+		entry.distance = SectionLists::Nearest(entry.contents, view);
+		order.emplace_back(entry.distance, &entry);
 	}
 	std::ranges::sort(order, {}, &std::pair<float, Entry*>::first);
 	SectionLists::Choice choice;
@@ -282,6 +291,7 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 		SectionLists::Choose(entry->contents, view, choice);
 		AddRuns(*entry, choice.buffers);
 		AddTextures(*entry, choice.textures);
+		AddNames(*entry, choice.sets);
 	}
 }
 
@@ -360,6 +370,101 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 		m_textures.emplace(begin, texture);
 		m_waiting_textures.push_back(std::move(texture));
 	}
+}
+
+// The shaders of the technique sets, and of passes of them, not met before.
+void HiddenAhead::AddNames(Entry& entry, const std::vector<SectionLists::Choice::Use>& sets) {
+	SectionLists::Reader                reader(m_backing, SectionLists::ClassesAt(SectionLists::g_eboot));
+	std::vector<SectionLists::Programs> programs;
+	for (const auto& [set, passes]: sets) {
+		auto&         asked = entry.asked_sets[set];
+		const uint8_t more  = passes & ~asked;
+		if (more != 0 && reader.ReadPrograms(set, more, programs)) asked |= more;
+	}
+	std::unordered_map<uint64_t, uint64_t> hashes; // (many sets share a program)
+	const auto                             hash = [&](uint64_t code) {
+        const auto [known, first] = hashes.try_emplace(code, 0);
+        if (first && !ShaderHashAtNoFault(code, known->second)) known->second = 0;
+        return known->second;
+	};
+	bool added = false;
+	for (const auto& [vertex, pixel]: programs) {
+		const ShaderAhead::Name name {hash(vertex), pixel != 0 ? hash(pixel) : 0};
+		if (name.vertex == 0 || (pixel != 0 && name.pixel == 0) || std::ranges::find(entry.names, name) != entry.names.end()) continue;
+		entry.names.push_back(name);
+		added = true;
+	}
+	if (added) m_next_asking = {};
+}
+
+// What the shaders of all that is hidden need: asked of the pipeline cache a few names at a time, the nearest package's first; then
+// the jobs that gave, one a call; then the next asking.
+bool HiddenAhead::Shaders(Clock::time_point now) {
+	auto* const pipelines = m_pipelines.load(std::memory_order_acquire);
+	if (pipelines == nullptr) return false;
+	if (!m_asks) {
+		for (auto& lane: m_jobs) {
+			if (lane.empty()) continue;
+			const auto job = std::move(lane.front());
+			lane.pop_front();
+			if (job->Now() == ShaderAhead::Job::Queued) m_told.shaders++;
+			{
+				// (It reads a file the GPU thread reads too, one at a time.)
+				const LocalPlatform::GamePriority raised;
+				job->Do();
+			}
+			LiveCounters::Add(LiveCounters::ShadersAheadUs, Us(Clock::now() - now));
+			m_last_work = now;
+			return true;
+		}
+		if (now < m_next_asking) return false;
+		m_next_asking = now + AskEvery;
+		std::vector<const Entry*> order;
+		for (const auto& [object, entry]: m_entries)
+			if (!entry.names.empty()) order.push_back(&entry);
+		if (order.empty() && !m_asked) return false;
+		std::ranges::sort(order, {}, &Entry::distance);
+		std::set<ShaderAhead::Name> met;
+		m_names.clear();
+		for (const auto* entry: order)
+			for (const auto& name: entry->names)
+				if (met.insert(name).second) m_names.push_back(name);
+		m_name = 0;
+		m_asks = true;
+		++m_asking;
+	}
+	bool done = false;
+	if (m_name < m_names.size()) {
+		const auto                      part = std::span<const ShaderAhead::Name>(m_names).subspan(m_name).first(std::min(AskNames, m_names.size() - m_name));
+		std::vector<ShaderAhead::Asked> jobs;
+		{
+			const LocalPlatform::GamePriority raised;
+			done = pipelines->AskAhead(part, m_asking, jobs);
+		}
+		if (done) m_name += part.size();
+		for (auto& [job, lane]: jobs) m_jobs[std::min<size_t>(lane, m_jobs.size() - 1)].push_back(std::move(job));
+	} else {
+		std::vector<std::shared_ptr<ShaderAhead::Job>> gone; // (freed here)
+		{
+			const LocalPlatform::GamePriority raised;
+			done = pipelines->LetGoAhead(m_asking, gone);
+		}
+		if (done) m_asks = false, m_asked = !m_names.empty();
+	}
+	if (!done) std::this_thread::sleep_for(200us); // (the lock isn't free: a pipeline is being made)
+	return true;
+}
+
+// The switch is off, or the world gone: an asking without names.
+void HiddenAhead::ForgetShaders() {
+	auto* const pipelines = m_pipelines.load(std::memory_order_acquire);
+	for (auto& lane: m_jobs) lane.clear();
+	m_names.clear();
+	m_asks = false;
+	if (!m_asked || pipelines == nullptr) return;
+	std::vector<std::shared_ptr<ShaderAhead::Job>> gone;
+	const LocalPlatform::GamePriority              raised;
+	if (pipelines->LetGoAhead(++m_asking, gone)) m_asked = false;
 }
 
 // (The texture cache holds an image there: the scenery shares it, or was shown before.)
@@ -810,13 +915,14 @@ void HiddenAhead::Submit() {
 
 // Nothing made for 2 s after something was: one line.
 void HiddenAhead::Report(Clock::time_point now) {
-	if (m_told.runs + m_told.textures == 0 || m_last_work == Clock::time_point {} || now < m_last_work + 2s) return;
+	if (m_told.runs + m_told.textures + m_told.shaders == 0 || m_last_work == Clock::time_point {} || now < m_last_work + 2s) return;
 	size_t hidden = 0;
 	for (const auto& [object, entry]: m_entries) hidden += entry.sure ? 1 : 0;
-	std::printf("[tsc %llu] Hidden scenery ahead: %llu runs (%.1f MB), %llu textures (%.1f MB) made of %zu packages' lists in zone 0x%x; "
+	std::printf("[tsc %llu] Hidden scenery ahead: %llu runs (%.1f MB), %llu textures (%.1f MB), %llu shader jobs made of %zu packages' lists in "
+	            "zone 0x%x; "
 	            "%llu there already, %llu refused, %llu let go; %zu wait%s\n",
 	            static_cast<unsigned long long>(__rdtsc()), u(m_told.runs), MB(m_told.bytes), u(m_told.textures), MB(m_told.texture_bytes),
-	            hidden, m_world.zone, u(m_told.skipped), u(m_told.refused), u(m_told.let_go), m_waiting.size() + m_waiting_textures.size(),
+	            u(m_told.shaders), hidden, m_world.zone, u(m_told.skipped), u(m_told.refused), u(m_told.let_go), m_waiting.size() + m_waiting_textures.size(),
 	            m_short ? " (video memory short)" : "");
 	std::fflush(stdout);
 	m_told      = {};
@@ -1013,9 +1119,6 @@ void MemoryTracker::AdoptClean(uint64_t vaddr, uint64_t size) {
 	});
 }
 
-// Any thread: a write fault first ends a watch of the helper's, then is the caches' as before, unless nobody else watches the
-// page: it is writable then, and the write goes on. (A page only the helper watched would else stay protected for ever: no
-// cache has anything to drop there.)
 // A mapping gone: after UnmapOnGpuThread, whose lock over the mapped ranges the table's must not come under. (A watch it ends
 // inside a range being released needs no change of the pages' protection: they go.)
 void GpuResourceManager::AheadUnmapped(uint64_t vaddr, uint64_t size, bool releasing) {
@@ -1026,6 +1129,14 @@ void GpuResourceManager::AheadUnmapped(uint64_t vaddr, uint64_t size, bool relea
 	PageManager::SetUnmappingRange(0, 0);
 }
 
+// (The pipeline cache outlives the helper: RenderContext's members.)
+void GpuResourceManager::UsePipelinesAhead(PipelineCache& pipelines) {
+	m_hidden_ahead.UsePipelines(pipelines);
+}
+
+// Any thread: a write fault first ends a watch of the helper's, then is the caches' as before, unless nobody else watches the
+// page: it is writable then, and the write goes on. (A page only the helper watched would else stay protected for ever: no
+// cache has anything to drop there.)
 bool GpuResourceManager::HandleFaultFirst(PageFaultAccess access, uint64_t fault_vaddr) noexcept {
 	if (access == PageFaultAccess::Write) {
 		if (auto* ahead = HiddenAhead::Active(); ahead != nullptr && ahead->WriteFault(fault_vaddr)) [[unlikely]] {

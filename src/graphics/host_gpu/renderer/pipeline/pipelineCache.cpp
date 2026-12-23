@@ -15,6 +15,7 @@
 #include "graphics/host_gpu/renderer/pipeline/moduleStore.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineBinaries.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCacheBlobs.h"
+#include "graphics/host_gpu/renderer/pipeline/shaderAhead.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderReadObserver.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
@@ -547,6 +548,22 @@ static bool PreloadByUseOn() {
 	return on.load(std::memory_order_relaxed) != 0;
 }
 
+// KYTY_PLAN_AHEAD (live plan_ahead): the resource plans of hidden scenery's shaders (KYTY_HIDDEN_AHEAD names them) read by its helper
+// before their first draws: those the sweep sent out, and those the shader prefetch wrote for a program the game hasn't met
+// (ProgramCache::AskPlans). Else the GPU thread reads each at its first draw: ~72 us, 85 of them in the frame a hall comes into
+// view (KytyPS5 v3 S391). 0: that, as before.
+static bool PlanAheadOn() {
+	static auto& on = LiveSwitch::FindBase("plan_ahead");
+	return on.load(std::memory_order_relaxed) != 0;
+}
+
+// Whether a weave base switch is meant to be on, for what is made as the cache is, before the weave's start gates decide
+// (Weave::Predicted, as PrefetchFormsAsked).
+static bool BaseAsked(const char* name) {
+	const char* set = std::getenv(LiveSwitch::Variable(name).c_str());
+	return set != nullptr && *set != '\0' ? std::strtoll(set, nullptr, 10) != 0 : Weave::Predicted() && LiveSwitch::BaseValueOf(name) != 0;
+}
+
 // (Mode 4) The plans of the programs the ahead pool prepares kept in memory until their first lookup (AheadJob).
 static bool AheadPlanPinOn() {
 	return ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4;
@@ -848,6 +865,14 @@ struct PipelineCache::ProgramCache {
 		if (job.ahead && job.after_done) job.after_done(job);
 	}
 
+	// (KYTY_PLAN_AHEAD) A plan out of memory read by the helper, and kept here until a lookup takes it (TakeAheadPlan).
+	struct EntryPlanJob final: ShaderAhead::Job {
+		explicit EntryPlanJob(const SpilledPlan& place): spilled(place) {}
+		bool                               Run() override { return LoadPlanBytes(spilled, plan, linear); }
+		const SpilledPlan                  spilled;
+		ShaderRecompiler::IR::ResourcePlan plan;
+		bool                               linear = false;
+	};
 	struct SourceEntry {
 		explicit SourceEntry(ShaderRecompiler::IR::ResourcePlan plan)
 		    : resource_plan(std::move(plan)) {}
@@ -888,6 +913,9 @@ struct PipelineCache::ProgramCache {
 		bool plan_pinned = false;
 		// KYTY_SPEC_PRELOAD_FIX: sent out as a preload no lookup used; not preloaded again until a lookup uses it.
 		bool preload_shunned = false;
+		// (KYTY_PLAN_AHEAD) The helper's job for its plan, while the plan is out; its shader was named.
+		std::shared_ptr<EntryPlanJob> plan_job;
+		bool                          plan_named = false;
 		// (Mode 4) The scene whose warmup listed it last (KeepScenePlans; SceneTags::None: none), and whether a lookup has
 		// met it since.
 		bool     keep_met   = false;
@@ -990,9 +1018,61 @@ struct PipelineCache::ProgramCache {
 		source.plan_node   = plans_out_by_use.emplace(by_lookup ? source.plan_lookup : source.plan_use, &source);
 		source.plan_listed = true;
 	}
+	// --- KYTY_PLAN_AHEAD, all under the cache's m_mutex ---
+	// The programs by their code's hash (up to four of one), where the switch is meant to be on; the ones with a job, and the
+	// asking that named them last (AskPlans).
+	const bool                                      plans_by_hash = BaseAsked("plan_ahead");
+	std::unordered_multimap<uint64_t, SourceEntry*> by_hash;
+	std::unordered_map<SourceEntry*, uint32_t>      sources_ahead;
+	bool                                            ahead_late = false; // (TakeAheadPlan's last answer: a job that wasn't done)
+	// A program just made (or erased: ForgetAhead, UnnoteProgram).
+	void NoteProgram(const ProgramKey& key, SourceEntry& source) {
+		if (plans_by_hash) by_hash.emplace(key.hash, &source);
+	}
+	void UnnoteProgram(const ProgramKey& key, const SourceEntry& source) {
+		const auto [first, last] = by_hash.equal_range(key.hash);
+		const auto found         = std::find_if(first, last, [&](const auto& noted) { return noted.second == &source; });
+		if (found != last) by_hash.erase(found);
+	}
+	// The source's job, no longer its own; null: none.
+	std::shared_ptr<EntryPlanJob> ForgetAhead(SourceEntry& source) {
+		if (source.plan_job != nullptr) sources_ahead.erase(&source);
+		return std::move(source.plan_job);
+	}
+	// TakeLoadedPlan, the helper's plan first.
+	bool TakeAheadPlan(SourceEntry& source, ShaderRecompiler::IR::ResourcePlan& plan) {
+		const auto job = ForgetAhead(source);
+		ahead_late     = false;
+		if (job != nullptr) {
+			const auto state = job->Now();
+			if (state == ShaderAhead::Job::Done && job->linear == (source.plan_linear != nullptr)) {
+				plan = std::move(job->plan);
+				LiveCounters::Add(LiveCounters::PlanAheadReady);
+				return true;
+			}
+			ahead_late = state != ShaderAhead::Job::Done && state != ShaderAhead::Job::Failed;
+			(void)job->Drop();
+			LiveCounters::Add(state == ShaderAhead::Job::Failed ? LiveCounters::PlanAheadFailed : LiveCounters::PlanAheadDropped);
+		}
+		return TakeLoadedPlan(source, plan);
+	}
+	// EnsurePlan's own read (LoadPlanBytes), counted by why the helper had none.
+	bool LoadPlanHere(const SourceEntry& source, ShaderRecompiler::IR::ResourcePlan& plan, bool& linear) const {
+		if (!PlanAheadOn()) return LoadPlanBytes(source.plan_spilled, plan, linear);
+		const auto begin = ShaderAhead::NowNs();
+		const bool read  = LoadPlanBytes(source.plan_spilled, plan, linear);
+		ShaderAhead::NoteSync(LiveCounters::PlanSyncUnnamed,
+		                      ahead_late          ? ShaderAhead::Why::Waiting
+		                      : source.plan_named ? ShaderAhead::Why::Unasked
+		                                          : ShaderAhead::Why::Unnamed,
+		                      begin);
+		return read;
+	}
+
 	// An entry about to be erased: no queue keeps it (rare: a warm program whose code changed).
 	void ForgetPlanLoads(SourceEntry& entry) {
 		UnlistPlan(entry);
+		(void)ForgetAhead(entry);
 		programs_erased++;
 		if (!loads_tracked.empty()) loads_tracked.erase(&entry);
 	}
@@ -1000,6 +1080,7 @@ struct PipelineCache::ProgramCache {
 	// The plan back in the entry (its linear SRT plan kept meanwhile).
 	void RestorePlan(SourceEntry& source, ShaderRecompiler::IR::ResourcePlan plan) {
 		UnlistPlan(source);
+		(void)ForgetAhead(source);
 		plan.linear_srt      = std::move(source.plan_linear);
 		source.resource_plan = std::move(plan);
 		// (The guard knows the plan by its address: the same, but it is checked again from the start.)
@@ -1163,10 +1244,10 @@ struct PipelineCache::ProgramCache {
 		}
 		if (!source.plan_out) return;
 		ShaderRecompiler::IR::ResourcePlan plan;
-		if (!TakeLoadedPlan(source, plan)) {
+		if (!TakeAheadPlan(source, plan)) {
 			PreloadPlans(last_use);
 			bool linear = false;
-			if (!LoadPlanBytes(source.plan_spilled, plan, linear) || linear != (source.plan_linear != nullptr))
+			if (!LoadPlanHere(source, plan, linear) || linear != (source.plan_linear != nullptr))
 				EXIT("a shader's resource plan could not be read back from the scratch file\n");
 		}
 		RestorePlan(source, std::move(plan));
@@ -1418,6 +1499,9 @@ struct PipelineCache::ProgramCache {
 			std::vector<Group*> groups; // its recorded inputs', then its guesses'
 			std::atomic<Group*> planned {nullptr};
 			bool                taken = false;
+			// (KYTY_PLAN_AHEAD, under m_mutex) Its shader was named; a plan read for it was let go unused: a shader's variant play
+			// doesn't draw, not read ahead again (on Windows its linear SRT plan's code is kept for good: JitArena).
+			bool                named = false, passed = false;
 		};
 		static const ProgramKey& KeyOf(const Group& group) { return group.program != nullptr ? *group.program->key : group.key; }
 		~Prefetch() {
@@ -1438,6 +1522,8 @@ struct PipelineCache::ProgramCache {
 		// (KYTY_PREFETCH_PIECES) The programs, in place of `index` (empty then); read-only once `ready`, but for a Program's
 		// two marks.
 		std::unordered_map<ProgramKey, Program, ProgramKeyHash> piece_programs;
+		// (KYTY_PLAN_AHEAD) Those programs by their code's hash (up to four of one: AskPlans); read-only once `ready`.
+		std::unordered_multimap<uint64_t, Program*>             by_hash;
 		std::atomic<bool>                                      ready {false}, stop {false};
 		std::atomic<size_t>                                    next {0}, finished {0};
 		// The groups of recorded programs (the first ones) and how many workers go on after them (StartPrefetch).
@@ -2579,6 +2665,7 @@ struct PipelineCache::ProgramCache {
 				p.started = std::chrono::steady_clock::now();
 				if (p.recorded_inputs != 0) p.ReportRecorded(p.recorded_done.load(std::memory_order_relaxed) == p.recorded_inputs);
 			}
+			IndexPrograms(p);
 			p.ready.store(true, std::memory_order_release);
 			// (Nothing spins while it translates beside the weave, until the "all" line: spin-gate.h's Quiet.)
 			if (!p.groups.empty()) SpinGate::Quiet(SpinGate::QuietPrefetch, true);
@@ -2888,6 +2975,138 @@ struct PipelineCache::ProgramCache {
 		return true;
 	}
 
+	// (KYTY_PLAN_AHEAD) A plan the prefetch wrote, read by the helper for a program the game hasn't met: LoadSpilledPlan's reads, from
+	// copies of its place. Only the GPU thread touches the group (BringPlan).
+	struct ProgramPlanJob final: ShaderAhead::Job {
+		ProgramPlanJob(uint64_t file, const Prefetch::Group& group)
+		    : spilled {file, group.plan_offset, group.plan_bytes, group.plan_raw}, hash(group.plan_hash),
+		      build_linear(group.plan_linear_dropped) {}
+		bool Run() override {
+			std::vector<char>    packed(spilled.bytes);
+			std::vector<uint8_t> bytes(spilled.raw);
+			if (!LocalPlatform::ReadScratchFile(spilled.file, spilled.offset, packed.data(), packed.size()) ||
+			    (hash != 0 && XXH3_64bits(packed.data(), packed.size()) != hash) ||
+			    !ZstdUnpack(packed, bytes.data(), bytes.size()) || !ResourcePlanSerial::Load(bytes, plan, &linear))
+				return false;
+			if (build_linear) ShaderRecompiler::IR::BuildLinearSrtPlan(plan);
+			return true;
+		}
+		const SpilledPlan                  spilled;
+		const uint64_t                     hash;
+		const bool                         build_linear;
+		ShaderRecompiler::IR::ResourcePlan plan;
+		bool                               linear = false;
+	};
+	// Those plans asked for and not taken, and the asking that named their shader last.
+	struct NamedPlan {
+		std::shared_ptr<ProgramPlanJob> job;
+		uint32_t                        asking = 0;
+	};
+	std::unordered_map<Prefetch::Program*, NamedPlan> named_plans;
+	static constexpr size_t                           MaxPlansAhead = 200; // (of both kinds: ~77 KB each, 15 MB)
+
+	static void IndexPrograms(Prefetch& p) {
+		if (!BaseAsked("plan_ahead")) return;
+		p.by_hash.reserve(p.piece_programs.size());
+		for (auto& [key, program]: p.piece_programs) p.by_hash.emplace(key.hash, &program);
+	}
+
+	// The plans of the programs of this hash that are not in memory: jobs for the helper. Each program a lookup would have to read
+	// one for: a program of the cache's whose plan is out, and one the prefetch made a plan for that the game hasn't taken (none
+	// made yet: asked for again with the next asking). `asking`: the helper names every shader it wants again and again, since a
+	// plan in memory now may be swept out before its draw.
+	void AskPlans(uint64_t hash, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs) {
+		if (hash == 0 || !plans_by_hash) return;
+		const auto room = [this] {
+			if (sources_ahead.size() + named_plans.size() < MaxPlansAhead) return true;
+			LiveCounters::Add(LiveCounters::PlanAheadRefused);
+			return false;
+		};
+		const auto [first, last] = by_hash.equal_range(hash);
+		for (auto it = first; it != last; ++it) {
+			auto& source      = *it->second;
+			source.plan_named = true;
+			if (source.plan_job != nullptr) {
+				sources_ahead[&source] = asking;
+				continue;
+			}
+			if (!source.plan_out || source.plan_loading || !room()) continue;
+			UnlistPlan(source); // (not for a preload too)
+			source.plan_job = std::make_shared<EntryPlanJob>(source.plan_spilled);
+			sources_ahead.emplace(&source, asking);
+			jobs.push_back({source.plan_job, ShaderAhead::Asked::LanePlans});
+			LiveCounters::Add(LiveCounters::PlanAheadAsked);
+		}
+		if (prefetch == nullptr || !prefetch->ready.load(std::memory_order_acquire)) return;
+		const auto [of_hash, end] = prefetch->by_hash.equal_range(hash);
+		for (auto it = of_hash; it != end; ++it) {
+			auto& program = *it->second;
+			// (One the cache has by another road, the warmup's or the game's own translation, never takes the prefetch's plan.)
+			if (program.taken || program.passed || programs.contains(*program.key)) continue;
+			program.named = true;
+			if (const auto held = named_plans.find(&program); held != named_plans.end()) {
+				held->second.asking = asking;
+				continue;
+			}
+			const auto* planned = program.planned.load(std::memory_order_acquire);
+			if (planned == nullptr || planned->plan != nullptr || planned->plan_bytes == 0 || !room()) continue;
+			auto job = std::make_shared<ProgramPlanJob>(prefetch->spill, *planned);
+			jobs.push_back({job, ShaderAhead::Asked::LanePlans});
+			named_plans.emplace(&program, NamedPlan {std::move(job), asking});
+			LiveCounters::Add(LiveCounters::PlanAheadAsked);
+		}
+	}
+	// The plans whose shaders this asking didn't name: into `gone`, for the helper to free.
+	void LetGoPlans(uint32_t asking, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
+		const auto before = gone.size();
+		for (auto it = sources_ahead.begin(); it != sources_ahead.end();) {
+			auto& source = *it->first;
+			if (it->second == asking) {
+				++it;
+				continue;
+			}
+			(void)source.plan_job->Drop();
+			gone.push_back(std::move(source.plan_job));
+			if (source.plan_out && !source.plan_listed) ListOut(source);
+			it = sources_ahead.erase(it);
+		}
+		for (auto it = named_plans.begin(); it != named_plans.end();) {
+			if (it->second.asking == asking) {
+				++it;
+				continue;
+			}
+			(void)it->second.job->Drop();
+			it->first->passed = true;
+			gone.push_back(std::move(it->second.job));
+			it = named_plans.erase(it);
+		}
+		LiveCounters::Add(LiveCounters::PlanAheadLetGo, gone.size() - before);
+	}
+	// LoadSpilledPlan, for a program's planned group: the helper's plan where one is ready, else this thread's own read.
+	bool BringPlan(Prefetch::Group& group) {
+		if (!PlanAheadOn() || group.plan != nullptr || group.plan_bytes == 0) return LoadSpilledPlan(group);
+		const auto begin = ShaderAhead::NowNs();
+		auto       why   = group.program != nullptr && group.program->named ? ShaderAhead::Why::Unasked : ShaderAhead::Why::Unnamed;
+		if (const auto held = named_plans.find(group.program); held != named_plans.end()) {
+			const auto job = std::move(held->second.job);
+			named_plans.erase(held);
+			// (The linear SRT plan is the group's where it was kept, as LoadSpilledPlan has it.)
+			if (job->Now() == ShaderAhead::Job::Done && (group.plan_linear_dropped || job->linear == (group.plan_linear != nullptr))) {
+				if (!group.plan_linear_dropped) job->plan.linear_srt = std::move(group.plan_linear);
+				group.plan = std::make_unique<ShaderRecompiler::IR::ResourcePlan>(std::move(job->plan));
+				LiveCounters::Add(LiveCounters::PlanAheadReady);
+				return true;
+			}
+			const bool failed = job->Now() == ShaderAhead::Job::Failed;
+			LiveCounters::Add(failed ? LiveCounters::PlanAheadFailed : LiveCounters::PlanAheadDropped);
+			if (!failed) why = ShaderAhead::Why::Waiting;
+			(void)job->Drop();
+		}
+		const bool loaded = LoadSpilledPlan(group);
+		ShaderAhead::NoteSync(LiveCounters::PlanSyncUnnamed, why, begin);
+		return loaded;
+	}
+
 	// Whether a group need not make its program's plan: it has it, or (KYTY_PREFETCH_PIECES) another of the program's does.
 	// (Two at once make it twice: PublishPlan.)
 	static bool HasPlan(const Prefetch::Group& group) {
@@ -3000,7 +3219,7 @@ struct PipelineCache::ProgramCache {
 		auto* const program = PieceProgram(params);
 		if (program == nullptr || program->taken) return nullptr;
 		auto* const planned = WaitPlanned(*program, adopt_only);
-		if (planned == nullptr || !LoadSpilledPlan(*planned)) return nullptr;
+		if (planned == nullptr || !BringPlan(*planned)) return nullptr;
 		program->taken = true;
 		prefetch->adopted++;
 		return planned;
@@ -3510,6 +3729,7 @@ struct PipelineCache::ProgramCache {
 		} else {
 			(void)ReportMaterialization(label, stage, params.hash, report, true);
 			entry                       = programs.try_emplace(key, std::move(*new_plan)).first;
+			NoteProgram(entry->first, entry->second);
 			entry->second.plan_use      = plan_clock;
 			NoteLookup(entry->second);
 			entry->second.source_digest = SourceDigest(params.code, params.back_code);
@@ -3588,6 +3808,7 @@ struct PipelineCache::ProgramCache {
 			    !std::ranges::equal(params.back_code, entry->second.warm_back_code)) {
 				std::erase_if(by_program, [&](const auto& item) { return item.second.first == &entry->second; });
 				ForgetPlanLoads(entry->second);
+				UnnoteProgram(entry->first, entry->second);
 				UncountPermutations(entry->first.stage, entry->second.permutations.size());
 				Unpin(entry->second);
 				// (A warmup beside the game may be making pipelines of its permutations: kept until it is done. So too while
@@ -3918,6 +4139,7 @@ struct PipelineCache::ProgramCache {
 				// (A word the worker could not read: the specialization is not this draw's; the group goes back.)
 				if (adopt_only && PipelineCache::t_no_fault_failed) return ReturnPrefetchedGroup(*group), ShaderProgram {};
 				entry = programs.try_emplace(lookup_key, std::move(*group->plan)).first;
+				NoteProgram(entry->first, entry->second);
 				entry->second.source_digest = group->source;
 				entry->second.prefetched = TakenModules(*group);
 				// (Bytes written without the linear SRT plan LoadSpilledPlan made since are not the plan's now: a sweep
@@ -3974,6 +4196,7 @@ struct PipelineCache::ProgramCache {
 					                               resource_plan, runtime, resources, specialization, &report)))
 						return {};
 					entry = programs.try_emplace(lookup_key, std::move(resource_plan)).first;
+					NoteProgram(entry->first, entry->second);
 					entry->second.plan_use      = plan_clock;
 					NoteLookup(entry->second);
 					entry->second.source_digest = SourceDigest(params.code, params.back_code);
@@ -4750,6 +4973,7 @@ struct PipelineCache::ProgramCache {
 			} else {
 				warm_keys.push_back(key);
 				entry = programs.try_emplace(std::move(key), std::move(job->plan)).first;
+				NoteProgram(entry->first, entry->second);
 				entry->second.plan_spilled   = job->spilled;
 				entry->second.plan_use       = plan_clock;
 				entry->second.warm_code      = record.code;
@@ -5016,6 +5240,33 @@ void PipelineCache::BuildOptimized(Pipeline& pipeline, std::function<void(Pipeli
 		m_optimized_builds.fetch_add(1, std::memory_order_release);
 		MainPipelineDone();
 	});
+}
+
+bool PipelineCache::AskAhead(std::span<const ShaderAhead::Name> names, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs) {
+	if (!PlanAheadOn()) return true;
+	// (Only tried, and not where a lookup reads a plan with the lock released: the GPU thread's lookups take this lock.)
+	if (!m_mutex.TryLock()) return false;
+	const auto begin = ShaderAhead::NowNs();
+	const bool now   = m_program_cache->unlocked_readers == 0;
+	if (now) {
+		for (const auto& name: names) {
+			m_program_cache->AskPlans(name.vertex, asking, jobs);
+			m_program_cache->AskPlans(name.pixel, asking, jobs);
+		}
+	}
+	m_mutex.Unlock();
+	LiveCounters::Add(LiveCounters::ShadersAheadLockNs, static_cast<uint64_t>(ShaderAhead::NowNs() - begin));
+	return now;
+}
+
+bool PipelineCache::LetGoAhead(uint32_t asking, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
+	if (!m_mutex.TryLock()) return false;
+	const auto begin = ShaderAhead::NowNs();
+	const bool now   = m_program_cache->unlocked_readers == 0;
+	if (now) m_program_cache->LetGoPlans(asking, gone);
+	m_mutex.Unlock();
+	LiveCounters::Add(LiveCounters::ShadersAheadLockNs, static_cast<uint64_t>(ShaderAhead::NowNs() - begin));
+	return now;
 }
 
 void PipelineCache::PromoteFinished() {
@@ -5382,6 +5633,7 @@ void PipelineCache::FinishCompileWorkers() {
 	StopWarmup();
 	m_table_cache_saver = {}; // (stops and joins it)
 	ReportSession();
+	m_program_cache->named_plans.clear(); // (their programs are the prefetch's; the helper is gone by now, GpuResourceManager's)
 	m_program_cache->prefetch_live.store(nullptr, std::memory_order_release);
 	m_program_cache->prefetch.reset();
 	m_stopping.store(true, std::memory_order_relaxed);

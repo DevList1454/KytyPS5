@@ -615,6 +615,20 @@ enum Id : uint32_t {
 	HiddenAheadBatches, // ... copies on the copy engine (256 KB at most)
 	HiddenAheadReadUs, // ... microseconds of the helper reading the game's lists
 	HiddenAheadWorkUs, // ... and making buffers, its waits in between included
+	ShadersAheadLockNs, // ... nanoseconds it held the pipeline cache's lock, a few names at a time (KYTY_PLAN_AHEAD)
+	ShadersAheadUs,     // ... microseconds of its shaders' jobs
+	PlanAheadAsked,   // KYTY_PLAN_AHEAD: plans asked of the helper by hidden scenery's shaders
+	PlanAheadReady,   // ... of them, there at a lookup
+	PlanAheadDropped, // ... not there yet at the lookup, which read them itself
+	PlanAheadFailed,  // ... not read
+	PlanAheadLetGo,   // ... never used: their scenery let go
+	PlanAheadRefused, // plans not asked for: as many held as may be
+	PlanSyncUnnamed,   // plans the GPU thread read itself, their shader never named (KYTY_PLAN_AHEAD on)
+	PlanSyncUnnamedUs, // ... microseconds
+	PlanSyncWaiting,   // ... named, the helper's job not done or failed
+	PlanSyncWaitingUs,
+	PlanSyncUnasked,   // ... named, and no job: the plan wasn't out or not made yet at the last name, or there was no room
+	PlanSyncUnaskedUs,
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -643,7 +657,10 @@ inline constexpr const char* Names[Count] = {
     "hidden_ahead_busy", "hidden_ahead_refused", "hidden_ahead_take_ns", "hidden_ahead_calm_ns",
     "hidden_ahead_protects", "hidden_ahead_faults", "hidden_ahead_images", "hidden_ahead_image_bytes",
     "hidden_ahead_image_taken", "hidden_ahead_image_partly", "hidden_ahead_image_missed", "hidden_ahead_batches",
-    "hidden_ahead_read_us", "hidden_ahead_work_us",
+    "hidden_ahead_read_us", "hidden_ahead_work_us", "shaders_ahead_lock_ns", "shaders_ahead_us",
+    "plan_ahead_asked", "plan_ahead_ready", "plan_ahead_dropped", "plan_ahead_failed", "plan_ahead_let_go",
+    "plan_ahead_refused", "plan_sync_unnamed", "plan_sync_unnamed_us", "plan_sync_waiting", "plan_sync_waiting_us",
+    "plan_sync_unasked", "plan_sync_unasked_us",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 

@@ -67,6 +67,7 @@ RenderContext::RenderContext(GraphicContext& graphics)
       m_pipeline_cache(graphics), m_sampler_cache(graphics),
       m_gpu_resources(graphics, m_command_scheduler) {
 	EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread());
+	m_gpu_resources.UsePipelinesAhead(m_pipeline_cache);
 }
 
 RenderContext::~RenderContext() {

@@ -28,6 +28,7 @@
 //               + 0x50 each set's and each record's first part, the technique sets and the draw records (0x20 each); + 0x60
 //               the numbers of sets, draw records and parts
 //   set         + 0x4d8 its textures, + 0x514 their number; + 0x78 + 0x38 i technique i (+ 0 its vertex, + 0x20 its pixel program), + 0x3d0 which exist
+//   program     + 0 its shader as the graphics library has it: 0x34333231, + 0x10 its code, + 0x44 its size in bytes
 //   buffer      0x28 bytes: a descriptor (16), + 0x18 flags (a mesh's: 0x800, a real stream), + 0x20 its size
 //   texture     + 0xbc its descriptor (8 dwords) as the draws get it: the streamer lowers its first level as levels arrive
 #include <array>
@@ -146,9 +147,16 @@ struct Contents {
 // and object that hasn't faded out, at the level its size gives (and at the ones 25 % to either side) and at its last, which
 // far shadows take.
 struct Choice {
+	// A technique set and the passes it would be drawn in: whole or fading out by distance, each in the main pass and depth (the level
+	// drawn), and in the sun's shadow (that one and the last).
+	struct Use {
+		enum : uint8_t { Main = 1, Depth = 2, DepthFading = 4, Shadow = 8, ShadowFading = 16 };
+		uint64_t set    = 0;
+		uint8_t  passes = 0;
+	};
 	std::vector<Range>    buffers;  // in order of address, none twice
 	std::vector<uint64_t> textures; // their objects, none twice
-	std::vector<uint64_t> sets;     // ... and the technique sets
+	std::vector<Use>      sets;     // ... and the technique sets
 	uint32_t              objects = 0, parts = 0;
 };
 void Choose(const Contents& contents, const View& view, Choice& choice);
@@ -158,6 +166,11 @@ void Choose(const Contents& contents, const View& view, Choice& choice);
 struct Texture {
 	std::array<uint32_t, 8> descriptor {};
 	bool                    operator==(const Texture&) const = default;
+};
+
+// A technique's programs, by where their code lies (`pixel` 0: none).
+struct Programs {
+	uint64_t vertex = 0, pixel = 0;
 };
 
 class Reader {
@@ -172,6 +185,8 @@ public:
 	// The view from the sizes stored in the objects of the parts shown now. False: too few, or they don't agree.
 	[[nodiscard]] bool Fit(const World& world, View& view);
 	[[nodiscard]] bool ReadTexture(uint64_t object, Texture& texture);
+	// The programs a technique set has for these passes (Choice::Use). False: not of its class.
+	[[nodiscard]] bool ReadPrograms(uint64_t set, uint8_t passes, std::vector<Programs>& programs);
 
 	uint64_t reads = 0, bytes = 0; // (both of all calls)
 
@@ -194,6 +209,7 @@ private:
 		return count == 0 || Bytes(address, values.data(), count * sizeof(T));
 	}
 	bool        Is(uint64_t object, uint64_t vtable);
+	uint64_t    Code(uint64_t program); // where a program's code lies; 0: not one
 	static bool ReadVector(const uint8_t* bytes, uint64_t step, uint64_t most, Vector& vector);
 	static Buffer DecodeBuffer(const uint8_t* bytes);
 	static bool   DecodeDescriptor(const uint32_t* words, Range& range);

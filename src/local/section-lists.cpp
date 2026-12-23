@@ -452,16 +452,27 @@ namespace {
 
 constexpr float FadeRange = 15.3f; // (metres over which a thing fades out past its distance)
 constexpr float Margin    = 1.25f;
+constexpr float Walked    = 8.0f; // (metres until the next choice counts, for what begins or ends to fade)
 
 struct Sized {
-	float size = 0.0f; // scale x radius / distance
-	bool  drawn = false;
+	float size  = 0.0f; // scale x radius / distance
+	bool  drawn = false, whole = false, fading = false; // (one or both of the last)
 };
 Sized SizeOf(const Contents::Sphere& sphere, float least, const View& view) {
 	float d = 0.0f;
 	for (size_t k = 0; k < 3; ++k) d += (sphere.center[k] - view.eye[k]) * (sphere.center[k] - view.eye[k]);
 	d = std::max(std::sqrt(d), 1e-3f);
-	return {view.scale * sphere.radius / d, !(least > 0.0f) || d < view.scale * sphere.radius / least + FadeRange};
+	const float size = view.scale * sphere.radius / d;
+	if (!(least > 0.0f)) return {size, true, true, false};
+	const float whole = view.scale * sphere.radius / least; // (up to this distance; gone FadeRange past it)
+	return {size, d < whole + FadeRange, d < whole + Walked, d > whole - Walked};
+}
+// The passes a thing's set is drawn in, at the level drawn or only at its last, which shadows take.
+uint8_t PassesOf(const Sized& sized, bool level) {
+	using Use      = Choice::Use;
+	uint8_t passes = 0;
+	if (level) passes |= Use::Main | (sized.whole ? Use::Depth : 0) | (sized.fading ? Use::DepthFading : 0);
+	return passes | (sized.whole ? Use::Shadow : 0) | (sized.fading ? Use::ShadowFading : 0);
 }
 
 template <typename T>
@@ -488,11 +499,13 @@ float Nearest(const Contents& contents, const View& view) {
 void Choose(const Contents& contents, const View& view, Choice& choice) {
 	choice = {};
 	std::vector<uint8_t> meshes(contents.meshes.size()), sets(contents.sets.size());
-	const auto           take_set = [&](uint32_t set) {
-		if (set < sets.size()) sets[set] = 1;
+	const auto           take_set = [&](uint32_t set, uint8_t passes) {
+		if (set < sets.size()) sets[set] |= passes;
 	};
 	for (const auto& object: contents.objects) {
-		const auto [size, drawn] = SizeOf(object.sphere, object.least, view);
+		const auto sized = SizeOf(object.sphere, object.least, view);
+		const auto size  = sized.size;
+		const bool drawn = sized.drawn;
 		// (A skinned one is bent by compute work when its section comes on, faded out or not.)
 		if ((!drawn && !object.skinned) || object.levels.empty()) continue;
 		choice.objects++;
@@ -507,23 +520,26 @@ void Choose(const Contents& contents, const View& view, Choice& choice) {
 			if ((i < nearest || i > farthest) && i != count - 1) continue;
 			const auto& taken  = object.levels[i];
 			meshes[taken.mesh] = 1;
-			for (const auto set: taken.sets) take_set(set);
+			for (const auto set: taken.sets) take_set(set, PassesOf(sized, i >= nearest && i <= farthest));
 			choice.buffers.insert(choice.buffers.end(), taken.own.begin(), taken.own.end());
 		}
 		choice.buffers.insert(choice.buffers.end(), object.own.begin(), object.own.end());
 	}
 	for (const auto& batch: contents.batches) {
 		std::vector<std::array<uint32_t, 2>> levels(batch.pieces.size()); // ({1, 0}: not drawn)
-		std::vector<uint8_t>                 records(batch.records.size());
+		std::vector<Sized>                   sizes(batch.pieces.size());
+		std::vector<uint8_t>                 records(batch.records.size()); // (the passes a part of it is drawn in)
 		for (size_t i = 0; i < levels.size(); ++i) {
 			const auto& piece        = batch.pieces[i];
-			const auto [size, drawn] = SizeOf(piece.sphere, piece.least, view);
-			const auto level         = [&](float at) {
+			const auto  sized = SizeOf(piece.sphere, piece.least, view);
+			const auto  size  = sized.size;
+			const auto  level = [&](float at) {
 				for (uint32_t k = 0; k + 1 < piece.levels; ++k)
 					if (at >= piece.sizes[k]) return k;
 				return piece.levels != 0 ? piece.levels - 1 : 0u;
 			};
-			levels[i] = drawn ? std::array<uint32_t, 2> {level(size * Margin), level(size / Margin)} : std::array<uint32_t, 2> {1, 0};
+			sizes[i]  = sized;
+			levels[i] = sized.drawn ? std::array<uint32_t, 2> {level(size * Margin), level(size / Margin)} : std::array<uint32_t, 2> {1, 0};
 		}
 		uint32_t parts = 0;
 		for (const auto& part: batch.parts) {
@@ -531,7 +547,7 @@ void Choose(const Contents& contents, const View& view, Choice& choice) {
 			if (nearest > farthest || ((part.level < nearest || part.level > farthest) && part.level + 1 != batch.pieces[part.piece].levels))
 				continue;
 			parts++;
-			records[part.record] = 1;
+			records[part.record] |= PassesOf(sizes[part.piece], part.level >= nearest && part.level <= farthest);
 		}
 		if (parts == 0) continue;
 		choice.parts += parts;
@@ -542,18 +558,45 @@ void Choose(const Contents& contents, const View& view, Choice& choice) {
 			choice.buffers.insert(choice.buffers.end(), record.ranges.begin(), record.ranges.end());
 			if (record.streams < batch.streams.size())
 				choice.buffers.insert(choice.buffers.end(), batch.streams[record.streams].begin(), batch.streams[record.streams].end());
-			take_set(record.set);
+			take_set(record.set, records[i]);
 		}
 	}
 	for (size_t i = 0; i < meshes.size(); ++i)
 		if (meshes[i] != 0) choice.buffers.insert(choice.buffers.end(), contents.meshes[i].begin(), contents.meshes[i].end());
 	for (size_t i = 0; i < sets.size(); ++i) {
 		if (sets[i] == 0) continue;
-		choice.sets.push_back(contents.sets[i]);
+		choice.sets.push_back({contents.sets[i], sets[i]});
 		choice.textures.insert(choice.textures.end(), contents.textures[i].begin(), contents.textures[i].end());
 	}
 	SortUnique(choice.buffers);
 	SortUnique(choice.textures);
+}
+
+uint64_t Reader::Code(uint64_t program) {
+	uint64_t                  shader = 0;
+	std::array<uint8_t, 0x48> header {};
+	if (!Pointer(program) || !Value(program, shader) || !Pointer(shader) || !Bytes(shader, header.data(), header.size()) ||
+	    At<uint32_t>(header.data(), 0) != 0x34333231u)
+		return 0;
+	const auto size = At<uint32_t>(header.data(), 0x44);
+	return size != 0 && size < (1u << 20u) ? At<uint64_t>(header.data(), 0x10) : 0;
+}
+
+bool Reader::ReadPrograms(uint64_t set, uint8_t passes, std::vector<Programs>& programs) {
+	using Use = Choice::Use;
+	static constexpr std::array<std::pair<uint8_t, uint32_t>, 5> Techniques {
+	    {{Use::Main, 2}, {Use::Depth, 1}, {Use::DepthFading, 9}, {Use::Shadow, 0}, {Use::ShadowFading, 12}}};
+	std::array<uint8_t, 0x3d4> bytes {};
+	if (!Pointer(set) || !Bytes(set, bytes.data(), bytes.size())) return false;
+	if (const auto vtable = At<uint64_t>(bytes.data(), 0); vtable != m_classes.set[0] && vtable != m_classes.set[1]) return false;
+	if (At<uint32_t>(bytes.data(), 0x3d0) == 0) return true;
+	for (const auto& [pass, technique]: Techniques) {
+		if ((passes & pass) == 0) continue;
+		const auto vertex = At<uint64_t>(bytes.data(), 0x78 + 0x38 * technique), pixel = At<uint64_t>(bytes.data(), 0x98 + 0x38 * technique);
+		if (vertex == 0) continue;
+		if (const Programs found {Code(vertex), pixel != 0 ? Code(pixel) : 0}; found.vertex != 0) programs.push_back(found);
+	}
+	return true;
 }
 
 bool Reader::ReadTexture(uint64_t object, Texture& texture) {

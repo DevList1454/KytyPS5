@@ -101,6 +101,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"prefetch_forms", 1},    {"prefetch_pieces", 1},
     {"table_needed_only", 1}, {"light_ahead", 1},         {"file_follow_loads", 1},
     {"hidden_ahead", 0},
+    {"plan_ahead", 0},
     {"shared_page_reads", 1},
 };
 

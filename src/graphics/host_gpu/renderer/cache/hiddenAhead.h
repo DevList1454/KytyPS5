@@ -1,7 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_HIDDENAHEAD_H_
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_HIDDENAHEAD_H_
 // KYTY_HIDDEN_AHEAD (live hidden_ahead; 0 without the weave): scenery the game holds in memory without showing it gets its
-// buffers and its textures on the graphics card before the frame that shows it, drawing nothing.
+// buffers, its textures and its shaders' plans before the frame that shows it, drawing nothing.
 //
 // Why. Demon's Souls keeps what lies behind the next line in memory, hidden, and switches it on in one frame: a hall (m02_01) of
 // some 1,100 buffers and 106 textures the emulator had never met, made, copied and write-protected there, 47 ms where a frame
@@ -16,6 +16,9 @@
 //   their tiling undone here, a 64 KB block at a time (src/local/ahead-untile.h: the copy engine has no shaders). Only the
 //   levels the game has streamed in, whose bytes come first in its memory; each further one as it comes in, while the
 //   scenery stays hidden. Their images belong to both queues (made so, concurrent: nothing to hand over at the first use).
+// - then what its shaders need (KYTY_PLAN_AHEAD, pipeline/shaderAhead.h): the technique sets of what would be seen name them, for
+//   the passes that draw scenery. All of them are asked for again every few seconds while the scenery stays hidden: a plan in
+//   memory now may be swept out before its draw.
 // What is finished waits in a table of its own. No cache knows of it, so a frame that uses none of it pays nothing. The first
 // draw that would have made a buffer (BufferCache::NewBuffer) takes the finished one: registered, its watch handed to the
 // memory tracker, pages the game wrote since left CPU-dirty for that draw's own upload. So does the first lookup that would
@@ -35,6 +38,7 @@
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/image/imageInfo.h"
+#include "graphics/host_gpu/renderer/pipeline/shaderAhead.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
 #include <array>
@@ -58,6 +62,7 @@ class BufferCache;
 class CommandScheduler;
 class GpuResourceManager;
 class PageManager;
+class PipelineCache;
 
 // A texture's T# as its image would be made at a sampled use (descriptors.cpp, ResolveTextureUncached), and the first level it lets
 // shaders read; false where that image isn't one the helper makes (above).
@@ -101,6 +106,8 @@ public:
 	void Start();
 	// The helper joined and all it made let go, before the caches and the page manager go.
 	void Stop();
+	// The cache its shaders' names go to, which outlives this one's helper.
+	void UsePipelines(PipelineCache& pipelines) { m_pipelines.store(&pipelines, std::memory_order_release); }
 
 	// The one that runs, for any thread's writes; null while nothing is made ahead.
 	[[nodiscard]] static HiddenAhead* Active() noexcept { return s_active.load(std::memory_order_acquire); }
@@ -135,6 +142,9 @@ private:
 		Clock::time_point                 read {}, shown {}; // (`shown`: when it left the hidden state; 0: it hasn't)
 		std::set<SectionLists::Range>     asked;          // the ranges runs were made of
 		std::set<uint64_t>                asked_textures; // ... and the textures' objects
+		std::map<uint64_t, uint8_t>       asked_sets;     // ... and the technique sets, with their passes
+		std::vector<ShaderAhead::Name>    names;          // their shaders
+		float                             distance = 0.0f; // its nearest thing's, at the last choice
 	};
 	struct Slice { // of a run, on its way in the batch
 		std::shared_ptr<Run> run;
@@ -159,6 +169,9 @@ private:
 	void               AddRuns(Entry& entry, const std::vector<SectionLists::Range>& ranges);
 	void               AddTextures(Entry& entry, const std::vector<uint64_t>& objects);
 	[[nodiscard]] bool Held(uint64_t address);
+	void               AddNames(Entry& entry, const std::vector<SectionLists::Choice::Use>& sets);
+	bool               Shaders(Clock::time_point now); // a few names asked for, or a job done; false: nothing to do
+	void               ForgetShaders();
 	void               FollowLevels();              // the textures whose further levels came in meanwhile
 	bool               Make(Clock::time_point now); // one batch; false: nothing to do
 	void               StageRuns(Clock::time_point now);
@@ -179,6 +192,7 @@ private:
 
 	static inline std::atomic<HiddenAhead*> s_active {nullptr};
 	std::atomic<int64_t>*                   m_switch = nullptr;
+	std::atomic<PipelineCache*>             m_pipelines {nullptr};
 	std::atomic<bool>                       m_stop {false};
 	std::thread                             m_thread;
 
@@ -196,10 +210,17 @@ private:
 	bool                                      m_textures_on = false; // (this card's copy queue takes them)
 	Clock::time_point                         m_next_look {}, m_next_choice {}, m_next_usage {}, m_last_work {}, m_next_levels {};
 	bool                                      m_again = false; // a package is on its way: looked at sooner
+	// The shaders: this asking's names (Shaders), and the jobs they gave.
+	std::vector<ShaderAhead::Name>            m_names;
+	size_t                                    m_name   = 0;
+	uint32_t                                  m_asking = 0;
+	bool                                      m_asks = false, m_asked = false; // under way; one with names has been
+	Clock::time_point                         m_next_asking {};
+	std::array<std::deque<std::shared_ptr<ShaderAhead::Job>>, ShaderAhead::Asked::Lanes> m_jobs;
 	uint64_t                                  m_usage = 0;
 	bool                                      m_short = false;
 	struct {
-		uint64_t runs = 0, bytes = 0, textures = 0, texture_bytes = 0, let_go = 0, skipped = 0, refused = 0;
+		uint64_t runs = 0, bytes = 0, textures = 0, texture_bytes = 0, shaders = 0, let_go = 0, skipped = 0, refused = 0;
 	} m_told;
 
 	// The lane: the copy engine's queue, a command buffer, a timeline, the staging memory.

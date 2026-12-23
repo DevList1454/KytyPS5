@@ -25,6 +25,7 @@ class CommandScheduler;
 class GuestGpu;
 
 class HiddenAhead;
+class PipelineCache;
 
 class GpuResourceManager {
 public:
@@ -34,6 +35,8 @@ public:
 
 	[[nodiscard]] BufferCache&  GetBufferCache() { return m_buffer_cache; }
 	[[nodiscard]] TextureCache& GetTextureCache() { return m_texture_cache; }
+	// (KYTY_HIDDEN_AHEAD: the cache hidden scenery's shaders are named to.)
+	void                        UsePipelinesAhead(PipelineCache& pipelines);
 	[[nodiscard]] bool          HasReadWatchers(uint64_t vaddr, uint64_t size) const noexcept {
         return m_page_manager.HasReadWatchers(vaddr, size);
 	}
