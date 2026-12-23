@@ -1784,6 +1784,7 @@ void WriteBacking(uint64_t vaddr, const void* data, uint64_t size, const char* s
 	const auto index = g_write_back_count.fetch_add(1, std::memory_order_relaxed);
 	g_write_backs[index % WriteBackRecords] = {std::chrono::steady_clock::now().time_since_epoch().count(),
 	                                          vaddr, size, source};
+	(void)ToldAhead(false, vaddr, size); // (before the bytes too: what is made ahead may be taken over between them and their note)
 	if (TryWriteBacking(vaddr, data, size)) {
 		return;
 	}
