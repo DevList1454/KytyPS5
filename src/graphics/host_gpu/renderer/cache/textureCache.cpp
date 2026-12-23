@@ -3621,11 +3621,13 @@ bool TextureCache::WrittenForView(const Image& image, const ImageDesc& desc) {
 	if (known) {
 		LiveCounters::Add(LiveCounters::LevelsCurrentCompared);
 		// (A write meanwhile marks its bytes, then moves validity: one between the two is given the time to.)
-		const auto same = [&] { return image.validity.load(std::memory_order_acquire) == validity; };
-		if (dirty)
-			for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50); same() && std::chrono::steady_clock::now() < until;)
-				std::this_thread::yield();
-		if (dirty && same()) {
+		const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+		bool       same  = dirty;
+		while (same && std::chrono::steady_clock::now() < until) {
+			same = image.validity.load(std::memory_order_acquire) == validity;
+			std::this_thread::yield();
+		}
+		if (same) {
 			LiveCounters::Add(LiveCounters::LevelsCurrentMismatch);
 			std::printf("Texture levels: MISMATCH: remembered as clean, dirty by the image: 0x%llx, levels %u + %u\n",
 			            static_cast<unsigned long long>(image.info.data.address), desc.view_info.base_level, desc.view_info.level_count);
