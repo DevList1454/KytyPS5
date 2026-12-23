@@ -572,9 +572,11 @@ private:
 	// levels are known to be clean. In place of IsDefinitelyCpuDirty where a texture dirty below its view's levels alone, as every
 	// one still streamed in is, needs nothing done for it. Any thread.
 	[[nodiscard]] static bool MayBeWritten(const Image& image, const ImageDesc& desc) {
-		return image.IsDefinitelyCpuDirty() && !(desc.type == BindingType::Texture &&
+		return image.IsDefinitelyCpuDirty() && !(s_levels_current->load(std::memory_order_relaxed) != 0 && desc.type == BindingType::Texture &&
 		                                         image.LevelsCurrent(desc.view_info.base_level, desc.view_info.level_count));
 	}
+	static inline std::atomic<int64_t> s_no_switch {0};
+	static inline std::atomic<int64_t>* s_levels_current = &s_no_switch; // (the switch, once a texture cache stands)
 	// (Of an image that is dirty) DirtyForView, its no noted with the image.
 	[[nodiscard]] static bool WrittenForView(const Image& image, const ImageDesc& desc);
 	// Images a sampled view may refresh in its levels only (RefreshTextureLevels).

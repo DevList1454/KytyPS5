@@ -398,6 +398,7 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
       m_readback_linear_images(Config::ReadbackLinearImagesEnabled()) {
 	m_image_granules.assign((ImageGranuleSpace >> ImageGranuleBits) / 64, 0);
 	(void)BlockClassOverlapReplaceOn(); // (its start-up line)
+	s_levels_current             = &LiveSwitch::FindBase("levels_current");
 	g_report_cache               = this;
 	LiveCounters::g_image_report = [](const char* path) {
 		if (g_report_cache != nullptr) g_report_cache->WriteReport(path);
@@ -3609,16 +3610,27 @@ bool TextureCache::DirtyForView(const Image& image, const ImageDesc& desc) {
 
 // KYTY_LEVELS_CURRENT (live levels_current, a weave base switch): a view's levels found clean are remembered with the image, until any of its
 // bytes gets dirty. A texture still streamed in stays dirty below the levels its views read, for as long as the game hasn't loaded them:
-// each use of it asked DirtyForView again, and the weave took it for one to refresh. 0: as before.
+// each use of it asked DirtyForView again, and the weave took it for one to refresh. 0: as before. 2, the verify value: DirtyForView asked
+// each time all the same, and compared (levels_current_mismatch must read 0).
 bool TextureCache::WrittenForView(const Image& image, const ImageDesc& desc) {
-	if (!MayBeWritten(image, desc)) return false;
+	const auto mode  = s_levels_current->load(std::memory_order_relaxed);
+	const bool known = !MayBeWritten(image, desc);
+	if (known && mode != 2) return false;
 	const auto validity = image.validity.load(std::memory_order_relaxed);
-	if (DirtyForView(image, desc)) return true;
-	static auto& on = LiveSwitch::FindBase("levels_current");
-	if (on.load(std::memory_order_relaxed) != 0)
+	const bool dirty    = DirtyForView(image, desc);
+	if (known) {
+		LiveCounters::Add(LiveCounters::LevelsCurrentCompared);
+		if (dirty && image.validity.load(std::memory_order_acquire) == validity) { // (a write meanwhile moves it first)
+			LiveCounters::Add(LiveCounters::LevelsCurrentMismatch);
+			std::printf("Texture levels: MISMATCH: remembered as clean, dirty by the image: 0x%llx, levels %u + %u\n",
+			            static_cast<unsigned long long>(image.info.data.address), desc.view_info.base_level, desc.view_info.level_count);
+			std::fflush(stdout);
+		}
+	} else if (!dirty && mode != 0) {
 		image.levels_current.store(Image::LevelsWord(validity, desc.view_info.base_level, desc.view_info.level_count),
 		                           std::memory_order_relaxed);
-	return false;
+	}
+	return dirty;
 }
 
 // A sampled view reads its levels only. The game streams a texture in from its smallest levels and its T# starts at the
