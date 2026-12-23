@@ -7,8 +7,8 @@
 // the same, in microseconds, and the pipeline is then made of its binaries with no SPIR-V read (KytyPS5 v3 S369).
 // On for every driver that has the extension. What guards one that breaks the specification, each way back to the key of
 // the SPIR-V: the stores' signature is checked as the device is made (vulkanWindow.cpp DeviceForStores), the first keys of
-// a session and every miss are asked both ways (one difference turns this off), and a miss is looked up again by the
-// SPIR-V's key before anything compiles.
+// a session and every miss of a draw are asked both ways (one difference turns this off), and a miss is looked up again by
+// the SPIR-V's key before anything compiles. (A helper's miss, PipelineBuild::Stored, isn't: it compiles nothing.)
 
 #include "graphics/host_gpu/renderer/pipeline/pipelineBinaries.h"
 #include "graphics/host_gpu/vulkanCommon.h"

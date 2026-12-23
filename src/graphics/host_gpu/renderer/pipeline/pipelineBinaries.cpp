@@ -164,6 +164,7 @@ std::unique_ptr<PipelineBinaries> PipelineBinaries::Open(vk::Device device, cons
 	if (signature.empty() || error || size < sizeof(Magic) + sizeof(uint32_t) + FooterSize) return nullptr;
 	std::unique_ptr<PipelineBinaries> store(new PipelineBinaries);
 	store->m_device = device;
+	store->m_path   = path;
 	store->m_file   = LocalPlatform::OpenFileForReading(Common::PathToString(path).c_str());
 	const auto read = [&](uint64_t offset, void* data, size_t bytes) {
 		return LocalPlatform::ReadScratchFile(store->m_file, offset, data, bytes);
@@ -224,7 +225,26 @@ PipelineBinaries::~PipelineBinaries() {
 	for (const auto binary: m_shared) {
 		if (binary != VK_NULL_HANDLE) VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyPipelineBinaryKHR(m_device, binary, nullptr);
 	}
+	LocalPlatform::CloseScratchFile(m_file_ahead);
 	LocalPlatform::CloseScratchFile(m_file);
+}
+
+uint64_t PipelineBinaries::AheadFile() const {
+	std::call_once(m_file_ahead_once, [this] { m_file_ahead = LocalPlatform::OpenFileForReading(Common::PathToString(m_path).c_str()); });
+	return m_file_ahead != 0 ? m_file_ahead : m_file;
+}
+
+VkPipelineBinaryKHR PipelineBinaries::SharedAhead(uint32_t index) const {
+	{
+		std::lock_guard lock(m_shared_mutex);
+		if (m_shared[index] != VK_NULL_HANDLE) return m_shared[index];
+	}
+	VkPipelineBinaryKHR made = VK_NULL_HANDLE;
+	if (!CreateBinaries({&index, 1}, &made, AheadFile())) return VK_NULL_HANDLE;
+	std::lock_guard lock(m_shared_mutex);
+	if (m_shared[index] == VK_NULL_HANDLE) m_shared[index] = made;
+	else VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyPipelineBinaryKHR(m_device, made, nullptr); // (another thread was first)
+	return m_shared[index];
 }
 
 uint64_t PipelineBinaries::DataBytes() const {
@@ -233,20 +253,20 @@ uint64_t PipelineBinaries::DataBytes() const {
 	return bytes;
 }
 
-bool PipelineBinaries::ReadData(const Binary& binary, std::vector<uint8_t>& data) const {
+bool PipelineBinaries::ReadData(const Binary& binary, std::vector<uint8_t>& data, uint64_t file) const {
 	data.resize(binary.size);
-	return LocalPlatform::ReadScratchFile(m_file, binary.offset, data.data(), data.size()) &&
+	return LocalPlatform::ReadScratchFile(file, binary.offset, data.data(), data.size()) &&
 	       XXH3_64bits(data.data(), data.size()) == binary.hash;
 }
 
-bool PipelineBinaries::CreateBinaries(std::span<const uint32_t> indices, VkPipelineBinaryKHR* out) const {
+bool PipelineBinaries::CreateBinaries(std::span<const uint32_t> indices, VkPipelineBinaryKHR* out, uint64_t file) const {
 	const auto                           count = static_cast<uint32_t>(indices.size());
 	std::vector<std::vector<uint8_t>>    data(count);
 	std::vector<VkPipelineBinaryKeyKHR>  keys(count, {VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR});
 	std::vector<VkPipelineBinaryDataKHR> datas(count);
 	for (uint32_t i = 0; i < count; i++) {
 		const auto& binary = m_binaries[indices[i]];
-		if (!ReadData(binary, data[i])) return false;
+		if (!ReadData(binary, data[i], file)) return false;
 		keys[i].keySize = binary.key.size;
 		std::memcpy(keys[i].key, binary.key.bytes.data(), binary.key.size);
 		datas[i] = {data[i].size(), data[i].data()};
@@ -274,11 +294,11 @@ bool PipelineBinaries::Intact(const Key& key) const {
 	if (found == m_pipelines.end() || found->second.count == 0) return false;
 	std::vector<uint8_t> data;
 	for (uint32_t i = 0; i < found->second.count; i++)
-		if (!ReadData(m_binaries[m_refs[found->second.first + i]], data)) return false;
+		if (!ReadData(m_binaries[m_refs[found->second.first + i]], data, m_file)) return false;
 	return true;
 }
 
-PipelineBinaries::Handles PipelineBinaries::Load(const Key& key) const {
+PipelineBinaries::Handles PipelineBinaries::Load(const Key& key, bool ahead) const {
 	Handles handles;
 	handles.device   = m_device;
 	const auto found = m_pipelines.find(key);
@@ -294,12 +314,17 @@ PipelineBinaries::Handles PipelineBinaries::Load(const Key& key) const {
 			fresh_indices.push_back(index);
 			continue;
 		}
+		if (ahead) {
+			binaries[i] = SharedAhead(index);
+			if (binaries[i] == VK_NULL_HANDLE) return handles;
+			continue;
+		}
 		std::lock_guard lock(m_shared_mutex);
-		if (m_shared[index] == VK_NULL_HANDLE && !CreateBinaries({&index, 1}, &m_shared[index])) return handles;
+		if (m_shared[index] == VK_NULL_HANDLE && !CreateBinaries({&index, 1}, &m_shared[index], m_file)) return handles;
 		binaries[i] = m_shared[index];
 	}
 	handles.owned.resize(fresh.size());
-	if (!fresh.empty() && !CreateBinaries(fresh_indices, handles.owned.data())) {
+	if (!fresh.empty() && !CreateBinaries(fresh_indices, handles.owned.data(), ahead ? AheadFile() : m_file)) {
 		handles.owned.clear();
 		return handles;
 	}
@@ -478,7 +503,7 @@ bool PipelineBinaryWriter::Save(const std::filesystem::path& file_path, const st
 		const auto& binary = m_binaries[ref];
 		const auto* data   = &binary.data;
 		if (binary.from != nullptr) {
-			if (!binary.from->ReadData(binary.from->m_binaries[binary.index], copied)) {
+			if (!binary.from->ReadData(binary.from->m_binaries[binary.index], copied, binary.from->m_file)) {
 				out.unreadable_binaries++;
 				continue;
 			}
@@ -643,9 +668,13 @@ std::unique_ptr<PlayedPipelines> PlayedPipelines::Open(vk::Device device, const 
 
 PlayedPipelines::~PlayedPipelines() = default;
 
-PipelineBinaries::Handles PlayedPipelines::Load(const PipelineBinaries::Key& key) const {
+bool PlayedPipelines::Holds(const PipelineBinaries::Key& key) const {
+	return std::ranges::any_of(m_stores, [&](const auto& store) { return store->Holds(key); });
+}
+
+PipelineBinaries::Handles PlayedPipelines::Load(const PipelineBinaries::Key& key, bool ahead) const {
 	for (const auto& store: m_stores) {
-		if (store->Holds(key)) return store->Load(key);
+		if (store->Holds(key)) return store->Load(key, ahead);
 	}
 	return {};
 }

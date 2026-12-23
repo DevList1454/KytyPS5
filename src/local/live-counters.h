@@ -629,6 +629,29 @@ enum Id : uint32_t {
 	PlanSyncWaitingUs,
 	PlanSyncUnasked,   // ... named, and no job: the plan wasn't out or not made yet at the last name, or there was no room
 	PlanSyncUnaskedUs,
+	PipelineAheadAsked,     // KYTY_PIPELINE_AHEAD: recorded pipelines asked of the helper by hidden scenery's shaders
+	PipelineAheadReady,     // ... of them, there at their first draw
+	PipelineAheadDropped,   // ... not there yet at it, made by the GPU thread
+	PipelineAheadFailed,    // ... not made: the static store doesn't hold them
+	PipelineAheadDifferent, // ... of the digest a draw needs but not its pipeline, left (two of one digest: must read 0)
+	PipelineAheadLetGo,     // ... never drawn: their scenery let go, or no memory
+	PipelineAheadRefused,   // asks turned down: as many held as may be
+	PipelineAheadCompared,  // KYTY_PIPELINE_AHEAD=2: pipelines taken whose key in the store was compared with the draw's own
+	PipelineAheadNohash,    // pipelines the GPU thread made whose shaders' SPIR-V has no hash: none can be had ahead
+	PipelineAheadMismatch,  // KYTY_PIPELINE_AHEAD=2: pipelines taken stored under another key than the draw's (must read 0)
+	PipelineSyncUnnamed,   // pipelines the GPU thread made itself, recorded and their shaders never named (KYTY_PIPELINE_AHEAD on)
+	PipelineSyncUnnamedUs, // ... microseconds
+	PipelineSyncWaiting,   // ... named, the helper's job still queued or running
+	PipelineSyncWaitingUs,
+	PipelineSyncUnasked,   // ... no job for them, by the next six; or theirs failed
+	PipelineSyncUnaskedUs,
+	PipelineUnaskedRecord, // ... of them: not in the release's record
+	PipelineUnaskedForm,   // ... named, a shader's recorded translation not made yet
+	PipelineUnaskedRoom,   // ... named, no room for them, or memory short
+	PipelineUnaskedChoice, // ... named, not among the four of their pair
+	PipelineUnaskedStore,  // ... named and asked for before, not in the stores
+	PipelineUnaskedTwin,   // ... of a content the game has a pipeline of, and the record no more of for these shaders
+	PipelineTwinsMissed,   // pipelines the GPU thread made itself, for whatever reason, of a content it had got one of since the record is there
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -661,6 +684,11 @@ inline constexpr const char* Names[Count] = {
     "plan_ahead_asked", "plan_ahead_ready", "plan_ahead_dropped", "plan_ahead_failed", "plan_ahead_let_go",
     "plan_ahead_refused", "plan_sync_unnamed", "plan_sync_unnamed_us", "plan_sync_waiting", "plan_sync_waiting_us",
     "plan_sync_unasked", "plan_sync_unasked_us",
+    "pipeline_ahead_asked", "pipeline_ahead_ready", "pipeline_ahead_dropped", "pipeline_ahead_failed", "pipeline_ahead_different",
+    "pipeline_ahead_let_go", "pipeline_ahead_refused", "pipeline_ahead_compared", "pipeline_ahead_nohash", "pipeline_ahead_mismatch",
+    "pipeline_sync_unnamed", "pipeline_sync_unnamed_us", "pipeline_sync_waiting", "pipeline_sync_waiting_us",
+    "pipeline_sync_unasked", "pipeline_sync_unasked_us", "pipeline_unasked_record", "pipeline_unasked_form",
+    "pipeline_unasked_room", "pipeline_unasked_choice", "pipeline_unasked_store", "pipeline_unasked_twin", "pipeline_twins_missed",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 

@@ -5,6 +5,7 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/threads.h"
+#include "graphics/host_gpu/renderer/pipeline/pipelineBinaries.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderAhead.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
 #include "graphics/host_gpu/vulkanCommon.h"
@@ -222,6 +223,8 @@ public:
 		// last bound in (local/scene-tags.h: noted once per scene).
 		uint64_t         recipe      = 0;
 		mutable uint64_t scene_noted = 0;
+		// (KYTY_PIPELINE_AHEAD) One of the release's recorded pipelines was used up for it (PipelineAhead::Recorded).
+		bool ahead_noted = false;
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 		// Immutable encoding plan; queued packets keep their own shared ownership.
 		mutable std::shared_ptr<const LocalDescriptorPlan> local_descriptor_plan;
@@ -611,6 +614,12 @@ private:
 	                                     bool primitive_restart_enable, const ShaderProgram& vertex_program,
 	                                     const ShaderProgram& pixel_program, bool native_bindings, bool async,
 	                                     std::shared_ptr<const std::atomic<bool>>* worker_waiting = nullptr);
+	// A normal pipeline the cache lacks: a helper's where one is there (KYTY_PIPELINE_AHEAD: pipelineAhead.h), else made here
+	// (CreatePipelineInternal). Whether the static store gave it. (m_mutex held.)
+	[[nodiscard]] bool MakeGraphics(Pipeline& pipeline, const GraphicsPipelineKey& key, const ShaderVertexInputInfo& vs_input_info,
+	                                const ShaderProgram& vertex_program, const ShaderPixelInputInfo* ps_input_info,
+	                                const ShaderProgram& pixel_program);
+	[[nodiscard]] bool MakeCompute(Pipeline& pipeline, const ShaderComputeInputInfo& input_info, const ShaderProgram& compute_program);
 	void      FinishCompileWorkers();
 	bool      m_session_reported = false; // (ReportSession)
 	// The start-up warmup (the constructor's choices): in front of the game, or beside it on m_warmup_thread
@@ -668,6 +677,9 @@ private:
 	std::array<int64_t, 32768> m_flip_times {};
 	bool                      m_evict_pressure = false;
 	bool                      m_idle_evict_off = false;
+	// (AskAhead, the helper's) Its last asking, and whether the PC had memory for pipelines made ahead at its start.
+	uint32_t                  m_ahead_asking = 0;
+	bool                      m_ahead_room   = true;
 	// (EvictIdlePipelines) A check came due and a speculation was live: tried again at every flip until none is.
 	bool                      m_evict_due = false;
 	// (EvictIdlePipelines) The world the game is in: its SceneTags generation, the flip and time it began (and the flip
@@ -697,8 +709,9 @@ private:
 void LogPipelineTrace(const char* phase, uint64_t vertex_program_id, uint64_t pixel_program_id);
 // A pipeline the static cache lacks is compiled (Full); or taken from the driver cache, else compiled
 // unoptimized (Fast: Pipeline::unoptimized); Optimize compiles the optimized build of a Fast one (its
-// layouts given, `pipeline` null).
-enum class PipelineBuild { Full, Fast, Optimize };
+// layouts given, `pipeline` null). Stored (KYTY_PIPELINE_AHEAD's helpers): made of what the stores hold, and where they
+// don't hold it none is made, `pipeline` left null: never a compile, nor what the game gets where its driver refuses one.
+enum class PipelineBuild { Full, Fast, Optimize, Stored };
 // The pipelines a precompile left out so far: the driver refused them (shaders.cpp).
 size_t PipelinesRefused();
 // The pipelines the driver refused in play and what took their place, a log line at the end (none if none).
@@ -730,6 +743,25 @@ bool PipelineKeyLog();
 void ReportStaticStore();
 // Whether the static store gave the last pipeline this thread made (shaders.cpp).
 bool LastPipelineFromStore();
+// What this thread's last pipeline was looked up under in the stores: the driver's key of it, whole (size 0: not asked),
+// and its identity (0: none was needed). Two pipelines of one key are one pipeline to the driver.
+struct StoredUnder {
+	PipelineBinaries::Key key;
+	uint64_t              identity = 0;
+	// Whether both say a key, or both an identity, to compare; and whether it is the same.
+	[[nodiscard]] bool Comparable(const StoredUnder& other) const {
+		return (key.size != 0 && other.key.size != 0) || (identity != 0 && other.identity != 0);
+	}
+	[[nodiscard]] bool Same(const StoredUnder& other) const {
+		return key.size != 0 && other.key.size != 0 ? key == other.key : identity == other.identity;
+	}
+};
+StoredUnder LastPipelineStoredUnder();
+// Whether the stores were asked for a pipeline under this and hold none. (Else one of them does, and the driver refused it or
+// it didn't read; or none can say.)
+[[nodiscard]] bool AbsentFromStores(const GraphicContext& graphics, const StoredUnder& under);
+// A draw took a helper's pipeline, made of the static store (ReportStaticStore's count of those the game got of it).
+void NoteStoredTaken(const GraphicContext& graphics);
 // The pipeline's handle for a binding now (the GPU thread): the flip noted, and the pipeline made again first when it was
 // evicted (PipelineCache::EvictIdlePipelines).
 vk::Pipeline BindPipelineHandle(const PipelineCache::Pipeline& pipeline);

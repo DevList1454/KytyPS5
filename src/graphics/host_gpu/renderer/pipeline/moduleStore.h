@@ -26,8 +26,18 @@ vk::ShaderModule Add(const std::vector<uint32_t>& spirv);
 // or as they are, `words` words of SPIR-V. Read from there: nothing copied. The caller keeps the file open as long as the
 // process runs. (Adopting a prefetched module decompressed, compressed again and wrote its SPIR-V: half of an adoption,
 // ~0.1 s of the prologue walk's slow frames at 16 GB.) `identifier`: that SPIR-V's, where the caller had it in memory.
+// `hash`: XXH3 of that SPIR-V, where the caller has it.
 vk::ShaderModule AddFrom(uint64_t file, uint64_t offset, uint32_t stored, uint32_t words, bool compressed,
-                         const PipelineKeyIds::Identifier& identifier = {});
+                         const PipelineKeyIds::Identifier& identifier = {}, uint64_t hash = 0);
+// (KYTY_PIPELINE_AHEAD, before the first module) Each module added from here on keeps its SPIR-V's hash.
+void KeepHashes();
+// What a stored module holds: its SPIR-V's XXH3 (0: not known, or no stored module) and its size.
+struct Content {
+	uint64_t hash  = 0;
+	uint32_t words = 0;
+	bool     operator==(const Content&) const = default;
+};
+[[nodiscard]] Content Of(vk::ShaderModule module);
 [[nodiscard]] bool Holds(vk::ShaderModule module);
 // Its SPIR-V (null when it cannot be read). A released module's still reads (a worker may make a pipeline of it).
 std::shared_ptr<const std::vector<uint32_t>> Load(vk::ShaderModule module);

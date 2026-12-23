@@ -63,7 +63,9 @@ public:
 	~PipelineBinaries();
 
 	// The binaries stored for a pipeline key (empty: none, or their data is damaged).
-	[[nodiscard]] Handles Load(const Key& key) const;
+	// `ahead`: a helper's (PipelineBuild::Stored), read through a handle of their own (Windows does one handle's reads one after
+	// another, a cold disk's too) and shared binaries made with no lock held, so that the GPU thread's own reads don't wait.
+	[[nodiscard]] Handles Load(const Key& key, bool ahead = false) const;
 	[[nodiscard]] bool    Holds(const Key& key) const { return m_pipelines.contains(key); }
 	// Its binaries' data reads back whole (their hashes hold): what a copy of them needs (the precompile's).
 	[[nodiscard]] bool Intact(const Key& key) const;
@@ -85,12 +87,18 @@ private:
 	};
 	// Binaries this many pipelines use are made once and kept.
 	static constexpr uint32_t SharedUsers = 16;
-	bool ReadData(const Binary& binary, std::vector<uint8_t>& data) const;
+	bool ReadData(const Binary& binary, std::vector<uint8_t>& data, uint64_t file) const;
 	// The binaries of these indices into out[] (all or none).
-	bool CreateBinaries(std::span<const uint32_t> indices, VkPipelineBinaryKHR* out) const;
+	bool CreateBinaries(std::span<const uint32_t> indices, VkPipelineBinaryKHR* out, uint64_t file) const;
+	// The helpers' handle (the store's own where a second can't be opened); a shared binary for a helper (null: none).
+	uint64_t            AheadFile() const;
+	VkPipelineBinaryKHR SharedAhead(uint32_t index) const;
 
 	vk::Device                                       m_device;
+	std::filesystem::path                            m_path;
 	uint64_t                                         m_file = 0;
+	mutable std::once_flag                           m_file_ahead_once;
+	mutable uint64_t                                 m_file_ahead = 0;
 	std::vector<Binary>                              m_binaries;
 	std::vector<uint32_t>                            m_users; // pipelines that use each binary
 	std::vector<uint32_t>                            m_refs;
@@ -181,7 +189,8 @@ public:
 	~PlayedPipelines();
 
 	// The binaries an earlier session kept for a pipeline key.
-	[[nodiscard]] PipelineBinaries::Handles Load(const PipelineBinaries::Key& key) const;
+	[[nodiscard]] PipelineBinaries::Handles Load(const PipelineBinaries::Key& key, bool ahead = false) const;
+	[[nodiscard]] bool                      Holds(const PipelineBinaries::Key& key) const;
 	// Whether pipelines compiled now are made with VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR and kept: not once the
 	// driver compresses binaries with NVIDIA's dictionary (PipelineBinaryWriter), which a later process may not read.
 	[[nodiscard]] bool Capturing() const { return m_capturing.load(std::memory_order_relaxed); }

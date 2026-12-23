@@ -301,8 +301,10 @@ struct Entry {
 	uint32_t words      = 0;
 	bool     compressed = false;
 	PipelineKeyIds::Identifier identifier; // (size 0: not asked for yet)
+	uint64_t hash       = 0;               // XXH3 of the SPIR-V (0: not known: KeepHashes)
 };
 std::atomic<bool>     g_enabled {false};
+std::atomic<bool>     g_keep_hashes {false};
 std::once_flag        g_file_once;
 uint64_t              g_file = 0;
 std::atomic<uint64_t> g_end {0};
@@ -357,15 +359,27 @@ vk::ShaderModule Add(const std::vector<uint32_t>& spirv) {
 	const auto        offset      = g_end.fetch_add(stored, std::memory_order_relaxed);
 	if (stored > UINT32_MAX || !LocalPlatform::WriteScratchFile(g_file, offset, data, stored)) return nullptr;
 	const auto module = Push({g_file, offset, static_cast<uint32_t>(stored), static_cast<uint32_t>(spirv.size()), compressed,
-	                          PipelineKeyIds::Of(spirv)});
+	                          PipelineKeyIds::Of(spirv), g_keep_hashes.load(std::memory_order_relaxed) ? XXH3_64bits(spirv.data(), bytes) : 0});
 	if (module) g_stored_bytes.fetch_add(stored, std::memory_order_relaxed);
 	return module;
 }
 
 vk::ShaderModule AddFrom(uint64_t file, uint64_t offset, uint32_t stored, uint32_t words, bool compressed,
-                         const PipelineKeyIds::Identifier& identifier) {
+                         const PipelineKeyIds::Identifier& identifier, uint64_t hash) {
 	if (!Enabled() || file == 0 || words == 0) return nullptr;
-	return Push({file, offset, stored, words, compressed, identifier});
+	return Push({file, offset, stored, words, compressed, identifier, hash});
+}
+
+void KeepHashes() {
+	g_keep_hashes.store(true, std::memory_order_relaxed);
+}
+
+Content Of(vk::ShaderModule module) {
+	if (!Holds(module)) return {};
+	const auto       index = IndexOf(module);
+	std::shared_lock lock(g_mutex);
+	if (index >= g_entries.size() || g_entries[index].hash == 0) return {};
+	return {g_entries[index].hash, g_entries[index].words};
 }
 
 bool Holds(vk::ShaderModule module) {
@@ -575,9 +589,22 @@ std::mutex                                                        g_shared_layou
 std::unordered_multimap<uint64_t, std::unique_ptr<SharedLayout>> g_shared_layouts;
 } // namespace
 
+// (Under g_shared_layouts_mutex.) The layouts made of `words`, the pipeline's then.
+static bool FindSharedLayouts(PipelineCache::Pipeline& pipeline, uint64_t key, const std::vector<uint32_t>& words) {
+	for (auto [found, end] = g_shared_layouts.equal_range(key); found != end; ++found) {
+		if (found->second->words != words) continue;
+		pipeline.descriptor_set_layout = found->second->set;
+		pipeline.pipeline_layout       = found->second->layout;
+		return true;
+	}
+	return false;
+}
+
+// `unlocked` (a helper's, PipelineBuild::Stored): new ones made with the lock released, which the GPU thread may want
+// meanwhile, and dropped where another thread made the same.
 static void SharedLayouts(GraphicContext& graphics, PipelineCache::Pipeline& pipeline,
                           std::span<const vk::DescriptorSetLayoutBinding> bindings, bool native_bindings,
-                          vk::ShaderStageFlags push_stages) {
+                          vk::ShaderStageFlags push_stages, bool unlocked = false) {
 	uint32_t descriptor_count = 0;
 	for (const auto& binding: bindings) {
 		descriptor_count += binding.descriptorCount;
@@ -590,14 +617,10 @@ static void SharedLayouts(GraphicContext& graphics, PipelineCache::Pipeline& pip
 		words.insert(words.end(), {binding.binding, static_cast<uint32_t>(binding.descriptorType), binding.descriptorCount,
 		                           static_cast<uint32_t>(binding.stageFlags)});
 	}
-	const auto      key = XXH3_64bits(words.data(), words.size() * sizeof(uint32_t));
-	std::lock_guard lock(g_shared_layouts_mutex);
-	for (auto [found, end] = g_shared_layouts.equal_range(key); found != end; ++found) {
-		if (found->second->words != words) continue;
-		pipeline.descriptor_set_layout = found->second->set;
-		pipeline.pipeline_layout       = found->second->layout;
-		return;
-	}
+	const auto       key = XXH3_64bits(words.data(), words.size() * sizeof(uint32_t));
+	std::unique_lock lock(g_shared_layouts_mutex);
+	if (FindSharedLayouts(pipeline, key, words)) return;
+	if (unlocked) lock.unlock();
 	auto shared   = std::make_unique<SharedLayout>();
 	shared->words = std::move(words);
 	vk::DescriptorSetLayoutCreateInfo create {};
@@ -613,6 +636,14 @@ static void SharedLayouts(GraphicContext& graphics, PipelineCache::Pipeline& pip
 	layout_info.pushConstantRangeCount = 1;
 	layout_info.pPushConstantRanges    = &push_constants;
 	EXIT_NOT_IMPLEMENTED(graphics.device.createPipelineLayout(&layout_info, nullptr, &shared->layout) != vk::Result::eSuccess);
+	if (unlocked) {
+		lock.lock();
+		if (FindSharedLayouts(pipeline, key, shared->words)) {
+			graphics.device.destroyPipelineLayout(shared->layout, nullptr);
+			graphics.device.destroyDescriptorSetLayout(shared->set, nullptr);
+			return;
+		}
+	}
 	NotePipelineKeyLayout(shared->layout, bindings, pipeline.uses_push_descriptors);
 	pipeline.descriptor_set_layout = shared->set;
 	pipeline.pipeline_layout       = shared->layout;
@@ -725,6 +756,11 @@ struct StoreOutcomes {
 };
 static StoreOutcomes g_binary_outcomes, g_blob_outcomes;
 
+void NoteStoredTaken(const GraphicContext& graphics) {
+	auto& outcomes = graphics.pipeline_binaries != nullptr ? g_binary_outcomes : g_blob_outcomes;
+	outcomes.Count(outcomes.hits);
+}
+
 void ReportStaticStore() {
 	g_binary_outcomes.Report("binaries", "binaries", "without a driver key");
 	g_blob_outcomes.Report("blobs", "pipeline cache", "without an identity");
@@ -737,6 +773,22 @@ static thread_local bool t_static_hit = false;
 
 bool LastPipelineFromStore() {
 	return t_static_hit;
+}
+
+// What the last pipeline this thread asked the stores for was asked under.
+static thread_local StoredUnder t_stored_under;
+
+StoredUnder LastPipelineStoredUnder() {
+	return t_stored_under;
+}
+
+bool AbsentFromStores(const GraphicContext& graphics, const StoredUnder& under) {
+	const bool by_key      = graphics.pipeline_binaries != nullptr && under.key.size != 0;
+	const bool by_identity = graphics.pipeline_blobs != nullptr && under.identity != 0;
+	if (by_key && graphics.pipeline_binaries->Holds(under.key)) return false;
+	if (by_identity && graphics.pipeline_blobs->Holds(under.identity)) return false;
+	if (graphics.played_pipelines != nullptr && under.key.size != 0 && graphics.played_pipelines->Holds(under.key)) return false;
+	return by_key || by_identity;
 }
 struct BlobTimes {
 	size_t bytes     = 0;
@@ -880,6 +932,12 @@ static vk::PipelineCache BlobCache(GraphicContext& graphics, const std::vector<u
 	return graphics.device.createPipelineCache(&create, nullptr, &cache) == vk::Result::eSuccess ? cache : nullptr;
 }
 
+// A pipeline the stores gave the game: a helper's isn't yet, and may never be drawn (pipeline_ahead_ready counts those taken).
+template <typename Counter>
+static void CountHit(Counter& hits, PipelineBuild build) {
+	if (build != PipelineBuild::Stored) hits.fetch_add(1, std::memory_order_relaxed);
+}
+
 // `bare` (PipelineKeyIds::Stages: no shader code in it) made into a pipeline of these binaries: true, or none is made.
 template <typename Info, typename Create>
 static bool MadeOfBinaries(PipelineCache::Pipeline& pipeline, Info bare, const PipelineBinaries::Handles& binaries, Create create) {
@@ -898,8 +956,9 @@ static bool MadeOfBinaries(PipelineCache::Pipeline& pipeline, Info bare, const P
 // CreatePipelineHandle goes its way from the SPIR-V, asking its key and the stores again before it compiles, and compares
 // `by_identifiers` (the key asked here, empty: none) with that key. `info`: its modules in place.
 template <typename Info, typename Create>
+// `looked`: the stores with binaries were asked by that key, and none was made.
 static bool MadeByIdentifiers(const GraphicContext& graphics, PipelineCache::Pipeline& pipeline, const Info& info,
-                              PipelineBuild build, PipelineBinaries::Key& by_identifiers, Create create) {
+                              PipelineBuild build, PipelineBinaries::Key& by_identifiers, bool& looked, Create create) {
 	const auto* store  = graphics.pipeline_binaries;
 	auto*       played = graphics.played_pipelines;
 	if (build == PipelineBuild::Optimize || graphics.pipeline_binary_writer != nullptr || (store == nullptr && played == nullptr))
@@ -911,15 +970,18 @@ static bool MadeByIdentifiers(const GraphicContext& graphics, PipelineCache::Pip
 		return false;
 	Info bare = info;
 	PipelineKeyIds::SetStages(bare, stages.bare.data());
-	if (store != nullptr && MadeOfBinaries(pipeline, bare, store->Load(by_identifiers), create)) {
-		g_binary_outcomes.Count(g_binary_outcomes.hits);
-	} else if (played != nullptr && MadeOfBinaries(pipeline, bare, played->Load(by_identifiers), create)) {
-		played->hits.fetch_add(1, std::memory_order_relaxed);
+	const bool ahead = build == PipelineBuild::Stored;
+	looked           = true;
+	if (store != nullptr && MadeOfBinaries(pipeline, bare, store->Load(by_identifiers, ahead), create)) {
+		CountHit(g_binary_outcomes.hits, build);
+	} else if (played != nullptr && MadeOfBinaries(pipeline, bare, played->Load(by_identifiers, ahead), create)) {
+		CountHit(played->hits, build);
 	} else {
 		return false;
 	}
 	PipelineKeyIds::NoteMade();
-	t_static_hit = true;
+	t_static_hit   = true;
+	t_stored_under = {by_identifiers, 0};
 	return true;
 }
 
@@ -931,8 +993,16 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
                                        Create create) {
 	t_static_hit      = false;
 	t_blob_times      = {};
+	t_stored_under    = {{}, identity};
 	PipelineBinaries::Key by_identifiers;
-	if (MadeByIdentifiers(graphics, pipeline, info, build, by_identifiers, create)) return vk::Result::eSuccess;
+	bool                  looked = false;
+	if (MadeByIdentifiers(graphics, pipeline, info, build, by_identifiers, looked, create)) return vk::Result::eSuccess;
+	// (A helper's miss ends here where the key is trusted and there are no other stores: the key of the SPIR-V would say the
+	// same, at 8.5 ms on AMD's Windows driver.)
+	if (build == PipelineBuild::Stored && looked && graphics.pipeline_binaries != nullptr && graphics.pipeline_blobs == nullptr) {
+		t_stored_under = {by_identifiers, identity};
+		return vk::Result::ePipelineCompileRequired;
+	}
 	// Stored modules go in as their SPIR-V (the key log names the modules).
 	const Info   original = info;
 	InlineStages inlined;
@@ -950,6 +1020,8 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
 	const auto* store  = graphics.pipeline_binaries;
 	auto*       writer = graphics.pipeline_binary_writer;
 	auto*       played = writer == nullptr ? graphics.played_pipelines : nullptr;
+	// (What the stores don't give the game is counted; a helper's miss is none of the game's: PipelineBuild::Stored.)
+	const bool  counted = build != PipelineBuild::Stored;
 	const auto  made_of = [&](const PipelineBinaries::Handles& binaries) {
 		vk::PipelineBinaryInfoKHR from {};
 		from.binaryCount       = static_cast<uint32_t>(binaries.binaries.size());
@@ -965,6 +1037,7 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
 	bool                  keyed = false;
 	if (build != PipelineBuild::Optimize && (store != nullptr || writer != nullptr || played != nullptr)) {
 		keyed = PipelineKeyIds::KeyBySpirv(graphics.device, &info, key, by_identifiers);
+		t_stored_under = {key, identity};
 		if (keyed) {
 			if (writer != nullptr && PipelineKeyLog()) LogPipelineKey("tool", key, original);
 			// Another shard of this precompile holds it: no pipeline (see CreatePipelineInternal).
@@ -978,32 +1051,32 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
 				t_static_hit = true;
 				return vk::Result::ePipelineCompileRequired;
 			}
-			if (const auto binaries = store != nullptr ? store->Load(key) : PipelineBinaries::Handles {};
+			if (const auto binaries = store != nullptr ? store->Load(key, !counted) : PipelineBinaries::Handles {};
 			    !binaries.binaries.empty()) {
 				const auto result = made_of(binaries);
 				if (result == vk::Result::eSuccess) {
 					if (writer != nullptr) writer->Copy(key, *store);
-					if (writer == nullptr) g_binary_outcomes.Count(g_binary_outcomes.hits);
+					if (writer == nullptr) CountHit(g_binary_outcomes.hits, build);
 					t_static_hit = true;
 					return vk::Result::eSuccess;
 				}
-				if (writer == nullptr) g_binary_outcomes.Refused(result);
-			} else if (writer == nullptr && store != nullptr) {
+				if (writer == nullptr && counted) g_binary_outcomes.Refused(result);
+			} else if (writer == nullptr && store != nullptr && counted) {
 				g_binary_outcomes.Count(store->Holds(key) ? g_binary_outcomes.damaged : g_binary_outcomes.absent);
 			}
 			if (played != nullptr) {
-				if (const auto binaries = played->Load(key); !binaries.binaries.empty()) {
+				if (const auto binaries = played->Load(key, !counted); !binaries.binaries.empty()) {
 					if (made_of(binaries) == vk::Result::eSuccess) {
-						played->hits.fetch_add(1, std::memory_order_relaxed);
+						CountHit(played->hits, build);
 						t_static_hit = true;
 						return vk::Result::eSuccess;
 					}
-					played->refused.fetch_add(1, std::memory_order_relaxed);
+					CountHit(played->refused, build);
 				}
 			}
-			if (writer == nullptr && PipelineKeyLog()) LogPipelineKey("miss", key, original);
+			if (writer == nullptr && counted && PipelineKeyLog()) LogPipelineKey("miss", key, original);
 			if (writer != nullptr) return CapturePipelineBinaries(graphics, pipeline, info, key, create);
-		} else if (writer == nullptr && store != nullptr) {
+		} else if (writer == nullptr && store != nullptr && counted) {
 			g_binary_outcomes.Count(g_binary_outcomes.unasked);
 		}
 	}
@@ -1012,7 +1085,7 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
 	// one it lacks into a cache of its own, whose data it keeps.
 	const auto* blobs       = graphics.pipeline_blobs;
 	auto*       blob_writer = graphics.pipeline_blob_writer;
-	if (build != PipelineBuild::Optimize && identity == 0 && blobs != nullptr && blob_writer == nullptr &&
+	if (build != PipelineBuild::Optimize && identity == 0 && blobs != nullptr && blob_writer == nullptr && counted &&
 	    graphics.pipeline_cache_control_enabled) {
 		g_blob_outcomes.Count(g_blob_outcomes.unasked);
 	}
@@ -1039,16 +1112,16 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
 				graphics.device.destroyPipelineCache(cache, nullptr);
 				if (result == vk::Result::eSuccess) {
 					if (blob_writer != nullptr) blob_writer->Copy(identity, *blobs);
-					if (blob_writer == nullptr) g_blob_outcomes.Count(g_blob_outcomes.hits);
+					if (blob_writer == nullptr) CountHit(g_blob_outcomes.hits, build);
 					t_static_hit = true;
 					return result;
 				}
 				pipeline.pipeline = nullptr;
-				if (blob_writer == nullptr) g_blob_outcomes.Refused(result);
-			} else if (blob_writer == nullptr) {
+				if (blob_writer == nullptr && counted) g_blob_outcomes.Refused(result);
+			} else if (blob_writer == nullptr && counted) {
 				g_blob_outcomes.Count(g_blob_outcomes.damaged);
 			}
-		} else if (blobs != nullptr && blob_writer == nullptr) {
+		} else if (blobs != nullptr && blob_writer == nullptr && counted) {
 			g_blob_outcomes.Count(blobs->Holds(identity) ? g_blob_outcomes.damaged : g_blob_outcomes.absent);
 		}
 		if (blob_writer != nullptr) {
@@ -1074,6 +1147,8 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
 		t_static_hit = true;
 		return vk::Result::eSuccess;
 	}
+	// A helper's: the stores have answered. Nothing below may run for it: all of it compiles.
+	if (build == PipelineBuild::Stored) return vk::Result::ePipelineCompileRequired;
 	// A pipeline compiled now (in no cache) is kept for the sessions after (PlayedPipelines); a driver cache's is not.
 	// Created in no pipeline cache: the capture flag takes none (VUID-vkCreateGraphicsPipelines-pNext-09617); the driver
 	// cache given before was neither searched nor added to (NVIDIA 617.42, RADV 26.0).
@@ -1415,7 +1490,7 @@ void CreatePipelineInternal(
 		const auto layout_start = PipelineSourceLog() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
 		EXIT_IF(pipeline.pipeline_layout != nullptr);
 		SharedLayouts(graphics, pipeline, descriptor_bindings, native_bindings,
-		              vertex_stage | vk::ShaderStageFlagBits::eFragment);
+		              vertex_stage | vk::ShaderStageFlagBits::eFragment, build == PipelineBuild::Stored);
 		if (PipelineSourceLog()) t_layout_us = MicrosecondsSince(layout_start);
 		if (graphics_debug_dump_enabled()) {
 			LOGF("PipelineTrace: pipeline layout VS=%" PRIu64 " PS=%" PRIu64 " layout=%p\n", vertex_program.id,
@@ -1522,7 +1597,10 @@ void CreatePipelineInternal(
 		     vk::to_string(result).c_str(), static_cast<void*>(pipeline.pipeline));
 	}
 	const uint64_t pixel_hash = ps_active ? ps_input_info->stage.program->shader_hash : 0;
-	if (!ClaimedElsewhere(graphics, result) && (result != vk::Result::eSuccess || pipeline.pipeline == nullptr) &&
+	if (build == PipelineBuild::Stored) {
+		// (Not stored: no pipeline. What follows a refusal compiles one, or makes one that draws nothing.)
+		if (result != vk::Result::eSuccess) pipeline.pipeline = nullptr;
+	} else if (!ClaimedElsewhere(graphics, result) && (result != vk::Result::eSuccess || pipeline.pipeline == nullptr) &&
 	    !PipelineRefused(graphics, result, "graphics", vs_input_info.stage.program->shader_hash, pixel_hash)) {
 		pipeline.pipeline = nullptr;
 		if (build == PipelineBuild::Optimize) {
@@ -1549,7 +1627,7 @@ void CreatePipelineInternal(
 	// gave it, how it was built (0 full, 1 fast, 2 optimize) and the time it took.
 	if (PipelineSourceLog()) {
 		const bool  table = vs_input_info.stage.program->table_mode;
-		const char* kind  = table ? "gfx-table" : native_bindings ? "gfx-native" : "gfx-normal";
+		const char* kind  = build == PipelineBuild::Stored ? "gfx-ahead" : table ? "gfx-table" : native_bindings ? "gfx-native" : "gfx-normal";
 		std::printf("PIPESRC %s key=%016llx static=%d build=%d unoptimized=%d ms=%.1f blob=%zu read_us=%.0f cache_us=%.0f "
 		            "create_us=%.0f\n",
 		            kind, static_cast<unsigned long long>(identity), t_static_hit ? 1 : 0, static_cast<int>(build),
@@ -1693,7 +1771,8 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 		                  vk::ShaderStageFlagBits::eCompute, native_bindings);
 		const auto layout_start = PipelineSourceLog() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
 		EXIT_IF(pipeline.pipeline_layout != nullptr);
-		SharedLayouts(graphics, pipeline, descriptor_bindings, native_bindings, vk::ShaderStageFlagBits::eCompute);
+		SharedLayouts(graphics, pipeline, descriptor_bindings, native_bindings, vk::ShaderStageFlagBits::eCompute,
+		              build == PipelineBuild::Stored);
 		if (PipelineSourceLog()) t_layout_us = MicrosecondsSince(layout_start);
 		LOGF("PipelineTrace: pipeline layout CS layout=%p\n", static_cast<void*>(pipeline.pipeline_layout));
 	}
@@ -1723,7 +1802,9 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	const auto result = CreatePipelineHandle(graphics, pipeline, info, driver_cache, build, identity, create_compute);
 	LOGF("PipelineTrace: vkCreateComputePipelines done result=%s pipeline=%p\n",
 	     vk::to_string(result).c_str(), static_cast<void*>(pipeline.pipeline));
-	if (!ClaimedElsewhere(graphics, result) && (result != vk::Result::eSuccess || pipeline.pipeline == nullptr) &&
+	if (build == PipelineBuild::Stored) {
+		if (result != vk::Result::eSuccess) pipeline.pipeline = nullptr; // (as a graphics one)
+	} else if (!ClaimedElsewhere(graphics, result) && (result != vk::Result::eSuccess || pipeline.pipeline == nullptr) &&
 	    !PipelineRefused(graphics, result, "compute", input_info.stage.program->shader_hash, 0)) {
 		pipeline.pipeline = nullptr;
 		if (build == PipelineBuild::Optimize) {
@@ -1742,8 +1823,9 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	if (PipelineSourceLog()) {
 		std::printf("PIPESRC %s key=%016llx static=%d build=%d unoptimized=%d ms=%.1f blob=%zu read_us=%.0f cache_us=%.0f "
 		            "create_us=%.0f\n",
-		            native_bindings ? "cs-table" : "cs-normal", static_cast<unsigned long long>(identity),
-		            t_static_hit ? 1 : 0, static_cast<int>(build), pipeline.unoptimized ? 1 : 0,
+		            build == PipelineBuild::Stored ? "cs-ahead" : native_bindings ? "cs-table" : "cs-normal",
+		            static_cast<unsigned long long>(identity), t_static_hit ? 1 : 0, static_cast<int>(build),
+		            pipeline.unoptimized ? 1 : 0,
 		            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - source_start).count(),
 		            t_blob_times.bytes, t_blob_times.read_us, t_blob_times.cache_us, t_blob_times.create_us);
 		std::printf("PIPESPV key=%016llx spirv=%zu before_us=%.0f identity_us=%.0f handle_us=%.0f layout_us=%.0f\n",

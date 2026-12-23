@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/image/imageView.h"
 #include "graphics/host_gpu/renderer/pipeline/driverCachePolicy.h"
 #include "graphics/host_gpu/renderer/pipeline/moduleStore.h"
+#include "graphics/host_gpu/renderer/pipeline/pipelineAhead.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineBinaries.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCacheBlobs.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderAhead.h"
@@ -555,6 +556,13 @@ static bool PreloadByUseOn() {
 static bool PlanAheadOn() {
 	static auto& on = LiveSwitch::FindBase("plan_ahead");
 	return on.load(std::memory_order_relaxed) != 0;
+}
+
+// KYTY_PIPELINE_AHEAD (live pipeline_ahead): pipelineAhead.h. 2, the verify value: the GPU thread makes each pipeline it
+// takes itself too, uses its own and compares what the two are stored under (pipeline_ahead_mismatch).
+static int64_t PipelineAheadMode() {
+	static auto& mode = LiveSwitch::FindBase("pipeline_ahead");
+	return mode.load(std::memory_order_relaxed);
 }
 
 // Whether a weave base switch is meant to be on, for what is made as the cache is, before the weave's start gates decide
@@ -1787,10 +1795,73 @@ struct PipelineCache::ProgramCache {
 		// when the records go (8 bytes each, ~55 KiB).
 		std::vector<uint64_t> forms;
 		std::atomic<bool>     ready {false};
+		// (KYTY_PIPELINE_AHEAD) Its pipelines, by the shaders they are made of; null: not asked for, or no store to make them of.
+		// Once `whole`: listed after `ready`, which the GPU thread's own translations look for (MadePortable).
+		std::unique_ptr<PipelineAhead::Recorded> pipelines;
+		std::atomic<bool>                        whole {false};
 		std::thread           reader; // (where it is read beside the warmup: ReadReleaseBeside)
 	};
 	ReleasePlay               release;
+	GraphicContext*           graphics = nullptr; // (the cache's: release.pipelines')
 	std::unique_ptr<Prefetch> prefetch;
+	// (KYTY_PIPELINE_AHEAD) The release's pipelines, once they are read; null: none.
+	[[nodiscard]] PipelineAhead::Recorded* RecordedPipelines() const {
+		return release.whole.load(std::memory_order_acquire) ? release.pipelines.get() : nullptr;
+	}
+	// A recorded input's translation offered to the pipelines recorded of it (before its group is done, or its worker goes on).
+	void OfferPiece(const Prefetch::Group& group) const {
+		auto* const pipelines = RecordedPipelines();
+		if (pipelines == nullptr || !group.piece || group.unwritten || group.modules.size() != 1 ||
+		    !pipelines->Wants(group.form, group.push_cursor))
+			return;
+		const auto&          made = group.modules.front();
+		PipelineAhead::Place place;
+		place.file       = prefetch->spill;
+		place.offset     = made.spirv_offset;
+		place.compressed = made.spirv_bytes != 0;
+		place.stored     = static_cast<uint32_t>(place.compressed ? made.spirv_bytes : made.spirv_words * sizeof(uint32_t));
+		place.kept       = made.cached;
+		place.identifier = made.identifier;
+		place.content    = {made.spirv_hash, static_cast<uint32_t>(made.spirv_words)};
+		pipelines->Offer(group.form, group.push_cursor, made.program, place);
+		prefetch->spill_in_store.store(true, std::memory_order_relaxed); // (stored modules read from it: ModuleOf)
+	}
+	// (Get) A form a lookup translated itself, which its group then never makes: offered too, its module the permutation's.
+	void OfferMade(const ProgramKey& key, const Permutation& made, bool translated_here, uint32_t push_data_cursor) const {
+		if (!translated_here || made.table_mode) return;
+		auto* const pipelines = RecordedPipelines();
+		if (pipelines == nullptr) return;
+		const auto form = FormDigest(key, made.specialization);
+		if (!pipelines->Wants(form, push_data_cursor)) return;
+		PipelineAhead::Place place;
+		place.module  = made.handle.module;
+		place.content = ModuleStore::Of(made.handle.module);
+		pipelines->Offer(form, push_data_cursor, made.program, place);
+	}
+	// The warmup's translations offered, on its thread once it has made them (their permutations stay while `warming`).
+	void OfferWarm(const std::atomic<bool>& stop) const {
+		// (Else the release isn't read beside this warmup: ReadReleaseBeside's caller, RunWarmup.)
+		if (!BaseAsked("pipeline_ahead") || warm_permutations.empty() || !ShaderPrefetchEnabled() || !PrefetchForms() ||
+		    ReleasedPlayPath().empty())
+			return;
+		while (!release.whole.load(std::memory_order_acquire) && !stop.load(std::memory_order_relaxed))
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		auto* const pipelines = RecordedPipelines();
+		if (pipelines == nullptr) return;
+		for (size_t i = 0; i < warm_permutations.size() && !stop.load(std::memory_order_relaxed); ++i) {
+			const auto* permutation = warm_permutations[i];
+			if (permutation == nullptr) continue;
+			LocalShaderWarmup::Record record;
+			LocalShaderWarmup::Reader reader {warm_records[i]};
+			if (!LocalShaderWarmup::Visit(reader, record)) continue;
+			const auto form = LookupForm(WarmKey(record), record.specialization);
+			if (!pipelines->Wants(form, record.push_cursor)) continue;
+			PipelineAhead::Place place;
+			place.module  = permutation->handle.module;
+			place.content = ModuleStore::Of(permutation->handle.module);
+			pipelines->Offer(form, record.push_cursor, permutation->program, place);
+		}
+	}
 	// `prefetch` for threads without the pipeline cache's lock (GetPrefetchProgress, the live report): a warmup beside
 	// the game starts the prefetch once done.
 	std::atomic<Prefetch*> prefetch_live {nullptr};
@@ -2234,6 +2305,7 @@ struct PipelineCache::ProgramCache {
 			group.modules             = std::move(modules);
 			group.cached              = true;
 			PublishPlan(group);
+			OfferPiece(group);
 			if (group.piece) {
 				(group.modules.empty() ? p.recorded_refused : p.recorded_made).fetch_add(1, std::memory_order_relaxed);
 				p.recorded_done.fetch_add(1, std::memory_order_relaxed);
@@ -2379,28 +2451,61 @@ struct PipelineCache::ProgramCache {
 	void ReadRelease(const std::filesystem::path& path, uint32_t host_subgroup_size) {
 		std::vector<std::vector<uint32_t>> pipelines;
 		if (!LocalShaderWarmup::Cache::ReadInputs(path, release.records, pipelines)) release.records.clear();
+		// (KYTY_PIPELINE_AHEAD: its pipelines, and each record's form among theirs.)
+		std::unique_ptr<PipelineAhead::Recorded> recorded;
+		std::vector<uint32_t>                    forms;
+		if (PipelinesAheadPossible() && !release.records.empty()) {
+			recorded = std::make_unique<PipelineAhead::Recorded>(*graphics);
+			forms.assign(release.records.size(), PipelineAhead::Recorded::None);
+		}
 		for (auto& words: release.records) {
 			LocalShaderWarmup::Record record;
 			LocalShaderWarmup::Reader reader {words};
 			if (!LocalShaderWarmup::Visit(reader, record) || !LocalShaderWarmup::ValidKey(record)) continue;
 			if (record.stage != ShaderType::Compute) {
 				release.forms.push_back(FormDigest(WarmKey(record), record.specialization));
+				AddRecordedForm(recorded.get(), forms, static_cast<size_t>(&words - release.records.data()), record);
 				continue;
 			}
 			// The release's compute records hold one subgroup size for every GPU (the hints' default): this GPU's, as
 			// the precompile takes them, else none of their programs is the one a dispatch looks up (on NVIDIA 9,974
 			// of the release's 17,809 programs).
-			if (record.compute.host_subgroup_size == host_subgroup_size) continue;
-			record.compute.host_subgroup_size = host_subgroup_size;
-			BuildStageStaticKey(record.compute, record.static_key);
-			LocalShaderWarmup::Writer writer;
-			(void)LocalShaderWarmup::Visit(writer, record);
-			words = std::move(writer.words);
+			if (record.compute.host_subgroup_size != host_subgroup_size) {
+				record.compute.host_subgroup_size = host_subgroup_size;
+				BuildStageStaticKey(record.compute, record.static_key);
+				LocalShaderWarmup::Writer writer;
+				(void)LocalShaderWarmup::Visit(writer, record);
+				words = std::move(writer.words);
+			}
+			AddRecordedForm(recorded.get(), forms, static_cast<size_t>(&words - release.records.data()), record);
 		}
 		std::ranges::sort(release.forms);
 		release.forms.erase(std::unique(release.forms.begin(), release.forms.end()), release.forms.end());
 		release.forms.shrink_to_fit();
 		release.ready.store(true, std::memory_order_release);
+		if (recorded != nullptr) {
+			recorded->AddPipelines(pipelines, forms);
+			release.pipelines = std::move(recorded);
+		}
+		release.whole.store(true, std::memory_order_release);
+	}
+	// (KYTY_PIPELINE_AHEAD, ReadRelease) The form of the `index`th record, as a lookup has it; `record` is used up.
+	static void AddRecordedForm(PipelineAhead::Recorded* recorded, std::vector<uint32_t>& forms, size_t index,
+	                            LocalShaderWarmup::Record& record) {
+		if (recorded == nullptr) return;
+		const auto form = LookupForm(WarmKey(record), record.specialization);
+		forms[index]    = recorded->ListForm(form, record.push_cursor, record);
+	}
+	// (KYTY_PIPELINE_AHEAD) Whether the release's pipelines can be made ahead: meant to be on, a static store to make them of,
+	// stored modules (what a helper makes one of a file's SPIR-V with) and the recorded inputs' own groups (OfferPiece).
+	[[nodiscard]] bool PipelinesAheadPossible() const {
+		if (!BaseAsked("pipeline_ahead") || graphics == nullptr) return false;
+		const bool store = graphics->pipeline_binaries != nullptr || graphics->pipeline_blobs != nullptr || graphics->static_pipeline_cache;
+		if (store && ModuleStore::Enabled() && PrefetchPieces()) return true;
+		PipelineCacheLog("Pipelines ahead: none ({})", !store                    ? "no static store"
+		                                               : !ModuleStore::Enabled() ? "no stored modules"
+		                                                                         : "KYTY_PREFETCH_PIECES=0");
+		return false;
 	}
 	// ReadRelease on a thread of its own, from the warmup's start (PipelineCache::RunWarmup): what the GPU thread translates
 	// while the warmup runs is then made in the form the warmup and the prefetch give it. The prefetch's loader waits for it.
@@ -2807,6 +2912,7 @@ struct PipelineCache::ProgramCache {
 		SpillPlan(p, group);
 		NotePiece(group);
 		PublishPlan(group);
+		OfferPiece(group);
 		const bool made = !group.modules.empty();
 		group.state.store(Prefetch::Done, std::memory_order_release);
 		group.state.notify_all();
@@ -3486,7 +3592,8 @@ struct PipelineCache::ProgramCache {
 		const auto bytes  = place.spirv_words * sizeof(uint32_t);
 		const auto module = ModuleStore::AddFrom(file, place.spirv_offset,
 		                                         static_cast<uint32_t>(place.spirv_bytes != 0 ? place.spirv_bytes : bytes),
-		                                         static_cast<uint32_t>(place.spirv_words), place.spirv_bytes != 0, place.identifier);
+		                                         static_cast<uint32_t>(place.spirv_words), place.spirv_bytes != 0, place.identifier,
+		                                         place.spirv_hash);
 		if (module == nullptr) return nullptr;
 		if (SlowLog::Threshold() > 0.0) {
 			std::printf("MODULE %s hash=0x%016llx spirv=%016llx\n", StageName(options.stage),
@@ -4223,6 +4330,7 @@ struct PipelineCache::ProgramCache {
 			}
 		}
 		const auto& permutation = entry->second.permutations.back();
+		OfferMade(entry->first, permutation, translated_here, push_data_cursor); // (KYTY_PIPELINE_AHEAD)
 		if (PipelineSourceLog())
 			std::printf("PROGSRC %s hash=%016llx translated=%d translate_ms=%.1f ms=%.1f\n", label,
 			            static_cast<unsigned long long>(params.hash), translated_here ? 1 : 0, translate_ms,
@@ -5243,16 +5351,29 @@ void PipelineCache::BuildOptimized(Pipeline& pipeline, std::function<void(Pipeli
 }
 
 bool PipelineCache::AskAhead(std::span<const ShaderAhead::Name> names, uint32_t asking, std::vector<ShaderAhead::Asked>& jobs) {
-	if (!PlanAheadOn()) return true;
+	const bool plans = PlanAheadOn(), pipelines = PipelineAheadMode() != 0;
+	if (!plans && !pipelines) return true;
+	if (std::exchange(m_ahead_asking, asking) != asking) {
+		// (Pipelines: none, and those there let go, while the PC's memory is below what the shader prefetch waits at (WaitForMemory).
+		// Not short again only with room for all that would then be fetched again, ~320 MB on NVIDIA (scene-tags.h), or near the line
+		// they would be made and let go over and over.)
+		constexpr uint64_t    Spare     = uint64_t {512} << 20u;
+		static const uint64_t minimum   = ProgramCache::PrefetchMinimumMemory();
+		const uint64_t        available = LocalPlatform::AvailablePhysicalMemory();
+		m_ahead_room                    = available == 0 || available >= minimum + (m_ahead_room ? 0 : Spare);
+	}
 	// (Only tried, and not where a lookup reads a plan with the lock released: the GPU thread's lookups take this lock.)
 	if (!m_mutex.TryLock()) return false;
-	const auto begin = ShaderAhead::NowNs();
-	const bool now   = m_program_cache->unlocked_readers == 0;
-	if (now) {
-		for (const auto& name: names) {
+	const auto  begin    = ShaderAhead::NowNs();
+	const bool  now      = m_program_cache->unlocked_readers == 0;
+	auto* const recorded = pipelines ? m_program_cache->RecordedPipelines() : nullptr;
+	for (const auto& name: names) {
+		if (!now) break;
+		if (plans) {
 			m_program_cache->AskPlans(name.vertex, asking, jobs);
 			m_program_cache->AskPlans(name.pixel, asking, jobs);
 		}
+		if (recorded != nullptr) recorded->Name(name, asking, {m_ahead_room, m_ahead_room}, jobs);
 	}
 	m_mutex.Unlock();
 	LiveCounters::Add(LiveCounters::ShadersAheadLockNs, static_cast<uint64_t>(ShaderAhead::NowNs() - begin));
@@ -5263,10 +5384,114 @@ bool PipelineCache::LetGoAhead(uint32_t asking, std::vector<std::shared_ptr<Shad
 	if (!m_mutex.TryLock()) return false;
 	const auto begin = ShaderAhead::NowNs();
 	const bool now   = m_program_cache->unlocked_readers == 0;
-	if (now) m_program_cache->LetGoPlans(asking, gone);
+	if (now) {
+		m_program_cache->LetGoPlans(asking, gone);
+		const bool room = m_ahead_room && PipelineAheadMode() != 0;
+		if (auto* const recorded = m_program_cache->RecordedPipelines(); recorded != nullptr) recorded->LetGo(asking, {room, room}, gone);
+	}
 	m_mutex.Unlock();
 	LiveCounters::Add(LiveCounters::ShadersAheadLockNs, static_cast<uint64_t>(ShaderAhead::NowNs() - begin));
 	return now;
+}
+
+// (KYTY_PIPELINE_AHEAD) The GPU thread made a pipeline itself: counted by why the helper had none; `helped`, one that was there
+// too (the verify value 2), compared by what the two are stored under, then dropped.
+static void NoteMadeHere(GraphicContext& graphics, const PipelineAhead::Drawn& drawn, const PipelineAhead::Answer& answer,
+                         PipelineCache::Pipeline& helped, int64_t begin) {
+	using C            = LiveCounters::Id;
+	const auto here    = LastPipelineStoredUnder();
+	const bool in_time = answer.outcome == PipelineAhead::Outcome::Taken;
+	if (in_time) {
+		LiveCounters::Add(C::PipelineAheadReady);
+		if (answer.stored.Comparable(here)) LiveCounters::Add(C::PipelineAheadCompared);
+		if (answer.stored.Comparable(here) && !answer.stored.Same(here)) {
+			LiveCounters::Add(C::PipelineAheadMismatch);
+			std::printf("Pipelines ahead: MISMATCH: a helper's pipeline is stored under another key than the draw's own\n");
+			std::fflush(stdout);
+		}
+		DeviceFault::ForgetPipeline(static_cast<VkPipeline>(helped.pipeline));
+		graphics.device.destroyPipeline(helped.pipeline, nullptr);
+	} else {
+		if (drawn.digest == 0) LiveCounters::Add(C::PipelineAheadNohash);
+		if (answer.outcome == PipelineAhead::Outcome::NotReady) LiveCounters::Add(C::PipelineAheadDropped);
+		if (answer.outcome == PipelineAhead::Outcome::Failed) LiveCounters::Add(C::PipelineAheadFailed);
+		if (answer.outcome == PipelineAhead::Outcome::Different) LiveCounters::Add(C::PipelineAheadDifferent);
+		switch (answer.missing) {
+			case PipelineAhead::Missing::Record: LiveCounters::Add(C::PipelineUnaskedRecord); break;
+			case PipelineAhead::Missing::Form: LiveCounters::Add(C::PipelineUnaskedForm); break;
+			case PipelineAhead::Missing::Room: LiveCounters::Add(C::PipelineUnaskedRoom); break;
+			case PipelineAhead::Missing::Choice: LiveCounters::Add(C::PipelineUnaskedChoice); break;
+			case PipelineAhead::Missing::Store: LiveCounters::Add(C::PipelineUnaskedStore); break;
+			case PipelineAhead::Missing::Twin: LiveCounters::Add(C::PipelineUnaskedTwin); break;
+			default: break;
+		}
+		if (answer.twin) LiveCounters::Add(C::PipelineTwinsMissed);
+		ShaderAhead::NoteSync(C::PipelineSyncUnnamed,
+		                      answer.outcome == PipelineAhead::Outcome::NotReady ? ShaderAhead::Why::Waiting
+		                      : answer.missing == PipelineAhead::Missing::Name   ? ShaderAhead::Why::Unnamed
+		                                                                         : ShaderAhead::Why::Unasked,
+		                      begin);
+	}
+}
+
+bool PipelineCache::MakeGraphics(Pipeline& pipeline, const GraphicsPipelineKey& key, const ShaderVertexInputInfo& vs_input_info,
+                                 const ShaderProgram& vertex_program, const ShaderPixelInputInfo* ps_input_info,
+                                 const ShaderProgram& pixel_program) {
+	const auto            mode  = PipelineAheadMode();
+	auto* const           ahead = mode != 0 && !key.native_bindings ? m_program_cache->RecordedPipelines() : nullptr;
+	int64_t               begin = 0;
+	PipelineAhead::Drawn  drawn;
+	PipelineAhead::Answer answer;
+	Pipeline              helped;
+	if (ahead != nullptr) {
+		begin  = ShaderAhead::NowNs();
+		drawn  = ahead->Graphics(key.rendering, key.vertex_input, key.static_params, vs_input_info, vertex_program.module, ps_input_info,
+		                         pixel_program.module);
+		answer = ahead->Take(drawn, helped);
+		if (answer.outcome == PipelineAhead::Outcome::Taken && mode != 2) {
+			pipeline             = std::move(helped);
+			pipeline.ahead_noted = true;
+			if (answer.lent && DeviceFault::BreadcrumbsOn())
+				DeviceFault::NotePipeline(pipeline.pipeline, fmt::format("gfx-normal vs {:016x} ps {:016x}", drawn.pair.first, drawn.pair.second));
+			NoteStoredTaken(m_graphics);
+			LiveCounters::Add(LiveCounters::PipelineAheadReady);
+			return true;
+		}
+	}
+	CreatePipelineInternal(m_graphics, pipeline, key.rendering, key.vertex_input, vs_input_info, vertex_program, ps_input_info,
+	                       pixel_program, key.static_params, m_driver_cache, key.native_bindings, FirstBuild(m_graphics));
+	const bool from_store = LastPipelineFromStore();
+	pipeline.ahead_noted  = ahead != nullptr;
+	if (ahead != nullptr) NoteMadeHere(m_graphics, drawn, answer, helped, begin);
+	return from_store;
+}
+
+bool PipelineCache::MakeCompute(Pipeline& pipeline, const ShaderComputeInputInfo& input_info, const ShaderProgram& compute_program) {
+	const auto            mode  = PipelineAheadMode();
+	auto* const           ahead = mode != 0 ? m_program_cache->RecordedPipelines() : nullptr;
+	int64_t               begin = 0;
+	PipelineAhead::Drawn  drawn;
+	PipelineAhead::Answer answer;
+	Pipeline              helped;
+	if (ahead != nullptr) {
+		begin  = ShaderAhead::NowNs();
+		drawn  = PipelineAhead::Recorded::Compute(input_info, compute_program.module);
+		answer = ahead->Take(drawn, helped);
+		if (answer.outcome == PipelineAhead::Outcome::Taken && mode != 2) {
+			pipeline             = std::move(helped);
+			pipeline.ahead_noted = true;
+			if (answer.lent && DeviceFault::BreadcrumbsOn())
+				DeviceFault::NotePipeline(pipeline.pipeline, fmt::format("cs-normal cs {:016x}", drawn.pair.second));
+			NoteStoredTaken(m_graphics);
+			LiveCounters::Add(LiveCounters::PipelineAheadReady);
+			return true;
+		}
+	}
+	CreatePipelineInternal(m_graphics, pipeline, input_info, compute_program.module, m_driver_cache, FirstBuild(m_graphics));
+	const bool from_store = LastPipelineFromStore();
+	pipeline.ahead_noted  = ahead != nullptr;
+	if (ahead != nullptr) NoteMadeHere(m_graphics, drawn, answer, helped, begin);
+	return from_store;
 }
 
 void PipelineCache::PromoteFinished() {
@@ -5636,6 +5861,8 @@ void PipelineCache::FinishCompileWorkers() {
 	m_program_cache->named_plans.clear(); // (their programs are the prefetch's; the helper is gone by now, GpuResourceManager's)
 	m_program_cache->prefetch_live.store(nullptr, std::memory_order_release);
 	m_program_cache->prefetch.reset();
+	if (m_program_cache->release.reader.joinable()) m_program_cache->release.reader.join(); // (a window closed at once)
+	m_program_cache->release.pipelines.reset(); // (nobody offers any more; those held go before the shared layouts)
 	m_stopping.store(true, std::memory_order_relaxed);
 	{
 		// (No job pushed to the ahead pool from here on, from the warmup thread or a job's `after` on a pool thread: none
@@ -5675,6 +5902,10 @@ void PipelineCache::ReportObjects(uint64_t id) const {
 		                     prefetch->recorded_made.load(), prefetch->recorded_by_game.load(), prefetch->recorded_refused.load(),
 		                     prefetch->waits.load(), static_cast<double>(prefetch->wait_us.load()) / 1000.0,
 		                     m_program_cache->builds_dropped);
+	if (const auto* const ahead = m_program_cache->RecordedPipelines(); ahead != nullptr)
+		pieces += fmt::format(" pipelines_ahead_held={} plans_ahead_held={} pipelines_ahead_taken={} compared={} mismatch={}", ahead->Held(),
+		                      m_program_cache->named_plans.size(), LiveCounters::Value(LiveCounters::PipelineAheadReady),
+		                      LiveCounters::Value(LiveCounters::PipelineAheadCompared), LiveCounters::Value(LiveCounters::PipelineAheadMismatch));
 	std::printf("LIVE_PIPELINE_OBJECTS id=%llu graphics_pipelines=%zu compute_pipelines=%zu pending_graphics=%zu pending_compute=%zu "
 	            "replaced_unoptimized=%zu optimizing=%zu programs=%zu jit_bytes=%zu stored_modules=%llu stored_spirv_mib=%llu "
 	            "store_file_mib=%llu store_loads=%llu store_load_misses=%llu plans_out=%zu plan_reloads=%llu plan_preloads=%llu plan_preload_uses=%llu prefetch_adopted=%zu "
@@ -5710,6 +5941,8 @@ PipelineCache::PipelineCache(GraphicContext& graphics)
 	EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread());
 	(void)TableNeededOnly(); // (made here, so a live `set` finds it before its first use)
 	g_live_pipeline_cache          = this;
+	m_program_cache->graphics      = &m_graphics;
+	if (BaseAsked("pipeline_ahead")) ModuleStore::KeepHashes(); // (before the first module)
 	(void)LiveSwitch::FindBase("prefetch_forms"); // (made for the record: PrefetchForms reads the variable itself, once)
 	(void)LiveSwitch::FindBase("prefetch_pieces"); // (the same: PrefetchPieces)
 	LiveCounters::g_objects_report = [](uint64_t id) {
@@ -5912,6 +6145,7 @@ void PipelineCache::RunWarmup(WarmupSettings settings) {
 	// the title and menus, whose own it makes where needed), those of later scenes as it loads them (SceneLoop).
 	const bool by_scene = settings.background && settings.warm_pipelines && m_scene_warmup;
 	if (by_scene && !m_warmup_stop.load(std::memory_order_relaxed)) StartShaderPrefetch(std::move(recorded_inputs));
+	if (settings.background) programs.OfferWarm(m_warmup_stop); // (KYTY_PIPELINE_AHEAD)
 	if (settings.warm_pipelines && !m_warmup_stop.load(std::memory_order_relaxed)) {
 		const auto pipelines_begin = std::chrono::steady_clock::now();
 		if (by_scene) {
@@ -6202,7 +6436,10 @@ void PipelineCache::WarmPipelines(uint64_t compute_video, bool background, const
 		const ProgramCache::Permutation*  compute = nullptr;
 		GraphicsPipelineKey               key;
 		uint64_t                          recipe_key = 0;
+		uint64_t                          digest     = 0; // (PipelineAhead::Drawn's, as the next)
+		PipelineAhead::PairKey            pair;
 	};
+	auto* const ahead = programs.RecordedPipelines(); // (KYTY_PIPELINE_AHEAD: what is made here isn't fetched again)
 	std::vector<Job> jobs;
 	jobs.reserve(programs.warm_recipes.size());
 	std::unordered_set<GraphicsPipelineKey, GraphicsPipelineKeyHash> graphics_keys;
@@ -6265,6 +6502,10 @@ void PipelineCache::WarmPipelines(uint64_t compute_video, bool background, const
 				if (!decode(job.recipe.compute, input)) { ++skipped; continue; }
 				input.compute.stage.program = &job.compute->program;
 				CreatePipelineInternal(m_graphics, *pipeline, input.compute, job.compute->handle.module, m_driver_cache);
+				if (ahead != nullptr) {
+					const auto drawn = PipelineAhead::Recorded::Compute(input.compute, job.compute->handle.module);
+					job.digest = drawn.digest, job.pair = drawn.pair;
+				}
 				if (compute_video != UINT64_MAX && (computes.fetch_add(1, std::memory_order_relaxed) + 1) % 32 == 0) {
 					m_graphics.RefreshMemoryBudget();
 					const auto video = m_graphics.GetDeviceMemoryUsage();
@@ -6278,6 +6519,12 @@ void PipelineCache::WarmPipelines(uint64_t compute_video, bool background, const
 				CreatePipelineInternal(m_graphics, *pipeline, job.recipe.rendering, job.recipe.vertex_input,
 					vs.vertex, job.vertex->handle, job.pixel ? &ps.pixel : nullptr,
 					job.pixel ? job.pixel->handle : ShaderProgram {}, job.recipe.state, m_driver_cache);
+				if (ahead != nullptr) {
+					const auto drawn = ahead->Graphics(job.recipe.rendering, job.recipe.vertex_input, job.recipe.state, vs.vertex,
+					                                   job.vertex->handle.module, job.pixel ? &ps.pixel : nullptr,
+					                                   job.pixel ? job.pixel->handle.module : vk::ShaderModule {});
+					job.digest = drawn.digest, job.pair = drawn.pair;
+				}
 			}
 			if (pipeline->pipeline == nullptr || pipeline->pipeline_layout == nullptr) { ++skipped; continue; }
 			MainPipelineDone();
@@ -6315,16 +6562,27 @@ void PipelineCache::WarmPipelines(uint64_t compute_video, bool background, const
 				finished = workers_done == threads;
 			}
 			if (batch.empty()) continue;
+			std::vector<std::shared_ptr<ShaderAhead::Job>> twice; // (the helper's of the same pipelines, freed here)
 			{
 				Common::LockGuard lock(m_mutex);
 				for (auto& [n, pipeline]: batch) {
 					const auto& job   = jobs[n];
 					pipeline->recipe  = job.recipe_key;
-					const bool  added = job.compute != nullptr
-					                        ? m_compute_pipelines.try_emplace(job.compute->handle.id, std::move(pipeline)).second
-					                        : m_graphics_pipelines.try_emplace(job.key, std::move(pipeline)).second;
+					bool        added = false;
+					Pipeline*   there = nullptr;
+					if (job.compute != nullptr) {
+						const auto made = m_compute_pipelines.try_emplace(job.compute->handle.id, std::move(pipeline));
+						added = made.second, there = made.first->second.get();
+					} else {
+						const auto made = m_graphics_pipelines.try_emplace(job.key, std::move(pipeline));
+						added = made.second, there = made.first->second.get();
+					}
 					added ? ++compiled : ++present;
+					// (One the game made first was noted as it did, but for those from before the record was there.)
+					if (ahead != nullptr && !std::exchange(there->ahead_noted, true))
+						if (auto held = ahead->NoteMade(job.digest, job.pair)) twice.push_back(std::move(held));
 				}
+				LiveCounters::Add(LiveCounters::PipelineAheadLetGo, twice.size());
 			}
 			for (auto& [n, pipeline]: batch)
 				if (pipeline != nullptr) m_graphics.device.destroyPipeline(pipeline->pipeline, nullptr); // (the game's came first)
@@ -7767,10 +8025,7 @@ PipelineCache::Pipeline* PipelineCache::CreateGraphicsPipelineImpl(
 	auto cached = std::make_unique<Pipeline>();
 	LogPipelineTrace("CreatePipelineInternal begin", vs_id, ps_id);
 	const auto create_begin = std::chrono::steady_clock::now();
-	CreatePipelineInternal(m_graphics, *cached, rendering, key.vertex_input, vs_input_info,
-	                       vertex_program, ps_input_info, pixel_program, static_params,
-	                       m_driver_cache, native_bindings, FirstBuild(m_graphics));
-	const bool from_store = LastPipelineFromStore();
+	const bool from_store   = MakeGraphics(*cached, key, vs_input_info, vertex_program, ps_input_info, pixel_program);
 	NotePlayCompile(from_store, create_begin);
 	m_render_pipelines++;
 	m_render_pipeline_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - create_begin).count();
@@ -8014,9 +8269,7 @@ PipelineCache::CreateComputePipeline(const ShaderComputeInputInfo& input_info,
 	LiveCensus::WaitScope compiling(LiveCensus::WaitCompile);
 	auto       cached       = std::make_unique<Pipeline>();
 	const auto create_begin = std::chrono::steady_clock::now();
-	CreatePipelineInternal(m_graphics, *cached, input_info, compute_program.module, m_driver_cache,
-	                       FirstBuild(m_graphics));
-	const bool from_store = LastPipelineFromStore();
+	const bool from_store   = MakeCompute(*cached, input_info, compute_program);
 	NotePlayCompile(from_store, create_begin);
 	m_render_pipelines++;
 	m_render_pipeline_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - create_begin).count();
