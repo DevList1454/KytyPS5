@@ -290,7 +290,8 @@ void HiddenAhead::Main() {
 			if (Mode() == 3) Again();
 			Report(now);
 			// (Some may wait for room: that is asked after with the next look.)
-			const bool more = (!m_short && (!m_waiting.empty() || (!m_waiting_textures.empty() && !m_full))) || m_buffers.AnyGone() || m_images.AnyGone();
+			const bool waits = !m_waiting.empty() || (!m_waiting_textures.empty() && !m_full);
+			const bool more  = (waits && (m_paced || !m_short)) || m_buffers.AnyGone() || m_images.AnyGone();
 			const auto next = more ? now + (m_paced ? 4ms : 20ms) : std::min(m_next_look, m_next_asking);
 			std::this_thread::sleep_for(std::clamp<Clock::duration>(next - Clock::now(), 1ms, LookEvery));
 		}
@@ -1118,7 +1119,10 @@ uint64_t HiddenAhead::Texture::Whole() const {
 bool HiddenAhead::Make(Clock::time_point now) {
 	if (m_waiting.empty() && m_waiting_textures.empty()) return false;
 	// (Without room as of the last flip's figure: that is asked again of nobody, however long it stays so. Usage.)
-	if (Flipping() && (m_short || (m_waiting.empty() && m_full && StillFull()))) return false;
+	if (Flipping() && (m_short || (m_waiting.empty() && m_full && StillFull()))) {
+		m_paced = false;
+		return false;
+	}
 	if (!Room(BatchBytes, now) || !OpenLane()) return false;
 	m_turns          = false; // (from here on it works)
 	const auto start = Clock::now();
