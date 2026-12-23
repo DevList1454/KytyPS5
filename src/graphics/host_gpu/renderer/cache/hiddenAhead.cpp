@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <utility>
 #include <xxhash.h>
 
@@ -602,9 +603,11 @@ void HiddenAhead::AskAgain() {
 	if (m_waiting_textures.size() != waiting) Rank();
 }
 
-void HiddenAhead::Refuse(uint64_t object, Why why) {
-	m_told.refused++;
-	(void)why;
+void HiddenAhead::Tell(bool image, Why why) {
+	m_told.why[image ? 1 : 0][static_cast<size_t>(why)]++;
+}
+
+void HiddenAhead::Refuse(uint64_t object) {
 	for (auto& [package, entry]: m_entries)
 		if (entry.asked_textures.contains(object)) entry.again.insert(object);
 }
@@ -739,7 +742,7 @@ void HiddenAhead::LetGo(bool all) {
 		} else {
 			auto& texture = static_cast<Texture&>(*image);
 			if (const auto known = m_textures.find(texture.begin); known != m_textures.end() && known->second == image) {
-				Refuse(texture.object, texture.why);
+				Refuse(texture.object);
 				m_textures.erase(known);
 			}
 			if (texture.image.image) vmaDestroyImage(m_graphics.allocator, texture.image.image, texture.image.allocation);
@@ -747,6 +750,7 @@ void HiddenAhead::LetGo(bool all) {
 		}
 		LiveCounters::Add(LiveCounters::HiddenAheadLetGo);
 		m_told.let_go++;
+		Tell(image != nullptr, (buffer != nullptr ? buffer : image)->why);
 		if (!all && !Quiet()) return; // (stopping, all goes: the page manager must find no watch when it does)
 	}
 }
@@ -957,13 +961,12 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 			if (!m_buffers.Add(run)) { // (what lies there still is on its way out)
 				Unask(*run);
 				m_refused = true;
-				m_told.refused++;
+				Tell(false, Why::InTheWay);
 				m_runs.erase(run->begin);
 				m_waiting.pop_front();
 				continue;
 			}
 			if (!Begin(*run)) {
-				m_told.refused++;
 				m_waiting.pop_front();
 				continue;
 			}
@@ -1037,7 +1040,8 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			// no other address, where a write would meet no watch. Asked again with each part copied: Table::Watch.)
 			const bool alone = Alone(texture->begin, texture->wanted);
 			if (!alone || !m_images.Add(texture)) {
-				Refuse(texture->object, alone ? Why::InTheWay : Mapped(texture->begin, texture->wanted) ? Why::Shared : Why::NotThere);
+				Tell(true, alone ? Why::InTheWay : Mapped(texture->begin, texture->wanted) ? Why::Shared : Why::NotThere);
+				Refuse(texture->object);
 				m_textures.erase(known);
 				done();
 				continue;
@@ -1230,12 +1234,26 @@ void HiddenAhead::Report(Clock::time_point now) {
 	if (m_told.runs + m_told.textures + m_told.shaders == 0 || m_last_work == Clock::time_point {} || now < m_last_work + 2s) return;
 	size_t hidden = 0;
 	for (const auto& [object, entry]: m_entries) hidden += entry.sure ? 1 : 0;
+	// (Why each thing wasn't made, or was given up; one asked for again counts each time.)
+	static constexpr std::array<const char*, static_cast<size_t>(Why::Count)> Names {
+	    "wanted no more", "joined to others", "memory not there yet", "memory shown elsewhere too", "memory changed", "used before it was ready",
+	    "another thing wanted there", "another in the way", "no video memory", "system memory given", "room for nearer ones", "not readable"};
+	std::string why;
+	for (size_t kind = 0; kind < 2; ++kind) {
+		bool first = true;
+		for (size_t k = 0; k < Names.size(); ++k) {
+			if (m_told.why[kind][k] == 0) continue;
+			why += first ? (kind == 0 ? "; buffers not made or let go: " : "; textures not made or let go: ") : ", ";
+			why += std::to_string(m_told.why[kind][k]) + " " + Names[k];
+			first = false;
+		}
+	}
 	std::printf("[tsc %llu] Hidden scenery ahead: %llu runs (%.1f MB), %llu textures (%.1f MB), %llu shader jobs made of %zu packages' lists in "
 	            "zone 0x%x; "
-	            "%llu there already, %llu refused, %llu let go; %zu wait%s\n",
+	            "%llu there already, %llu let go; %zu wait%s; %.0f MB of images not drawn yet%s\n",
 	            static_cast<unsigned long long>(__rdtsc()), u(m_told.runs), MB(m_told.bytes), u(m_told.textures), MB(m_told.texture_bytes),
-	            u(m_told.shaders), hidden, m_world.zone, u(m_told.skipped), u(m_told.refused), u(m_told.let_go), m_waiting.size() + m_waiting_textures.size(),
-	            m_short ? " (video memory short)" : "");
+	            u(m_told.shaders), hidden, m_world.zone, u(m_told.skipped), u(m_told.let_go), m_waiting.size() + m_waiting_textures.size(),
+	            m_short ? " (video memory short)" : m_full ? " (as many images as are held at most)" : "", MB(Undrawn()), why.c_str());
 	std::fflush(stdout);
 	m_told      = {};
 	m_last_work = {};

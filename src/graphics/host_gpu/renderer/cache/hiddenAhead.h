@@ -237,7 +237,8 @@ private:
 	void               ForgetShaders();
 	void               FollowLevels();              // the textures whose further levels came in meanwhile
 	void               AskAgain();
-	void               Refuse(uint64_t object, Ahead::Why why); // a texture not made, or given up: asked for again
+	void               Refuse(uint64_t object);  // a texture not made, or given up: asked for again
+	void               Tell(bool image, Ahead::Why why); // (for the log: one not made, or given up)
 	bool               Make(Clock::time_point now); // one batch; false: nothing to do
 	void               StageRuns(Clock::time_point now);
 	void               StageTextures(Clock::time_point now);
@@ -312,7 +313,8 @@ private:
 	uint64_t                                  m_usage = 0;
 	bool                                      m_short = false;
 	struct {
-		uint64_t runs = 0, bytes = 0, textures = 0, texture_bytes = 0, shaders = 0, let_go = 0, skipped = 0, refused = 0;
+		uint64_t runs = 0, bytes = 0, textures = 0, texture_bytes = 0, shaders = 0, let_go = 0, skipped = 0;
+		std::array<std::array<uint64_t, static_cast<size_t>(Ahead::Why::Count)>, 2> why {}; // (buffers, images)
 	} m_told;
 
 	// The lane: the copy engine's queue, a command buffer, a timeline, the staging memory.
