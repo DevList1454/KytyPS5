@@ -257,7 +257,7 @@ void HiddenAhead::Main() {
 			m_next_look = now + LookEvery;
 			LiveCounters::Add(LiveCounters::HiddenAheadReadUs, Us(Clock::now() - now));
 		}
-		m_urgent = critical;
+		m_urgent = critical || (m_urgent && (m_buffers.AnyGone() || m_images.AnyGone()));
 		LetGo(false);
 		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
 			if (Mode() == 3) Again();
@@ -378,17 +378,21 @@ uint64_t HiddenAhead::Undrawn() const {
 void HiddenAhead::GiveBack(uint64_t bytes, float beyond) {
 	std::vector<Texture*> farthest;
 	for (const auto& [begin, texture]: m_textures)
-		if (texture->begun && !texture->taken.load(std::memory_order_relaxed) && texture->distance > beyond) farthest.push_back(texture.get());
+		if (texture->begun && texture->distance > beyond &&
+		    (!texture->taken.load(std::memory_order_relaxed) || texture->early.load(std::memory_order_relaxed)))
+			farthest.push_back(texture.get());
 	std::ranges::sort(farthest, std::ranges::greater {}, &Texture::distance);
-	// (Those taken over in a wait are the texture cache's: no longer kept from going stale there.)
-	for (const auto& [begin, texture]: m_textures)
-		if (texture->taken.load(std::memory_order_relaxed) && texture->distance > beyond && texture->early.exchange(false, std::memory_order_relaxed))
-			texture->keep.store(false, std::memory_order_relaxed);
 	uint64_t given = 0;
 	for (auto* const texture: farthest) {
 		if (given >= bytes) break;
-		m_images.GiveUp(*texture, Why::Displaced); // (LetGo frees it, at the frames' pace)
 		given += texture->Size();
+		if (texture->taken.load(std::memory_order_acquire)) {
+			// (Taken over in a wait, it is the texture cache's: no longer kept from going stale there.)
+			texture->early.store(false, std::memory_order_relaxed);
+			texture->keep.store(false, std::memory_order_relaxed);
+			continue;
+		}
+		m_images.GiveUp(*texture, Why::Displaced); // (LetGo frees it, at the frames' pace)
 	}
 }
 
