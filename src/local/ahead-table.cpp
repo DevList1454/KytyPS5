@@ -104,7 +104,7 @@ bool Table::LockSoon(std::unique_lock<std::mutex>& lock) {
 bool Table::Add(const std::shared_ptr<Piece>& piece) {
 	const std::lock_guard lock(m_mutex);
 	const auto            at = FirstOver(piece->begin);
-	if (at != m_pieces.end() && at->first < piece->end) return false;
+	if (piece->state != Piece::State::Waiting || piece->m_in || (at != m_pieces.end() && at->first < piece->end)) return false;
 	Mark(*piece, true);
 	piece->m_in = true;
 	m_pieces.emplace(piece->begin, piece);
