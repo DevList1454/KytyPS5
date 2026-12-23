@@ -445,6 +445,11 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 		if (entry.asked.insert(range).second) wanted.emplace_back(range.address, range.size);
 	auto spans = Ahead::Join(wanted);
 	for (auto span: spans) {
+		if (!LibKernel::Memory::IsBackedUnheld(span.begin, span.end - span.begin)) {
+			Tell(false, Why::NotThere);
+			Miss(span, false);
+			continue;
+		}
 		std::vector<uint32_t> owners {entry.serial};
 		bool                  held = false;
 		for (auto at = m_runs.lower_bound(span.begin);;) {
@@ -733,15 +738,34 @@ void HiddenAhead::Unask(uint64_t object) {
 }
 
 // A run's ranges asked for again with their packages' next choice.
-void HiddenAhead::Unask(const Run& run) {
+void HiddenAhead::Unask(const Ahead::Span& span) {
 	for (auto& [object, entry]: m_entries)
-		std::erase_if(entry.asked, [&](const auto& range) { return range.address >= run.begin && range.address < run.end; });
+		std::erase_if(entry.asked, [&](const auto& range) { return range.address >= span.begin && range.address < span.end; });
+}
+
+// A range over which no run can be made for as long as its memory stays as it is. (It stays asked for: else each look for what was lost would
+// bring a choice of everything, to refuse it again.)
+void HiddenAhead::Miss(const Ahead::Span& span, bool shared) {
+	const auto known = std::ranges::find(m_missing, span, &Missing::span);
+	auto&      entry = known != m_missing.end() ? *known : m_missing.emplace_back();
+	entry            = {span, shared ? LibKernel::Memory::BackingOffsetChanges() : 0};
 }
 
 // What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again. (Kept from going stale only
 // while the game is held at its limit: TouchKept.)
 void HiddenAhead::FindLost() {
 	m_lost |= std::exchange(m_refused, false);
+	for (auto at = m_missing.begin(); at != m_missing.end();) {
+		const auto [span, changes] = *at;
+		if (!LibKernel::Memory::IsBackedUnheld(span.begin, span.end - span.begin) || changes == LibKernel::Memory::BackingOffsetChanges()) {
+			++at;
+			continue;
+		}
+		Rest(false);
+		Unask(span);
+		at     = m_missing.erase(at);
+		m_lost = true;
+	}
 	for (auto at = m_runs.begin(); at != m_runs.end();) {
 		const auto& run = *at->second;
 		if (!run.taken.load(std::memory_order_acquire) || m_resources.GetBufferCache().AheadCovered(run.begin, run.end)) {
@@ -749,7 +773,7 @@ void HiddenAhead::FindLost() {
 			continue;
 		}
 		Rest(false);
-		Unask(run);
+		Unask({run.begin, run.end});
 		at     = m_runs.erase(at);
 		m_lost = true;
 	}
@@ -819,6 +843,7 @@ void HiddenAhead::ForgetAll() {
 	m_waiting.clear();
 	m_waiting_textures.clear();
 	m_later.clear();
+	m_missing.clear();
 	m_there.clear();
 	m_names_moved |= !m_entries.empty();
 	m_entries.clear();
@@ -865,8 +890,9 @@ void HiddenAhead::LetGo(bool all) {
 			auto& run = static_cast<Run&>(*buffer);
 			// (Still wanted, where it is still listed: made again, of what is there then.)
 			if (const auto known = m_runs.find(run.begin); known != m_runs.end() && known->second == buffer) {
-				Unask(run);
-				m_refused = true;
+				const Ahead::Span span {run.begin, run.end};
+				if (run.why == Why::NotThere || run.why == Why::Shared) Miss(span, run.why == Why::Shared);
+				else Unask(span), m_refused = true;
 				m_runs.erase(known);
 			}
 			if (run.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(m_graphics.allocator, run.buffer, run.allocation);
@@ -1103,7 +1129,7 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 		if (run->copied == 0 && run->buffer == VK_NULL_HANDLE) {
 			if (!Room(run->Size(), now)) break;
 			if (m_resources.GetBufferCache().AheadCovered(run->begin, run->end)) { // (its first use came first)
-				Unask(*run);
+				Unask({run->begin, run->end});
 				m_told.skipped++;
 				m_runs.erase(run->begin);
 				m_waiting.pop_front();
@@ -1111,7 +1137,7 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 				continue;
 			}
 			if (!m_buffers.Add(run)) { // (what lies there still is on its way out)
-				Unask(*run);
+				Unask({run->begin, run->end});
 				m_refused = true;
 				Tell(false, Why::InTheWay);
 				m_runs.erase(run->begin);

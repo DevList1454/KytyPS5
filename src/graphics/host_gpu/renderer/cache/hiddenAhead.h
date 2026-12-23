@@ -226,7 +226,8 @@ private:
 	bool               TakeOne();
 	void               TouchKept();
 	void               FindLost();
-	void               Unask(const Run& run);
+	void               Unask(const Ahead::Span& span);
+	void               Miss(const Ahead::Span& span, bool shared);
 	void               Unask(uint64_t object);
 
 	// Ahead::Pages
@@ -325,6 +326,11 @@ private:
 	};
 	std::unordered_map<uint64_t, There>       m_there; // the textures' objects whose image the texture cache had already: where, and which
 	bool                                      m_refused = false; // (runs that couldn't be made: with the next look for what was lost)
+	struct Missing {
+		Ahead::Span span;
+		uint64_t    changes = 0; // (0: its memory isn't there; else it is shown elsewhere too: how often mappings had changed then)
+	};
+	std::vector<Missing>                      m_missing; // ranges no run can be made over now: asked for again once that may have changed
 	Clock::time_point                         m_next_lost {};
 	// The shaders: this asking's names (Shaders), and the jobs they gave.
 	std::vector<ShaderAhead::Name>            m_names;
