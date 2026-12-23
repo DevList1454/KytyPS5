@@ -16,7 +16,7 @@
 //   their tiling undone here, a 64 KB block at a time (src/local/ahead-untile.h: the copy engine has no shaders). Only the
 //   levels the game has streamed in, whose bytes come first in its memory; each further one as it comes in, while the
 //   scenery stays hidden. The game gives a hidden texture memory for those levels alone (449 of the 500 round that hall), so the
-//   memory is asked after part by part, never of the whole texture. One that can't be made now is asked for again twice a second.
+//   memory is asked after part by part, never of the whole texture. One that can't be made now is asked for again three times a second.
 //   Their images belong to both queues (made so, concurrent: nothing to hand over at the first use).
 // - then what its shaders need (KYTY_PLAN_AHEAD, pipeline/shaderAhead.h): the technique sets of what would be seen name them, for
 //   the passes that draw scenery. All of them are asked for again every 10 s while the scenery stays hidden: a plan in
@@ -51,7 +51,7 @@
 // What it can't help: a section the game loads to show at once. The game fills its lists as it creates it, in the last 40 ms before
 // its first draw (38 before, one of its 25 technique sets was there), and hides it for no frame: it is met as shown, and left alone.
 // Which video memory. An image is made at its full size, though the game has loaded its small levels alone: the 500 round that hall
-// take 1.7 GB for 230 MB of bytes, the nearest 270 of them, with nearly all it needs, 0.95. So the nearest first, and at most 1.25 GiB
+// take 1.7 GB for 230 MB of bytes, the nearest 270 of them, with nearly all it needs, 0.95. So the nearest first, and at most 2 GiB
 // that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 256 MiB
 // under the line where the caches' collectors begin to take things, whose work is the GPU thread's (512 once it was short): a
 // 16 GB card leaves about 4 GiB of room there in play. Nearer the line than 128 MiB, the farthest go again, before a collector starts.

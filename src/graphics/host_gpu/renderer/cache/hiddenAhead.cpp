@@ -57,7 +57,7 @@ constexpr uint64_t PieceBytes   = 64 * 1024;        // read between two question
 constexpr uint64_t StagingBytes = 512 * 1024;       // (a batch and its slices' padding)
 constexpr size_t   BatchSlices  = 64;
 constexpr uint64_t BlockBytes   = 64 * 1024; // (a texture's: the tiling's)
-constexpr auto     LookEvery = 100ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 500ms;
+constexpr auto     LookEvery = 100ms, ChooseEvery = 1000ms, UsageEvery = 100ms, LevelsEvery = 250ms;
 constexpr auto     AskEvery = 10s; // (the shaders of all that is hidden, from the first; a plan nobody uses is swept out after 30 s)
 constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's lock is held for some 5 us
 constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
@@ -70,7 +70,7 @@ constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
 constexpr uint64_t TouchFlips  = 600;  // (a buffer nobody uses goes stale after 1,800, an image after 20 s)
 constexpr size_t   TouchAtOnce = 64;
 constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u, RoomGiven = uint64_t {128} << 20u;
-constexpr uint64_t UndrawnImages = uint64_t {1280} << 20u; // (at most, of images nobody has drawn)
+constexpr uint64_t UndrawnImages = uint64_t {2048} << 20u; // (at most, of images nobody has drawn)
 constexpr uint64_t PoolBlock = uint64_t {64} << 20u;       // (the helper's memory, a block at a time: 2.5 ms of its own)
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
 
