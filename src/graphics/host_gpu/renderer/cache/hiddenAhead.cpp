@@ -914,7 +914,12 @@ bool HiddenAhead::Make(Clock::time_point now) {
 	StageRuns(now);
 	if (m_waiting.empty()) StageTextures(now);
 	if (m_stop.load(std::memory_order_acquire)) return false;
-	if (m_batch == 0) return (!m_waiting.empty() || !m_waiting_textures.empty()) && !m_short && !m_paced && !m_full;
+	if (m_batch == 0) {
+		// (A texture was to be filled further, and its memory had gone: Ready again with what it has.)
+		for (const auto& texture: m_filled) (void)m_images.SetReady(*texture);
+		m_filled.clear();
+		return (!m_waiting.empty() || !m_waiting_textures.empty()) && !m_short && !m_paced && !m_full;
+	}
 	Submit();
 	for (const auto& slice: m_slices) {
 		if (slice.offset + slice.size != slice.run->Size()) continue;
@@ -1055,6 +1060,17 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			texture->begun = true;
 			m_new_images.push_back(texture->image.image);
 		}
+		const uint64_t size = std::min(texture->wanted - texture->copied, (BatchBytes - m_batch + BlockBytes - 1) & ~(BlockBytes - 1)), from = texture->begin + texture->copied;
+		// (The game is changing this part: what is copied stays, and the rest is asked for again as a level that came in. Asked before
+		// the texture is made to wait for it too: a first use meanwhile would find none.)
+		const auto later = [&] {
+			texture->wanted = texture->copied;
+			done();
+		};
+		if (texture->copied != 0 && !Alone(from, size)) {
+			later();
+			continue;
+		}
 		if (std::ranges::find(m_filled, texture) == m_filled.end()) {
 			if (!m_images.Refill(*texture)) {
 				done();
@@ -1062,13 +1078,10 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			}
 			m_filled.push_back(texture);
 		}
-		const uint64_t size = std::min(texture->wanted - texture->copied, (BatchBytes - m_batch + BlockBytes - 1) & ~(BlockBytes - 1)), from = texture->begin + texture->copied;
-		const auto     watched = m_images.Watch(*texture, from, from + size);
-		bool           read    = watched == Ahead::Table::Watched::Yes;
+		const auto watched = m_images.Watch(*texture, from, from + size);
+		bool       read    = watched == Ahead::Table::Watched::Yes;
 		if ((watched == Ahead::Table::Watched::NotThere || watched == Ahead::Table::Watched::Shared) && texture->copied != 0) {
-			// (The game is changing this part: what is copied stays, and the rest is asked for again as a level that came in.)
-			texture->wanted = texture->copied;
-			done();
+			later();
 			continue;
 		}
 		for (uint64_t at = 0; read && at < size; at += BlockBytes) {
