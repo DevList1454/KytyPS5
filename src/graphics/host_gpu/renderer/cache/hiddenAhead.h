@@ -233,7 +233,7 @@ private:
 	void               Unask(const Ahead::Span& span);
 	void               Miss(const Ahead::Span& span, uint64_t changes);
 	[[nodiscard]] static bool Flipping(); // a flip in the last 50 ms: something is shown
-	[[nodiscard]] bool StillFull() const;
+	[[nodiscard]] bool StillFull();
 	void               Unask(uint64_t object);
 
 	// Ahead::Pages
@@ -268,7 +268,7 @@ private:
 	[[nodiscard]] std::shared_ptr<Texture> NextTexture(Clock::time_point now); // ... whose part comes next; null: none, or no room
 	void               Rank();                                      // the textures' distances, and the queue in their order
 	void               GiveBack(uint64_t bytes, float beyond, bool caches); // the farthest images nobody has drawn, farther than that
-	[[nodiscard]] uint64_t Undrawn() const;                         // the bytes of images made and not drawn yet
+	[[nodiscard]] uint64_t Undrawn();                               // the bytes of images made and not drawn yet
 	[[nodiscard]] uint64_t Line() const;                            // the video memory in use from which a collector works
 	[[nodiscard]] bool Begin(Run& run);             // its buffer; false: none for now
 	[[nodiscard]] bool Begin(Texture& texture);     // its image

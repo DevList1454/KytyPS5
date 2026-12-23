@@ -402,11 +402,13 @@ void HiddenAhead::Rank() {
 		GiveBack((*next)->Size(), (*next)->distance + std::abs((*next)->distance) * 0.25f + 5.0f, false);
 }
 
-uint64_t HiddenAhead::Undrawn() const {
-	uint64_t bytes = 0; // (one taken over in a wait too: whether it has been drawn since isn't asked)
-	for (const auto& [begin, texture]: m_textures)
+uint64_t HiddenAhead::Undrawn() {
+	uint64_t bytes = 0, looked = 0; // (one taken over in a wait too: whether it has been drawn since isn't asked)
+	for (const auto& [begin, texture]: m_textures) {
+		if (++looked % 16 == 0) Turn();
 		if (texture->begun && (!texture->taken.load(std::memory_order_relaxed) || texture->early.load(std::memory_order_relaxed)))
 			bytes += texture->Size();
+	}
 	return bytes;
 }
 
@@ -949,9 +951,11 @@ void HiddenAhead::Usage() {
 
 // Whether the textures that wait have no room yet (NextTexture's rules, by that figure and with some to spare: two figures a little apart must
 // not have the other one asked for again and again).
-bool HiddenAhead::StillFull() const {
+bool HiddenAhead::StillFull() {
+	size_t         looked  = 0;
 	const Texture* nearest = nullptr; // (of those without an image: none goes before it)
 	for (const auto& texture: m_waiting_textures) {
+		if (++looked % 16 == 0) Turn();
 		const auto known = m_textures.find(texture->begin);
 		if (texture->begun || known == m_textures.end() || known->second != texture || texture->copied >= texture->wanted)
 			return false; // (a further level of one that has its image, or one to leave the queue: no room is needed)
@@ -1116,6 +1120,7 @@ bool HiddenAhead::Make(Clock::time_point now) {
 	// (Without room as of the last flip's figure: that is asked again of nobody, however long it stays so. Usage.)
 	if (Flipping() && (m_short || (m_waiting.empty() && m_full && StillFull()))) return false;
 	if (!Room(BatchBytes, now) || !OpenLane()) return false;
+	m_turns          = false; // (from here on it works)
 	const auto start = Clock::now();
 	m_paced = m_full = false;
 	m_staged = m_batch = 0;
