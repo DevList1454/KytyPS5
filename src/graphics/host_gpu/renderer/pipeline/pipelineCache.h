@@ -619,7 +619,6 @@ private:
 	[[nodiscard]] bool MakeGraphics(Pipeline& pipeline, const GraphicsPipelineKey& key, const ShaderVertexInputInfo& vs_input_info,
 	                                const ShaderProgram& vertex_program, const ShaderPixelInputInfo* ps_input_info,
 	                                const ShaderProgram& pixel_program);
-	[[nodiscard]] bool MakeCompute(Pipeline& pipeline, const ShaderComputeInputInfo& input_info, const ShaderProgram& compute_program);
 	void      FinishCompileWorkers();
 	bool      m_session_reported = false; // (ReportSession)
 	// The start-up warmup (the constructor's choices): in front of the game, or beside it on m_warmup_thread

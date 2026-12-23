@@ -2477,7 +2477,7 @@ struct PipelineCache::ProgramCache {
 				(void)LocalShaderWarmup::Visit(writer, record);
 				words = std::move(writer.words);
 			}
-			AddRecordedForm(recorded.get(), forms, static_cast<size_t>(&words - release.records.data()), record);
+			// (No form for the record's pipelines: the lists of hidden scenery name no compute shader.)
 		}
 		std::ranges::sort(release.forms);
 		release.forms.erase(std::unique(release.forms.begin(), release.forms.end()), release.forms.end());
@@ -5375,7 +5375,7 @@ bool PipelineCache::AskAhead(std::span<const ShaderAhead::Name> names, uint32_t 
 			m_program_cache->AskPlans(name.vertex, asking, jobs);
 			m_program_cache->AskPlans(name.pixel, asking, jobs);
 		}
-		if (recorded != nullptr) recorded->Name(name, asking, {m_ahead_room, m_ahead_room}, jobs);
+		if (recorded != nullptr) recorded->Name(name, asking, m_ahead_room, jobs);
 	}
 	m_mutex.Unlock();
 	LiveCounters::Add(LiveCounters::ShadersAheadLockNs, static_cast<uint64_t>(ShaderAhead::NowNs() - begin));
@@ -5390,7 +5390,7 @@ bool PipelineCache::LetGoAhead(uint32_t asking, ShaderAhead::Walk& walk, std::ve
 		m_program_cache->LetGoPlans(asking, walk, gone);
 	} else if (now) {
 		const bool room = m_ahead_room && PipelineAheadMode() != 0;
-		if (auto* const recorded = m_program_cache->RecordedPipelines(); recorded != nullptr) recorded->LetGo(asking, {room, room}, walk, gone);
+		if (auto* const recorded = m_program_cache->RecordedPipelines(); recorded != nullptr) recorded->LetGo(asking, room, walk, gone);
 		else walk.map = ShaderAhead::Walk::Maps;
 	}
 	m_mutex.Unlock();
@@ -5464,34 +5464,6 @@ bool PipelineCache::MakeGraphics(Pipeline& pipeline, const GraphicsPipelineKey& 
 	}
 	CreatePipelineInternal(m_graphics, pipeline, key.rendering, key.vertex_input, vs_input_info, vertex_program, ps_input_info,
 	                       pixel_program, key.static_params, m_driver_cache, key.native_bindings, FirstBuild(m_graphics));
-	const bool from_store = LastPipelineFromStore();
-	pipeline.ahead_noted  = ahead != nullptr;
-	if (ahead != nullptr) NoteMadeHere(m_graphics, drawn, answer, helped, begin);
-	return from_store;
-}
-
-bool PipelineCache::MakeCompute(Pipeline& pipeline, const ShaderComputeInputInfo& input_info, const ShaderProgram& compute_program) {
-	const auto            mode  = PipelineAheadMode();
-	auto* const           ahead = mode != 0 ? m_program_cache->RecordedPipelines() : nullptr;
-	int64_t               begin = 0;
-	PipelineAhead::Drawn  drawn;
-	PipelineAhead::Answer answer;
-	Pipeline              helped;
-	if (ahead != nullptr) {
-		begin  = ShaderAhead::NowNs();
-		drawn  = PipelineAhead::Recorded::Compute(input_info, compute_program.module);
-		answer = ahead->Take(drawn, helped);
-		if (answer.outcome == PipelineAhead::Outcome::Taken && mode != 2) {
-			pipeline             = std::move(helped);
-			pipeline.ahead_noted = true;
-			if (answer.lent && DeviceFault::BreadcrumbsOn())
-				DeviceFault::NotePipeline(pipeline.pipeline, fmt::format("cs-normal cs {:016x}", drawn.pair.second));
-			NoteStoredTaken(m_graphics);
-			LiveCounters::Add(LiveCounters::PipelineAheadReady);
-			return true;
-		}
-	}
-	CreatePipelineInternal(m_graphics, pipeline, input_info, compute_program.module, m_driver_cache, FirstBuild(m_graphics));
 	const bool from_store = LastPipelineFromStore();
 	pipeline.ahead_noted  = ahead != nullptr;
 	if (ahead != nullptr) NoteMadeHere(m_graphics, drawn, answer, helped, begin);
@@ -6507,10 +6479,6 @@ void PipelineCache::WarmPipelines(uint64_t compute_video, bool background, const
 				if (!decode(job.recipe.compute, input)) { ++skipped; continue; }
 				input.compute.stage.program = &job.compute->program;
 				CreatePipelineInternal(m_graphics, *pipeline, input.compute, job.compute->handle.module, m_driver_cache);
-				if (ahead != nullptr) {
-					const auto drawn = PipelineAhead::Recorded::Compute(input.compute, job.compute->handle.module);
-					job.digest = drawn.digest, job.pair = drawn.pair;
-				}
 				if (compute_video != UINT64_MAX && (computes.fetch_add(1, std::memory_order_relaxed) + 1) % 32 == 0) {
 					m_graphics.RefreshMemoryBudget();
 					const auto video = m_graphics.GetDeviceMemoryUsage();
@@ -8274,7 +8242,9 @@ PipelineCache::CreateComputePipeline(const ShaderComputeInputInfo& input_info,
 	LiveCensus::WaitScope compiling(LiveCensus::WaitCompile);
 	auto       cached       = std::make_unique<Pipeline>();
 	const auto create_begin = std::chrono::steady_clock::now();
-	const bool from_store   = MakeCompute(*cached, input_info, compute_program);
+	CreatePipelineInternal(m_graphics, *cached, input_info, compute_program.module, m_driver_cache,
+	                       FirstBuild(m_graphics));
+	const bool from_store = LastPipelineFromStore();
 	NotePlayCompile(from_store, create_begin);
 	m_render_pipelines++;
 	m_render_pipeline_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - create_begin).count();

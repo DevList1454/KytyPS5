@@ -123,7 +123,7 @@ class PipelineJob final: public ShaderAhead::Job {
 public:
 	PipelineJob(Recorded& from, const Recorded::Recipe& recipe)
 	    : m_record(from), m_forms {&from.m_forms[recipe.first], recipe.pixel != Recorded::None ? &from.m_forms[recipe.pixel] : nullptr},
-	      m_state(recipe.state != Recorded::None ? &from.m_states[recipe.state] : nullptr) {}
+	      m_state(&from.m_states[recipe.state]) {}
 	~PipelineJob() override {
 		if (!pipeline.pipeline) return;
 		DeviceFault::ForgetPipeline(static_cast<VkPipeline>(pipeline.pipeline));
@@ -132,9 +132,8 @@ public:
 
 	// Whether this is the pipeline `drawn` needs: every input of it the same. (Once Done.)
 	[[nodiscard]] bool Is(const Drawn& drawn) const {
-		if ((m_state == nullptr) != (drawn.rendering == nullptr)) return false;
-		if (m_state != nullptr && !(m_state->rendering == *drawn.rendering && m_state->vertex_input == *drawn.vertex_input &&
-		                            m_state->static_params == *drawn.static_params))
+		if (!(m_state->rendering == *drawn.rendering && m_state->vertex_input == *drawn.vertex_input &&
+		      m_state->static_params == *drawn.static_params))
 			return false;
 		for (size_t i = 0; i < m_forms.size(); ++i) {
 			const auto* form = m_forms[i];
@@ -165,27 +164,20 @@ private:
 			if (!LocalShaderWarmup::Visit(reader, records[i])) return false;
 			programs[i] = Unpack(form->program.get());
 		}
-		auto& graphics = m_record.m_graphics;
-		if (m_state == nullptr) {
-			auto& compute         = records[0].compute;
-			compute.stage.program = &programs[0];
-			BuildStageStaticKey(compute, m_static_key[0]);
-			CreatePipelineInternal(graphics, pipeline, compute, modules[0], nullptr, PipelineBuild::Stored);
-		} else {
-			auto& vertex         = records[0].vertex;
-			auto& pixel          = records[1].pixel;
-			vertex.stage.program = &programs[0];
-			BuildStageStaticKey(vertex, m_static_key[0]);
-			if (m_forms[1] != nullptr) {
-				pixel.stage.program = &programs[1];
-				BuildStageStaticKey(pixel, m_static_key[1]);
-			}
-			// (A program's id is for the log's lines alone.)
-			CreatePipelineInternal(graphics, pipeline, m_state->rendering, m_state->vertex_input, vertex, {1, modules[0]},
-			                       m_forms[1] != nullptr ? &pixel : nullptr,
-			                       m_forms[1] != nullptr ? ShaderProgram {2, modules[1]} : ShaderProgram {}, m_state->static_params,
-			                       nullptr, false, PipelineBuild::Stored);
+		auto& graphics       = m_record.m_graphics;
+		auto& vertex         = records[0].vertex;
+		auto& pixel          = records[1].pixel;
+		vertex.stage.program = &programs[0];
+		BuildStageStaticKey(vertex, m_static_key[0]);
+		if (m_forms[1] != nullptr) {
+			pixel.stage.program = &programs[1];
+			BuildStageStaticKey(pixel, m_static_key[1]);
 		}
+		// (A program's id is for the log's lines alone.)
+		CreatePipelineInternal(graphics, pipeline, m_state->rendering, m_state->vertex_input, vertex, {1, modules[0]},
+		                       m_forms[1] != nullptr ? &pixel : nullptr,
+		                       m_forms[1] != nullptr ? ShaderProgram {2, modules[1]} : ShaderProgram {}, m_state->static_params, nullptr,
+		                       false, PipelineBuild::Stored);
 		stored = LastPipelineStoredUnder();
 		absent = !pipeline.pipeline && AbsentFromStores(graphics, stored);
 		return pipeline.pipeline && pipeline.pipeline_layout;
@@ -252,24 +244,18 @@ void Recorded::AddPipelines(std::span<const std::vector<uint32_t>> recipes, std:
 		if (!LocalShaderWarmup::VisitPipeline(reader, record)) continue;
 		Recipe recipe;
 		recipe.newest = i;
-		PairKey key {PairKey::ComputePair, 0};
-		if (record.compute != LocalShaderWarmup::NoShader) {
-			recipe.first = form_of(record.compute);
-			if (recipe.first == None) continue;
-			key.second = m_forms[recipe.first].hash;
-		} else {
-			recipe.first = form_of(record.vertex);
-			recipe.pixel = record.pixel != LocalShaderWarmup::NoShader ? form_of(record.pixel) : None;
-			if (recipe.first == None || (record.pixel != LocalShaderWarmup::NoShader && recipe.pixel == None)) continue;
-			key             = {m_forms[recipe.first].hash, recipe.pixel != None ? m_forms[recipe.pixel].hash : 0};
-			uint64_t digest = 0;
-			recipe.state    = StateOf(record.rendering, record.vertex_input, record.state, digest);
-			if (recipe.state == None) {
-				recipe.state = static_cast<uint32_t>(m_states.size());
-				m_by_state.emplace(digest, recipe.state);
-				m_states.push_back({record.rendering, record.vertex_input, record.state});
-				m_state_digests.push_back(digest);
-			}
+		if (record.compute != LocalShaderWarmup::NoShader) continue; // (no list of hidden scenery names one)
+		recipe.first = form_of(record.vertex);
+		recipe.pixel = record.pixel != LocalShaderWarmup::NoShader ? form_of(record.pixel) : None;
+		if (recipe.first == None || (record.pixel != LocalShaderWarmup::NoShader && recipe.pixel == None)) continue;
+		const PairKey key {m_forms[recipe.first].hash, recipe.pixel != None ? m_forms[recipe.pixel].hash : 0};
+		uint64_t      digest = 0;
+		recipe.state         = StateOf(record.rendering, record.vertex_input, record.state, digest);
+		if (recipe.state == None) {
+			recipe.state = static_cast<uint32_t>(m_states.size());
+			m_by_state.emplace(digest, recipe.state);
+			m_states.push_back({record.rendering, record.vertex_input, record.state});
+			m_state_digests.push_back(digest);
 		}
 		auto&      list = pairs[key];
 		const auto same = std::ranges::find_if(list, [&](const Recipe& other) {
@@ -278,20 +264,18 @@ void Recorded::AddPipelines(std::span<const std::vector<uint32_t>> recipes, std:
 		if (same != list.end()) same->newest = i;
 		else list.push_back(recipe);
 	}
-	size_t computes = 0;
 	m_pairs.reserve(pairs.size());
 	for (const auto& [key, list]: pairs) {
 		m_pairs.emplace(key, Pair {.first = static_cast<uint32_t>(m_recipes.size()), .count = static_cast<uint32_t>(list.size())});
 		m_recipes.insert(m_recipes.end(), list.begin(), list.end());
-		computes += key.first == PairKey::ComputePair ? list.size() : 0;
 	}
 	m_state_draws.assign(m_states.size(), 0);
 	m_asked.reserve(Keep); // (or it grows under the cache's lock)
 	m_history.fill(None);
 	m_words.shrink_to_fit();
-	std::printf("Pipelines ahead: the release's record: %zu graphics pipelines and %zu compute ones, %zu shader pairs, %zu forms, "
+	std::printf("Pipelines ahead: the release's record: %zu graphics pipelines, %zu shader pairs, %zu forms, "
 	            "%zu states, %zu KiB of inputs, at most %u held unused, listed in %lld ms (KYTY_PIPELINE_AHEAD)\n",
-	            m_recipes.size() - computes, computes, m_pairs.size(), m_forms.size(), m_states.size(),
+	            m_recipes.size(), m_pairs.size(), m_forms.size(), m_states.size(),
 	            m_words.size() * sizeof(uint32_t) >> 10u, Keep, static_cast<long long>((ShaderAhead::NowNs() - begin) / 1000000));
 	std::fflush(stdout);
 }
@@ -340,17 +324,6 @@ Drawn Recorded::Graphics(const PipelineRenderingState& rendering, const Pipeline
 	return drawn;
 }
 
-Drawn Recorded::Compute(const ShaderComputeInputInfo& compute, vk::ShaderModule module) {
-	Drawn drawn;
-	drawn.program = {compute.stage.program, nullptr};
-	drawn.pair    = {PairKey::ComputePair, compute.stage.program->shader_hash};
-	drawn.content = {ModuleStore::Of(module), {}};
-	if (drawn.content[0].hash == 0) return drawn;
-	BuildStageStaticKey(compute, drawn.static_key[0]);
-	drawn.digest = Digest(0, drawn.content, {DigestWords(drawn.static_key[0]), 0});
-	return drawn;
-}
-
 bool Recorded::There(const Recipe& recipe) const {
 	return m_forms[recipe.first].There() && (recipe.pixel == None || m_forms[recipe.pixel].There());
 }
@@ -360,7 +333,7 @@ uint64_t Recorded::ContentOf(Recipe& recipe) const {
 	if (recipe.digest != 0 || !There(recipe)) return recipe.digest;
 	const auto& first = m_forms[recipe.first];
 	const auto* pixel = recipe.pixel != None ? &m_forms[recipe.pixel] : nullptr;
-	recipe.digest     = Digest(recipe.state != None ? m_state_digests[recipe.state] : 0,
+	recipe.digest     = Digest(m_state_digests[recipe.state],
 	                           {first.place.content, pixel != nullptr ? pixel->place.content : ModuleStore::Content {}},
 	                           {first.static_digest, pixel != nullptr ? pixel->static_digest : 0});
 	return recipe.digest;
@@ -371,12 +344,12 @@ Recorded::Pair* Recorded::PairOf(const PairKey& key) {
 	return found != m_pairs.end() ? &found->second : nullptr;
 }
 
-void Recorded::Name(const ShaderAhead::Name& name, uint32_t asking, Room room, std::vector<ShaderAhead::Asked>& jobs) {
+void Recorded::Name(const ShaderAhead::Name& name, uint32_t asking, bool room, std::vector<ShaderAhead::Asked>& jobs) {
 	if (name.vertex == 0) return;
-	NamePair({name.vertex, name.pixel}, asking, room.graphics, jobs);
+	NamePair({name.vertex, name.pixel}, asking, room, jobs);
 	// (A draw can run without the pixel shader its registers name: DrawHasActivePixelShader. The release has 3 vertex
 	// shaders recorded so, 9 pipelines.)
-	if (name.pixel != 0) NamePair({name.vertex, 0}, asking, room.graphics, jobs);
+	if (name.pixel != 0) NamePair({name.vertex, 0}, asking, room, jobs);
 }
 
 void Recorded::NamePair(const PairKey& key, uint32_t asking, bool room, std::vector<ShaderAhead::Asked>& jobs) {
@@ -405,7 +378,7 @@ void Recorded::Choose(Pair& pair) {
 		uint32_t best_draws = 0;
 		for (auto& recipe: recipes) {
 			if (recipe.step != Idle) continue;
-			const uint32_t draws = recipe.state != None ? m_state_draws[recipe.state] : 0;
+			const uint32_t draws = m_state_draws[recipe.state];
 			if (best != nullptr && (draws < best_draws || (draws == best_draws && recipe.newest < best->newest))) continue;
 			best = &recipe, best_draws = draws;
 		}
@@ -545,7 +518,7 @@ Answer Recorded::Take(const Drawn& drawn, PipelineCache::Pipeline& pipeline) {
 
 // (For the counters; before the draw's own recorded pipeline is used up. None of its content is asked for by its pair.)
 Missing Recorded::WhyNot(const Drawn& drawn, Pair* pair, bool twin) {
-	const bool room = drawn.rendering == nullptr ? m_room.compute : m_room.graphics;
+	const bool room = m_room;
 	bool       form = false, choice = false, store = false;
 	if (pair != nullptr) {
 		for (auto& recipe: Of(*pair)) {
@@ -574,8 +547,7 @@ std::shared_ptr<ShaderAhead::Job> Recorded::NoteMade(uint64_t digest, const Pair
 	m_made.insert(digest);
 	auto* const found = PairOf(pair);
 	if (found == nullptr) return nullptr;
-	// (A dispatch's shader keeps its guesses: a player whose earlier session stopped short needs them, KytyPS5 v3 S393.)
-	if (pair.first != PairKey::ComputePair && !found->made) {
+	if (!found->made) {
 		found->made = true;
 		for (auto& recipe: Of(*found))
 			if (recipe.step == Chosen) recipe.step = Idle; // (those asked for go with the next LetGo)
@@ -595,13 +567,12 @@ void Recorded::LetGo(HeldMap::iterator held, std::vector<std::shared_ptr<ShaderA
 	m_asked.erase(held);
 }
 
-void Recorded::LetGo(uint32_t asking, Room room, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
+void Recorded::LetGo(uint32_t asking, bool room, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone) {
 	m_room = room;
 	std::vector<std::pair<uint64_t, const HeldPipeline*>> go;
 	walk.Next(m_asked, [&](const HeldMap::value_type& held) {
 		const auto& pair = *held.second.pair;
-		const bool  kept = m_recipes[held.second.recipe].state == None ? room.compute : room.graphics;
-		if (!kept || pair.made || pair.named != asking || held.second.job->Now() == ShaderAhead::Job::Failed)
+		if (!room || pair.made || pair.named != asking || held.second.job->Now() == ShaderAhead::Job::Failed)
 			go.emplace_back(held.first, &held.second);
 	});
 	for (const auto& [content, pipeline]: go)

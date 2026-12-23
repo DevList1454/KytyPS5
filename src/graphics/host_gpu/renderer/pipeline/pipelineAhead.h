@@ -78,11 +78,10 @@ struct FixedState {
 };
 
 // The shaders a pipeline is of, by their hashes as the game's lists name them: a vertex shader and its pixel shader (0:
-// none), or a compute shader (`first` ComputePair).
+// none). (No list names a compute shader: the record's compute pipelines aren't kept.)
 struct PairKey {
-	static constexpr uint64_t ComputePair = ~uint64_t {0};
-	uint64_t                  first = 0, second = 0;
-	bool                      operator==(const PairKey&) const = default;
+	uint64_t first = 0, second = 0;
+	bool     operator==(const PairKey&) const = default;
 };
 
 // The pipeline a draw or dispatch needs, by all it is made of. Points into the caller's own.
@@ -92,8 +91,8 @@ struct Drawn {
 	uint32_t                                  state  = UINT32_MAX; // the record's, where it has it
 	const PipelineRenderingState*             rendering     = nullptr;
 	const PipelineVertexInputState*           vertex_input  = nullptr;
-	const PipelineStaticParameters*           static_params = nullptr; // (these three null: a compute pipeline)
-	std::array<ModuleStore::Content, 2>       content;                 // the vertex or compute shader's, the pixel shader's
+	const PipelineStaticParameters*           static_params = nullptr;
+	std::array<ModuleStore::Content, 2>       content;                 // the vertex shader's, the pixel shader's
 	std::array<std::vector<uint32_t>, 2>      static_key;
 	std::array<const CompiledInfo*, 2>        program {};
 };
@@ -106,11 +105,6 @@ enum class Outcome { NotAsked, NotReady, Failed, Different, Taken };
 // the stores don't hold it, or it is a twin the record lacks: of a content the game has a pipeline of, and the record holds
 // no more of it for these shaders.
 enum class Missing { None, Record, Name, Form, Room, Choice, Store, Twin };
-// Whether there is memory for pipelines nobody has drawn yet. The PC's decides for all; the video memory for compute ones
-// alone, since a graphics pipeline takes almost none (PipelineCache's warmup caps them so too).
-struct Room {
-	bool graphics = true, compute = true;
-};
 struct Answer {
 	Outcome     outcome  = Outcome::NotAsked;
 	Missing     missing  = Missing::None; // (NotAsked)
@@ -141,12 +135,12 @@ public:
 	[[nodiscard]] Drawn Graphics(const PipelineRenderingState& rendering, const PipelineVertexInputState& vertex_input,
 	                             const PipelineStaticParameters& static_params, const ShaderVertexInputInfo& vertex,
 	                             vk::ShaderModule vertex_module, const ShaderPixelInputInfo* pixel, vk::ShaderModule pixel_module) const;
-	[[nodiscard]] static Drawn Compute(const ShaderComputeInputInfo& compute, vk::ShaderModule module);
 
 	// --- Under the pipeline cache's m_mutex. ---
 	// A draw's shaders named by hidden scenery: the jobs for their recorded pipelines that aren't asked for nor made. `asking`:
-	// all that is wanted is named in one after another (PipelineCache::AskAhead).
-	void Name(const ShaderAhead::Name& name, uint32_t asking, Room room, std::vector<ShaderAhead::Asked>& jobs);
+	// all that is wanted is named in one after another (PipelineCache::AskAhead). `room`: the PC has memory for pipelines nobody has
+	// drawn yet (their video memory is next to none).
+	void Name(const ShaderAhead::Name& name, uint32_t asking, bool room, std::vector<ShaderAhead::Asked>& jobs);
 	// The game's cache lacks `drawn` and gets it now: a helper's into `pipeline` (Taken), or why there is none, and the caller
 	// makes it. Either way one of its pair's recorded pipelines of that content is over: not fetched (again).
 	Answer Take(const Drawn& drawn, PipelineCache::Pipeline& pipeline);
@@ -155,7 +149,7 @@ public:
 	std::shared_ptr<ShaderAhead::Job> NoteMade(uint64_t digest, const PairKey& pair);
 	// After an asking's last name: what it didn't name let go, into `gone`, a part at a time (`room`: what may be held, nothing with
 	// the switch at 0).
-	void LetGo(uint32_t asking, Room room, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone);
+	void LetGo(uint32_t asking, bool room, ShaderAhead::Walk& walk, std::vector<std::shared_ptr<ShaderAhead::Job>>& gone);
 	[[nodiscard]] size_t Held() const noexcept { return m_asked.size(); }
 
 private:
@@ -167,7 +161,7 @@ private:
 	// of its content for its pair: which of them doesn't matter); not in the stores. `round`: its place among those chosen.
 	enum Step : uint8_t { Idle, Chosen, Asked, Over, Lacking };
 	struct Recipe {
-		uint32_t first = None, pixel = None, state = None; // (forms: the vertex or compute shader's, the pixel shader's)
+		uint32_t first = None, pixel = None, state = None; // (forms: the vertex shader's, the pixel shader's)
 		uint32_t newest = 0;                               // its last place in the record
 		uint64_t digest = 0;                               // its content's (Drawn's), once its forms are there (ContentOf)
 		uint8_t  step = Idle, round = 0;
@@ -229,7 +223,7 @@ private:
 	std::vector<uint32_t>                            m_state_draws;
 	std::array<uint32_t, History>                    m_history {};
 	uint32_t                                         m_drawn = 0;
-	Room                                             m_room; // (LetGo's last)
+	bool                                             m_room = true; // (LetGo's last)
 };
 
 } // namespace Libs::Graphics::PipelineAhead
