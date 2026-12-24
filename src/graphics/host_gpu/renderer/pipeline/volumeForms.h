@@ -38,6 +38,11 @@ using Words = std::vector<uint32_t>; // a record (LocalShaderWarmup::Visit)
 // each, where some record of play has every one of them as a volume; else 0.
 uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, uint32_t own, std::vector<uint64_t>* flat = nullptr);
 
+// (KYTY_PREFETCH_FLAT_LATER) Of a PC's own recording (the warmup's), a byte a record: 1 for each form that is flat where the recording
+// shows its program with a volume too. The warmup beside the game leaves those to the prefetch where the shader cache hasn't them, at
+// the first start of a new build: 1,636 of a recording's 16,191 were translated before the game's own next ones.
+[[nodiscard]] std::vector<uint8_t> Later(std::span<const std::span<const uint32_t>> records);
+
 // The volume form's record of one the warmup translated (`info`: the translation's), or none: not a flat form of a program that takes
 // one shown as a volume.
 [[nodiscard]] Words Of(std::span<const uint32_t> record, const ShaderRecompiler::IR::ShaderInfo& info);

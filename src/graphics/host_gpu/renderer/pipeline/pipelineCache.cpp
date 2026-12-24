@@ -2711,9 +2711,9 @@ struct PipelineCache::ProgramCache {
 	}
 
 	// (KYTY_PREFETCH_FLAT_LATER, the loader, once the shader cache's are taken) The flat forms of a program back to their places where
-	// its plan, the cache's, says that play asks for them, or nobody will tell (LeavesFlat): no other of its forms is left to make.
-	// True: some went.
-	static bool KeepUntold(Prefetch& p) {
+	// its plan, the cache's or the warmup's (`shown`), says that play asks for them, or nobody will tell (LeavesFlat): no other of its
+	// forms is left to make. True: some went.
+	static bool KeepUntold(Prefetch& p, const std::unordered_map<ProgramKey, uint64_t, ProgramKeyHash>& shown) {
 		const auto count = static_cast<uint32_t>(p.by_record.size());
 		const auto had   = p.flat_later;
 		for (auto& [key, program]: p.piece_programs) {
@@ -2724,7 +2724,9 @@ struct PipelineCache::ProgramCache {
 				(group->later ? left : told) = true;
 			}
 			if (!left) continue;
-			if (const auto* planned = program.planned.load(std::memory_order_relaxed); planned != nullptr) {
+			if (const auto warm = shown.find(key); warm != shown.end()) {
+				told = (program.flat & ~warm->second) == 0;
+			} else if (const auto* planned = program.planned.load(std::memory_order_relaxed); planned != nullptr) {
 				ShaderRecompiler::IR::ResourcePlan plan;
 				bool                               linear = false;
 				told = ReadDiskPlan(p.spill, {planned->plan_offset, planned->plan_hash, planned->plan_bytes, planned->plan_raw}, plan, linear) &&
@@ -2880,7 +2882,8 @@ struct PipelineCache::ProgramCache {
 				p.spill_end.store(cache.end.load(std::memory_order_relaxed), std::memory_order_relaxed);
 				p.cache_loaded = ApplyDiskCache(p);
 			}
-			if (p.flat_later != 0 && KeepUntold(p)) std::ranges::stable_sort(p.groups, {}, PlaceOf {});
+			if (p.flat_later != 0 && KeepUntold(p, warm_shown)) std::ranges::stable_sort(p.groups, {}, PlaceOf {});
+			decltype(warm_shown)().swap(warm_shown);
 			ReleaseDiskIndex();
 			if (p.spill == 0) p.spill = LocalPlatform::OpenScratchFile();
 			if (p.spill == 0) {
@@ -4584,8 +4587,9 @@ struct PipelineCache::ProgramCache {
 		return threads;
 	}
 
-	// A record translated (`cache`, the shader cache: taken from it where it lists the translation, else kept in it).
-	static std::unique_ptr<WarmJob> PrepareWarmJob(vk::Device device, std::span<const uint32_t> saved, DiskCache* cache) {
+	// A record translated (`cache`, the shader cache: taken from it where it lists the translation, else kept in it; `later`: else
+	// null, left to the shader prefetch, KYTY_PREFETCH_FLAT_LATER).
+	static std::unique_ptr<WarmJob> PrepareWarmJob(vk::Device device, std::span<const uint32_t> saved, DiskCache* cache, bool later = false) {
 		auto                      job = std::make_unique<WarmJob>();
 		LocalShaderWarmup::Reader reader {saved};
 		if (!LocalShaderWarmup::Visit(reader, job->record) || !LocalShaderWarmup::ValidKey(job->record)) return nullptr;
@@ -4601,6 +4605,7 @@ struct PipelineCache::ProgramCache {
 			                                     record.code.size());
 			if (TakeDiskTranslation(device, *cache, options, listed, *job)) return job;
 		}
+		if (later) return nullptr;
 		auto translated    = ShaderRecompiler::TranslateProgram(job->record.code, options);
 		job->plan          = ShaderRecompiler::IR::ExtractResourcePlan(translated.program);
 		// Recorded before buffer words (or without them): the permutation the game now selects.
@@ -4726,9 +4731,9 @@ struct PipelineCache::ProgramCache {
 	class WarmWorkers {
 	public:
 		WarmWorkers(vk::Device device, std::span<const std::span<const uint32_t>> records, uint32_t threads,
-		            bool background, DiskCache* cache)
+		            bool background, DiskCache* cache, std::span<const uint8_t> later)
 		    : device(device), records(records), jobs(records.size()), ready(records.size()), background(background),
-		      cache(cache) {
+		      cache(cache), later(later) {
 			for (uint32_t t = 0; t < threads; ++t) pool.emplace_back([this] { Run(); });
 		}
 		~WarmWorkers() {
@@ -4766,7 +4771,7 @@ struct PipelineCache::ProgramCache {
 				}
 				if (stop.load(std::memory_order_relaxed)) return;
 				const size_t index = WarmOrder(n, jobs.size(), background);
-				jobs[index]        = PrepareWarmJob(device, records[index], cache);
+				jobs[index]        = PrepareWarmJob(device, records[index], cache, index < later.size() && later[index] != 0);
 				ready[index].store(1, std::memory_order_release);
 				ready[index].notify_one();
 			}
@@ -4777,6 +4782,7 @@ struct PipelineCache::ProgramCache {
 		std::vector<std::atomic<uint8_t>>          ready;
 		bool                                       background = false;
 		DiskCache*                                 cache      = nullptr;
+		std::span<const uint8_t>                   later; // (KYTY_PREFETCH_FLAT_LATER: those left where the cache hasn't them)
 		std::atomic<size_t>                        taken {0};
 		std::atomic<size_t>                        consumed {0};
 		std::atomic<bool>                          stop {false};
@@ -5217,7 +5223,11 @@ struct PipelineCache::ProgramCache {
 		// (The shader cache, where RunWarmup opened it.)
 		DiskCache* const cache = disk.file != 0 ? &disk : nullptr;
 		std::optional<WarmWorkers> workers;
-		if (threads > 1 || background) workers.emplace(device, warm_records, threads, background, cache);
+		// (KYTY_PREFETCH_FLAT_LATER, where the prefetch takes over what is left.)
+		const bool leaves = background && VolumeForms::FlatLater() && ShaderPrefetchEnabled() && PrefetchPieces();
+		const auto later  = leaves ? VolumeForms::Later(warm_records) : std::vector<uint8_t>();
+		size_t     to_come = 0;
+		if (threads > 1 || background) workers.emplace(device, warm_records, threads, background, cache, later);
 		for (size_t n = 0; n < count; ++n) {
 			if (stop.load(std::memory_order_relaxed) || std::chrono::steady_clock::now() >= translate_deadline) {
 				left = count - n;
@@ -5227,7 +5237,10 @@ struct PipelineCache::ProgramCache {
 			warm_done.store(n, std::memory_order_relaxed);
 			const size_t index = WarmOrder(n, count, background);
 			const auto   job   = workers ? workers->Take(index) : PrepareWarmJob(device, warm_records[index], cache);
-			if (!job) continue;
+			if (!job) {
+				to_come += index < later.size() && later[index] != 0;
+				continue;
+			}
 			auto&          record = job->record;
 			const uint64_t digest = SourceDigest(record.code, record.back_code);
 			// The compiler consumes the user-data width; values are resolved anew by
@@ -5236,6 +5249,7 @@ struct PipelineCache::ProgramCache {
 			auto                  options   = LocalShaderWarmup::Options(record, user_data);
 			ProgramKey            key {record.stage, record.hash, record.user_data_count,
 			                           static_cast<uint32_t>(record.code.size()), record.static_key};
+			if (!later.empty()) NoteShown(key, job->plan);
 			Common::LockGuard lock(mutex);
 			auto entry = programs.find(key);
 			if (entry != programs.end() && entry->second.source_digest != digest) {
@@ -5283,6 +5297,8 @@ struct PipelineCache::ProgramCache {
 		    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count(),
 		    threads, background ? ", beside the game" : "",
 		    cache != nullptr ? fmt::format(", {} from the shader cache", from_cache) : std::string(), left);
+		if (to_come != 0)
+			PipelineCacheLog("Shader warmup: {} recorded flat forms left to come after the recorded inputs (KYTY_PREFETCH_FLAT_LATER=1)", to_come);
 		if (cache != nullptr) {
 			SaveDiskCache(*cache, true);
 			std::lock_guard lock(cache->mutex);
@@ -5296,6 +5312,15 @@ struct PipelineCache::ProgramCache {
 	std::vector<std::vector<uint32_t>>     warm_recipes;
 	std::vector<ProgramKey>                warm_keys;
 	std::vector<uint64_t>                  warm_held; // the RecordDigests, sorted, of the records it translated (StartPrefetch)
+	// (KYTY_PREFETCH_FLAT_LATER) The compute programs with volumes the warmup translated, and in which of those a small flat texture is
+	// shown them as a volume (ResourcePlan::flat_volumes): KeepUntold's, the prefetch's loader's, which starts after the warmup.
+	std::unordered_map<ProgramKey, uint64_t, ProgramKeyHash> warm_shown;
+	void NoteShown(const ProgramKey& key, const ShaderRecompiler::IR::ResourcePlan& plan) {
+		if (key.stage != ShaderType::Compute) return;
+		bool volumes = false;
+		for (const auto& image: plan.info.images) volumes |= image.dimension == ShaderRecompiler::Decoder::ImageDimension::Dim3D;
+		if (volumes) warm_shown.try_emplace(key, plan.flat_volumes);
+	}
 	// A warmup beside the game, for the HUD (PipelineCache::GetPrefetchProgress): its phase (0: none, 1: shaders, 2:
 	// pipelines) and progress.
 	std::atomic<uint32_t> warm_phase {0};

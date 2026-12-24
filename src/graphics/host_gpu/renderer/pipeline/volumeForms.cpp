@@ -109,6 +109,24 @@ uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, 
 	return own_listed;
 }
 
+std::vector<uint8_t> Later(std::span<const std::span<const uint32_t>> records) {
+	struct Seen {
+		uint64_t program = 0, flat = 0;
+	};
+	std::vector<Seen>                      seen(records.size());
+	std::unordered_map<uint64_t, uint64_t> played; // (by program: the images some record of it has as volumes)
+	for (size_t index = 0; index < records.size(); index++) {
+		LocalShaderWarmup::Record record;
+		if (!Read(records[index], record)) continue;
+		seen[index] = {ProgramOf(record), Images(record, ImageDimension::Dim2D)};
+		if (const auto mask = Images(record, ImageDimension::Dim3D); mask != 0) played[seen[index].program] |= mask;
+	}
+	std::vector<uint8_t> later(records.size());
+	for (size_t index = 0; index < records.size(); index++)
+		if (const auto known = played.find(seen[index].program); known != played.end()) later[index] = (seen[index].flat & known->second) != 0;
+	return later;
+}
+
 Words Of(std::span<const uint32_t> words, const ShaderRecompiler::IR::ShaderInfo& info) {
 	uint64_t volumes = 0;
 	for (size_t index = 0; index < std::min<size_t>(info.images.size(), 64); index++)
