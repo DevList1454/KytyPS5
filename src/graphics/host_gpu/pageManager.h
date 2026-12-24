@@ -13,6 +13,9 @@ namespace Libs::Graphics {
 
 enum class PageFaultAccess { Read, Write, Execute, Unknown };
 
+// A page region's lock (pageManager.cpp's SpinGuard) asked for past the short spin, the `spins`th time, from 512 on (askingLock.cpp).
+[[gnu::noinline]] void AskForPageRegion(const std::atomic_flag& lock, uint32_t spins) noexcept;
+
 class PageManager final {
 public:
 	PageManager();

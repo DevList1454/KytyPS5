@@ -290,23 +290,28 @@ bool Telling() noexcept {
 	return Mode() >= 1;
 }
 
-void Asked(int64_t ns, const char* what, uint32_t holder) noexcept {
-	if (Mode() < 1) return;
+void Counted(int64_t ns) noexcept {
+	if (Mode() >= 1 && LiveCensus::g_render) LiveCounters::Add(LiveCounters::LockWaitUs, static_cast<uint64_t>(ns) / 1000u);
+}
+
+void Asked(int64_t ns, int64_t away, const char* what, uint32_t holder) noexcept {
 	const bool drawing = LiveCensus::g_render;
-	if (drawing) LiveCounters::Add(LiveCounters::LockWaitUs, static_cast<uint64_t>(ns) / 1000u);
-	if (static_cast<double>(ns) < Told * 1e6 || !(drawing ? g_lock_lines : g_other_lock_lines).Room()) return;
-	char thread[32] = "the GPU thread", who[48] = "";
+	if (Mode() < 1 || ns < Long.count() || !(drawing ? g_lock_lines : g_other_lock_lines).Room()) return;
+	char thread[32] = "the GPU thread", who[64] = "", gone[96] = "";
 	if (!drawing) std::snprintf(thread, sizeof(thread), "thread %u", LocalPlatform::ThreadId());
-	if (holder != 0) std::snprintf(who, sizeof(who), ", held last by thread %u", holder);
-	std::printf("[tsc %llu] Lock wait %.1f ms on %s, for %s%s, unix_ms=%lld\n", static_cast<unsigned long long>(__rdtsc()),
-	            static_cast<double>(ns) / 1e6, thread, what, who, static_cast<long long>(UnixMs()));
+	if (away * 10 > ns) std::snprintf(gone, sizeof(gone), "; %.1f of it at one time without the processor it gave away", static_cast<double>(away) / 1e6);
+	if (holder != 0) std::snprintf(who, sizeof(who), "; thread %u had it %s", holder, away * 2 > ns ? "before that" : "last");
+	std::printf("[tsc %llu] Lock wait %.1f ms on %s, for %s%s%s, unix_ms=%lld\n", static_cast<unsigned long long>(__rdtsc()),
+	            static_cast<double>(ns) / 1e6, thread, what, gone, who, static_cast<long long>(UnixMs()));
 	std::fflush(stdout);
 }
 
 void Taken::Wait(const char* what) {
 	const auto begin = Clock::now();
 	m_mutex.lock();
-	Asked((Clock::now() - begin).count(), what, 0);
+	const auto ns = (Clock::now() - begin).count();
+	Counted(ns);
+	Asked(ns, 0, what, 0);
 }
 
 void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle, int64_t (*last_flip)()) {

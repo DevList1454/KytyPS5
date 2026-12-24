@@ -10,10 +10,11 @@
 // - 1 and more: both of those are told, a line for each call or sleep of 2 ms and more, and a slow frame's line has the GPU thread's time in them
 //   (video_memory_wait_us, weave_hold_wait_us; elapsed time, the calls' own work with it). The clock is read where a block is taken or
 //   given back, some hundred times a session, and where that thread goes to sleep at a safepoint, past its 50 us of spinning.
-//   And any thread's wait at a lock that is asked for again and again (TrackingSpinLock, a page region's), with the thread that had
-//   it last, and the GPU thread's for the table of mapped memory: such a waiter isn't asleep, it looks as if it worked. Its time is
-//   lock_wait_us in a slow frame's line. The clock is read past the lock's first 512 pauses alone. (KytyPS5 v3 S414: a game
-//   thread that gave its processor away with the texture cache's lock in hand kept it for up to 2.1 ms in a recording.)
+//   And any thread's wait at a lock that is asked for again and again (TrackingSpinLock, a page region's), with the thread seen
+//   with it last, and the GPU thread's for the table of mapped memory: such a waiter isn't asleep, it looks as if it worked. Its time
+//   is lock_wait_us in a slow frame's line. The clock is read past the lock's first 512 pauses alone; a lock let go between two
+//   looks right there isn't counted. (KytyPS5 v3 S414: a game thread that gave its processor away with the texture cache's lock in
+//   hand kept it for up to 2.1 ms in a recording.)
 // - 2 and more (Windows; for a bench, not for play): a thread of its own looks at the GPU thread's run time once a millisecond.
 //   Where that stood still for so many ms, and the thread wasn't waiting for the game, its stack is taken, once a look, and the line
 //   says where it stood, one place after another, and how long in all, to a millisecond: a lock of whatever kind, the driver,
@@ -25,6 +26,7 @@
 //   often: a line "GPU thread long frame", beside the frame's own. Such a frame is some 2 % longer for it.
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <shared_mutex>
 
@@ -41,9 +43,15 @@ void Weave(int64_t ns, const char* what) noexcept;
 
 // Whether waits are told at all.
 [[nodiscard]] bool Telling() noexcept;
-// This thread asked for `what` again and again for `ns` past the first pauses, and it looks free now; `holder`: the thread that had
-// it last, by its number (0: not known).
-void Asked(int64_t ns, const char* what, uint32_t holder) noexcept;
+// A wait for a lock so long gets a line (steady-clock ns).
+constexpr std::chrono::nanoseconds Long {2'000'000};
+// The GPU thread's time at such locks counted (lock_wait_us; another thread's isn't).
+void Counted(int64_t ns) noexcept;
+// This thread waited `ns` for `what`, asking again and again past the first pauses, and it looks free now. `away`: the longest of it at
+// one time without the processor the thread gave away itself; where that is most of it, the lock may have been free long before.
+// `holder`: who had it when the thread looked last before that, by the thread's number (0: not known). The line is printed with
+// whatever locks the thread has in its hand, some tens of microseconds to the log's pipe.
+void Asked(int64_t ns, int64_t away, const char* what, uint32_t holder) noexcept;
 
 // A shared mutex taken alone (a lock_guard), the wait for it told as Asked's.
 class Taken {
