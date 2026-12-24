@@ -22,7 +22,7 @@ sealed class LauncherContext {
 	public readonly ulong RamBytes;
 	public readonly int PerformanceCpus;  // the logical CPUs on the performance cores (mode 4's check), or 0
 	public readonly int DisplayHeight;    // the primary display's height in pixels (Game output: Automatic), or 0
-	public FsrFiles Fsr { get; private set; } // AMD's signed FSR runtime: next to the emulator, else the chosen folder's
+	public FsrFiles Fsr { get; private set; } // AMD's signed FSR runtime next to the emulator
 	public bool FsrAvailable { get { return Fsr.FrameGeneration; } } // (FSR frame generation)
 	// FSR 4 is offered beside FSR 3: with an AMD card, or one that is not known, so that a card's unfamiliar name hides it
 	// from nobody. (On an NVIDIA RTX PC the row holds DLSS and FSR 3.)
@@ -70,7 +70,7 @@ sealed class LauncherContext {
 		PerformanceCpus = Native.PerformanceLogicalCpus();
 		DisplayHeight = Native.DisplayHeight();
 		Streamline = ResolveStreamline();
-		Fsr = ResolveFsr();
+		Fsr = FsrFiles.In(EmulatorFolder);
 		if (Simulate.Length != 0) {
 			var words = Simulate.Split(',');
 			Func<string, bool> has = word => words.Contains(word);
@@ -80,8 +80,7 @@ sealed class LauncherContext {
 				Memory = (ulong)(has("rtx") ? 12 : has("gtx") ? 11 : 16) << 30 } };
 			if (has("twogpus")) Gpus.Add(new GpuInfo { Name = "AMD Radeon(TM) Graphics", Memory = 1UL << 29 });
 			Streamline = has("streamline") ? "C:\\streamline" : null;
-			Fsr = has("fsr4") ? new FsrFiles { Folder = "C:\\fsr", Runtime = true, FrameGeneration = true }
-			      : has("fsr3") ? new FsrFiles { Folder = "C:\\fsr", FrameGeneration = true } : FsrFiles.None;
+			Fsr = new FsrFiles { Runtime = has("fsr4"), FrameGeneration = has("fsr4") || has("fsr3") };
 			EfficiencyMask = has("ecores") ? 0xFF0000 : 0;
 			RamBytes = (ulong)(has("lowram") ? 16 : 32) << 30;
 			PerformanceCpus = has("fewcores") ? 8 : 16;
@@ -143,31 +142,24 @@ sealed class LauncherContext {
 		return null;
 	}
 
-	// AMD's FSR runtime, by the emulator's own order (frame-gen.cpp FsrLoadRuntime): its DLLs next to the emulator first,
-	// then the folder chosen in the launcher; FSR SDK 2's loader before the older amd_fidelityfx_vk.dll.
-	FsrFiles ResolveFsr() {
-		var own = FsrFiles.In(Path.GetDirectoryName(EmulatorExe) ?? Root);
-		var dir = Settings.Str("fsr_dir");
-		if (own.Runtime || dir.Length == 0) return own;
-		var chosen = FsrFiles.Find(dir);
-		chosen.Chosen = true;
-		return chosen.Runtime || !own.FrameGeneration ? (chosen.Runtime || chosen.FrameGeneration ? chosen : own) : own;
+	string EmulatorFolder { get { return Path.GetDirectoryName(EmulatorExe) ?? Root; } }
+
+	// AMD's FSR files from the folder chosen (the unpacked SDK) put next to the emulator: the one place where it and every
+	// earlier launcher look for them. Nothing about it is saved. Null when done, else what to tell the player.
+	public string UseFsrFolder(string dir) {
+		var files = FsrFiles.Find(dir);
+		if (files == null) return Strings.T("dialog.fsrBad");
+		var problem = FsrFiles.Copy(files, EmulatorFolder);
+		Fsr = FsrFiles.In(EmulatorFolder);
+		return problem;
 	}
 
-	public bool UseFsrFolder(string dir) {
-		var found = FsrFiles.Find(dir);
-		if (!found.Runtime && !found.FrameGeneration) return false;
-		Settings.Set("fsr_dir", found.Folder);
-		Fsr = ResolveFsr();
-		return true;
-	}
-
-	public bool UseStreamlineFolder(string dir) {
+	public string UseStreamlineFolder(string dir) {
 		var found = FindStreamline(dir);
-		if (found == null) return false;
+		if (found == null) return Strings.T("dialog.streamlineBad");
 		Settings.Set("streamline", dir);
 		Streamline = found;
-		return true;
+		return null;
 	}
 
 	public string LogsFolder() {
@@ -184,31 +176,74 @@ sealed class LauncherContext {
 // FrameGeneration: with its frame generation DLL (FSR 4 on RX 9000 cards, FSR 3.1 on others), or FidelityFX SDK 1.1.4's
 // amd_fidelityfx_vk.dll (FSR 3.1).
 sealed class FsrFiles {
-	public string Folder = "";
+	// (The loader last: the emulator goes by it, so it comes once the effects it loads are there.)
+	static readonly string[] Sdk2 = { "amd_fidelityfx_upscaler_vk.dll", "amd_fidelityfx_framegeneration_vk.dll", "amd_fidelityfx_loader_vk.dll" };
+	static readonly string[] Sdk1 = { "amd_fidelityfx_vk.dll" };
+
 	public bool Runtime, FrameGeneration;
-	public bool Chosen; // the folder chosen in the launcher, not the emulator's own
 
 	public static FsrFiles None { get { return new FsrFiles(); } }
 
 	public static FsrFiles In(string folder) {
-		Func<string, bool> amd = name => Signature.SignedBy(Path.Combine(folder, name), "Advanced Micro Devices");
+		Func<string, bool> amd = name => Signed(Path.Combine(folder, name));
 		var loader = amd("amd_fidelityfx_loader_vk.dll");
 		var generation = loader && amd("amd_fidelityfx_framegeneration_vk.dll");
-		return new FsrFiles { Folder = folder, Runtime = loader, FrameGeneration = generation || amd("amd_fidelityfx_vk.dll") };
+		return new FsrFiles { Runtime = loader, FrameGeneration = generation || amd("amd_fidelityfx_vk.dll") };
 	}
 
-	// `dir` itself, or AMD's signed files inside the unpacked SDK (also one folder further in, as Windows unpacks a zip).
-	public static FsrFiles Find(string dir) {
+	static bool Signed(string file) {
+		return Signature.SignedBy(file, "Advanced Micro Devices");
+	}
+
+	// AMD's signed files in `dir` itself or inside the unpacked SDK (also one folder further in, as Windows unpacks a zip):
+	// all three of FSR SDK 2, else the one of FidelityFX SDK 1.1.4. Null: neither.
+	public static string[] Find(string dir) {
 		var folders = new List<string> { dir, Path.Combine(dir, "signedbin"), Path.Combine(dir, "Kits", "FidelityFX", "signedbin") };
 		try {
 			folders.AddRange(Directory.GetDirectories(dir).Take(64).Select(inner => Path.Combine(inner, "Kits", "FidelityFX", "signedbin")));
 		} catch (Exception) {
 		}
-		foreach (var folder in folders) {
-			var files = In(folder);
-			if (files.Runtime || files.FrameGeneration) return files;
+		foreach (var names in new[] { Sdk2, Sdk1 }) {
+			foreach (var folder in folders) {
+				var files = names.Select(name => Path.Combine(folder, name)).ToArray();
+				if (files.All(File.Exists) && files.All(Signed)) return files;
+			}
 		}
-		return None;
+		return null;
+	}
+
+	// `files` into `folder`, all or none; a file already there is never replaced. Null when done, else what to tell the
+	// player: a file of one of these names that is not AMD's (the emulator would load none of them), or Windows' reason.
+	public static string Copy(string[] files, string folder) {
+		var missing = new List<string>();
+		foreach (var file in files) {
+			var name = Path.GetFileName(file);
+			var target = Path.Combine(folder, name);
+			if (!File.Exists(target)) missing.Add(file);
+			else if (!Signed(target)) return Strings.F("dialog.fsrOther", name);
+		}
+		var copied = new List<string>();
+		try {
+			foreach (var file in missing) {
+				// (Under another name until it is whole.)
+				var target = Path.Combine(folder, Path.GetFileName(file));
+				var part = target + ".part";
+				copied.Add(part);
+				File.Copy(file, part, true);
+				File.SetAttributes(part, FileAttributes.Normal);
+				File.Move(part, target);
+				copied[copied.Count - 1] = target;
+			}
+			return null;
+		} catch (Exception error) {
+			foreach (var file in copied) {
+				try {
+					File.Delete(file);
+				} catch (Exception) {
+				}
+			}
+			return Strings.F("dialog.fsrCopy", error.Message);
+		}
 	}
 }
 

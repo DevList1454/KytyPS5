@@ -166,8 +166,6 @@ sealed class Commands {
 		if (HdOutput) arguments.Add("-HdOutput");
 		else if (Output1440) arguments.AddRange(new[] { "-OutputHeight", "1440" });
 		if (context.FrameGenAvailable && ((!fsrOn && frameGen >= 2) || dlss)) arguments.AddRange(new[] { "-StreamlineDir", Quote(context.Streamline) });
-		// (AMD's runtime from the folder chosen in the launcher, only where none is next to the emulator.)
-		if (context.Fsr.Chosen && (fsrOn || (FsrUpscaler && !Fsr3Chosen))) arguments.AddRange(new[] { "-FsrDir", Quote(context.Fsr.Folder) });
 		AddGpu(arguments);
 		var sets = new List<string>();
 		if (FsrUpscaler && Fsr3Chosen) sets.Add("KYTY_FSR_RUNTIME=0");

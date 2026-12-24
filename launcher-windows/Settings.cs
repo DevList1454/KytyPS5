@@ -43,9 +43,9 @@ sealed class Settings {
 		new object[] {"wide_bars", false},
 		// (Game page: the start-up skip, KYTY_SKIP_INTRO=2 when on.)
 		new object[] {"skip_intro", false},
-		// (Graphics page: AMD's FSR files in a folder of their own, where none are next to the emulator; "3" once FSR 3 is
-		// chosen where FSR 4 is offered. Play page: the suggestion to set up FSR 4 or DLSS put away.)
-		new object[] {"fsr_dir", ""}, new object[] {"fsr_version", ""}, new object[] {"hide_fsr4_setup", false},
+		// (Graphics page: "3" once FSR 3 is chosen where FSR 4 is offered. Play page: the suggestion to set up FSR 4 or DLSS
+		// put away.)
+		new object[] {"fsr_version", ""}, new object[] {"hide_fsr4_setup", false},
 		new object[] {"hide_dlss_setup", false},
 	};
 

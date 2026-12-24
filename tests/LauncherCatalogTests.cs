@@ -87,7 +87,48 @@ static class LauncherCatalogTests {
 		return new Catalog(context, new Commands(context)).Find(id).Get();
 	}
 
-	static int Main() {
+	// "FSR SDK folder": AMD's files put next to the emulator, all or none, over nothing. `sdk`: AMD's unpacked SDK, or null
+	// (then only what needs no file of AMD's).
+	static void FsrFolder(string sdk) {
+		var names = new[] { "amd_fidelityfx_framegeneration_vk.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll" };
+		var folder = Path.Combine(root, "fsr-package");
+		Func<string> there = () => string.Join(" ", Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal));
+		Func<LauncherContext> package = () => {
+			if (Directory.Exists(folder)) Directory.Delete(folder, true);
+			Directory.CreateDirectory(folder);
+			LauncherContext.Simulate = "";
+			return new LauncherContext(folder, new Settings(Path.Combine(folder, "launcher-settings.json")), 0, 0);
+		};
+		// Files of the right names that are not AMD's.
+		var fake = Path.Combine(root, "fsr-fake");
+		Directory.CreateDirectory(fake);
+		foreach (var name in names) File.WriteAllText(Path.Combine(fake, name), "not AMD's");
+		var context = package();
+		Check(context.UseFsrFolder(fake) == Strings.T("dialog.fsrBad") && there() == "" && !context.Fsr.Runtime, "files that are not AMD's are taken");
+		Check(context.UseFsrFolder(Path.Combine(root, "nowhere")) == Strings.T("dialog.fsrBad"), "a folder that is not there");
+		if (sdk == null) return;
+		var before = context.Settings.Copy();
+		Check(context.UseFsrFolder(sdk) == null && there() == string.Join(" ", names) && context.Fsr.Runtime && context.Fsr.FrameGeneration, "AMD's files are not put next to the emulator: " + there());
+		Check(Different(before, context.Settings.Copy()).Count == 0, "the folder is saved");
+		Check(FsrFiles.Find(sdk).All(file => File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(Path.Combine(folder, Path.GetFileName(file))))), "a copy differs");
+		// Again, and beside one of them: nothing there is written again.
+		var kept = Path.Combine(folder, names[2]);
+		File.SetLastWriteTimeUtc(kept, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+		File.Delete(Path.Combine(folder, names[1]));
+		Check(context.UseFsrFolder(sdk) == null && there() == string.Join(" ", names) && File.GetLastWriteTimeUtc(kept).Year == 2020, "a file already there is replaced");
+		// Someone else's file of that name stays, and nothing is put beside it.
+		context = package();
+		File.WriteAllText(Path.Combine(folder, names[2]), "mine");
+		Check(context.UseFsrFolder(sdk) == Strings.F("dialog.fsrOther", names[2]) && there() == names[2] && File.ReadAllText(Path.Combine(folder, names[2])) == "mine", "another's file: " + there());
+		// Windows refuses the last one: the others are taken away again.
+		context = package();
+		Directory.CreateDirectory(Path.Combine(folder, names[1] + ".part"));
+		var problem = context.UseFsrFolder(sdk);
+		Check(problem != null && problem != Strings.T("dialog.fsrBad") && there() == names[1] + ".part" && !context.Fsr.Runtime, "a copy that failed leaves " + there());
+		Directory.Delete(folder, true);
+	}
+
+	static int Main(string[] args) {
 		root = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
 		try {
 			File.WriteAllText(Path.Combine(root, "run-windows.ps1"), ""); // (what LauncherContext takes for the launcher's folder)
@@ -122,12 +163,7 @@ static class LauncherCatalogTests {
 			var rtx = Pc("rtx,streamline,fsr4");
 			new Catalog(rtx, new Commands(rtx)).Find("upscaler").Set("fsr3");
 			Check(rtx.Settings.Str("fsr_version") == "" && (string)Shows(rtx, "upscaler") == "fsr3", "FSR on an RTX PC");
-			// A chosen folder is passed on, the emulator's own files are not.
-			Check(!new Commands(old).PlayCommand(null, true).Contains("-FsrDir"), "-FsrDir for the files next to the emulator");
-			old.Fsr.Chosen = true;
-			Check(new Commands(old).PlayCommand(null, true).Contains("-FsrDir \"C:\\fsr\""), "a chosen folder is not passed");
-			old.Settings.Set("fsr_version", "3");
-			Check(!new Commands(old).PlayCommand(null, true).Contains("-FsrDir"), "a chosen folder passed for the built-in FSR 3");
+			FsrFolder(args.Length != 0 ? args[0] : null);
 
 			// A DLSS saved while its files are away stays saved.
 			var away = Pc("rtx", "upscaler", "dlss", "framegen", 2);

@@ -310,12 +310,10 @@ sealed class Catalog {
 		var fsrdir = Add("fsrdir", "sec.upscaling", Kind.Buttons);
 		fsrdir.More = rtx;
 		if (rtx) fsrdir.Section = null;
-		// (AMD's files next to the emulator come first, so no other folder is offered beside them.)
-		fsrdir.Short = () => T(OwnFsr ? context.OffersFsr4 ? "fsrdir.own4" : "fsrdir.own" : context.Fsr.Runtime && context.OffersFsr4 ? "fsrdir.found4" : context.FsrAvailable ? "fsrdir.foundGen"
-			: context.Fsr.Runtime ? "fsrdir.found" : "fsrdir.s");
+		// (The chosen folder's files are put next to the emulator: once they are there, there is nothing left to choose.)
+		fsrdir.Short = () => T(context.Fsr.Runtime ? context.OffersFsr4 ? "fsrdir.own4" : "fsrdir.own" : context.FsrAvailable ? "fsrdir.ownGen" : "fsrdir.s");
 		fsrdir.Long = () => T(context.OffersFsr4 || rtx ? "fsrdir.m" : "fsrdir.mOther");
-		fsrdir.Buttons = () => OwnFsr ? new List<RowButton> { new RowButton { Text = T("button.folderShort"), Act = "root" } }
-			: Folder(context.Fsr.Runtime || context.FsrAvailable, "fsr");
+		fsrdir.Buttons = () => context.Fsr.Runtime ? new List<RowButton> { new RowButton { Text = T("button.folderShort"), Act = "root" } } : Folder(false, "fsr");
 
 		var render = Add("render", "sec.upscaling", Kind.List, "render", "render_dlss");
 		render.Options = () => {
@@ -426,8 +424,6 @@ sealed class Catalog {
 			gpu.Default = () => "";
 		}
 	}
-
-	bool OwnFsr { get { return context.Fsr.Runtime && !context.Fsr.Chosen; } }
 
 	static List<RowButton> Folder(bool found, string act) {
 		var list = new List<RowButton>();

@@ -209,13 +209,13 @@ multiplier; with VSync they are capped at the display's refresh rate (a 60 Hz di
 FSR frame generation ("FSR 2×": any graphics card, AMD included; `run.cmd -Fsr`) and FSR 4 use AMD's FSR runtime, which
 this package does not include either: download AMD's FSR SDK 2.4 (the "Minimal package" of
 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0), unpack it and choose its folder with
-the launcher's "FSR SDK folder" on the Graphics page (`run.cmd -FsrDir <folder>`: the one with the DLLs, the SDK's
-`Kits\FidelityFX\signedbin`). Or put `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll` and
-`amd_fidelityfx_upscaler_vk.dll` from there next to `kyty_emulator.exe`, as before: those come first. Only DLLs signed by
-AMD are loaded. FSR frame generation takes the place of DLSS frame generation. With these DLLs a Radeon RX 9000 card gets
-FSR 4 frame generation, and with the upscaler set to "FSR 4", RX 7000 and 9000 cards (RX 6000 too) get FSR 4 upscaling;
-other cards get FSR 3.1. "FSR 3" beside it is always the one built in (`-Set KYTY_FSR_RUNTIME=0`). FSR 4 needs a
-current AMD driver: with Adrenalin 26.9.2 an RX 9070 showed a black 3D image with FSR 4 upscaling and black generated
+the launcher's "FSR SDK folder" on the Graphics page. That copies `amd_fidelityfx_loader_vk.dll`,
+`amd_fidelityfx_framegeneration_vk.dll` and `amd_fidelityfx_upscaler_vk.dll` from its `Kits\FidelityFX\signedbin` next to
+`kyty_emulator.exe`, where the emulator and earlier launchers look for them; copying them there by hand does the same. A
+file already there is not replaced, and only DLLs signed by AMD are used. FSR frame generation takes the place of DLSS
+frame generation. With these DLLs a Radeon RX 9000 card gets FSR 4 frame generation, and with the upscaler set to
+"FSR 4", RX 7000 and 9000 cards (RX 6000 too) get FSR 4 upscaling; other cards get FSR 3.1. "FSR 3" beside it is always
+the one built in (`-Set KYTY_FSR_RUNTIME=0`). FSR 4 needs a current AMD driver: with Adrenalin 26.9.2 an RX 9070 showed a black 3D image with FSR 4 upscaling and black generated
 frames with FSR 4 frame generation, and a driver update fixed both (issue #271; AMD's SDK 2.4 names 26.10.1). The older
 `amd_fidelityfx_vk.dll` of the FidelityFX SDK 1.1.4 (FSR 3.1 frame generation) still works as well. With OptiScaler
 these files need a different setup: https://github.com/DevList1454/KytyPS5/blob/weave-base/docs/OPTISCALER.md

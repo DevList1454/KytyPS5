@@ -259,8 +259,22 @@ partial class MainWindow {
 		if (noteScroll.ScrollableHeight > 0 && height > 600) yield return "the note needs to scroll by " + noteScroll.ScrollableHeight;
 	}
 
-	// A controller's buttons: a list opened, moved in, chosen from and left; a switch; the reset; the pages; its button row.
+	// The controller's test again where another window came to the front meanwhile: the launcher then rightly takes no button.
 	internal List<string> TestController() {
+		for (int run = 0; run < 5; run++) {
+			var gone = false;
+			EventHandler left = (s, e) => gone = true;
+			Activate();
+			Deactivated += left;
+			var wrong = TestButtons();
+			Deactivated -= left;
+			if (!gone && IsActive) return wrong;
+		}
+		return new List<string> { "the window does not stay in front: run it again" };
+	}
+
+	// A controller's buttons: a list opened, moved in, chosen from and left; a switch; the reset; the pages; its button row.
+	List<string> TestButtons() {
 		var wrong = new List<string>();
 		Action<bool, string> check = (right, what) => { if (!right) wrong.Add("controller: " + what); };
 		var kept = S.Copy();
@@ -274,7 +288,6 @@ partial class MainWindow {
 			UpdateLayout();
 			System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
 		};
-		if (!IsActive) return new List<string> { "the window is not in front: run it again" };
 		var box = Stops(rows.First(r => r.Item == item).Frame).First() as ComboBox;
 		pad("ok");
 		check(box.IsDropDownOpen, "A does not open the list");

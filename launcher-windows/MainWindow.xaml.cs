@@ -297,8 +297,8 @@ partial class MainWindow : Window {
 		switch (act) {
 			case "streamline.download": Open("https://github.com/NVIDIA-RTX/Streamline/releases"); break;
 			case "fsr.download": Open("https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0"); break;
-			case "streamline.choose": ChooseFolder("dialog.streamline", S.Str("streamline"), context.UseStreamlineFolder, "dialog.streamlineBad"); break;
-			case "fsr.choose": ChooseFolder("dialog.fsr", S.Str("fsr_dir"), context.UseFsrFolder, "dialog.fsrBad"); break;
+			case "streamline.choose": ChooseFolder("dialog.streamline", S.Str("streamline"), context.UseStreamlineFolder); break;
+			case "fsr.choose": ChooseFolder("dialog.fsr", "", context.UseFsrFolder); break;
 			case "keys":
 				try {
 					SaveNow();
@@ -317,11 +317,18 @@ partial class MainWindow : Window {
 		}
 	}
 
-	void ChooseFolder(string title, string current, Func<string, bool> use, string bad) {
+	void ChooseFolder(string title, string current, Func<string, string> use) {
 		var dir = FolderPicker.Pick(this, T(title), current);
 		if (dir == null) return;
-		if (!use(dir)) {
-			Notice.Show(this, T(bad));
+		string problem;
+		Mouse.OverrideCursor = Cursors.Wait;
+		try {
+			problem = use(dir);
+		} finally {
+			Mouse.OverrideCursor = null;
+		}
+		if (problem != null) {
+			Notice.Show(this, problem);
 			return;
 		}
 		SaveSoon();
