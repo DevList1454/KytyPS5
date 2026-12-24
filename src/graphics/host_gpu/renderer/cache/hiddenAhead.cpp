@@ -1569,7 +1569,10 @@ bool HiddenAhead::TakeOne() {
 	Common::SlotId id {};
 	offer.piece->early.store(true, std::memory_order_relaxed); // (before it is taken: GiveBack may end it at once)
 	if (!offer.image) {
-		if (m_buffers.Untouched(*offer.piece)) id = m_resources.GetBufferCache().AheadTake(*this, offer.piece->begin, offer.piece->Size());
+		// (One the cache wouldn't have now, a page of the lighting's or of the hot constants in it, stays in the table for its first use.
+		// Taken and refused it was let go, and made again with the next choice, every 5 s for as long as the player stood there.)
+		if (auto& buffers = m_resources.GetBufferCache(); m_buffers.Untouched(*offer.piece) && buffers.AheadWanted(offer.piece->begin, offer.piece->end))
+			id = buffers.AheadTake(*this, offer.piece->begin, offer.piece->Size());
 	} else if (m_images.Untouched(*offer.piece)) {
 		auto&                  cache = m_resources.GetTextureCache();
 		const std::scoped_lock lock {cache.m_lock};
@@ -1633,6 +1636,11 @@ BufferId BufferCache::NewBuffer(uint64_t vaddr, uint64_t size) {
 	return CreateBuffer(vaddr, size);
 }
 
+// Whether a run made ahead can be a buffer of this cache now.
+bool BufferCache::AheadWanted(uint64_t begin, uint64_t end) {
+	return !LightAheadTaken(begin, end) && LightAheadCheck(begin, end - begin, m_gc_tick) == LightAhead::Refusal::Count;
+}
+
 BufferId BufferCache::AheadTake(HiddenAhead& ahead, uint64_t vaddr, uint64_t size) {
 	auto& table = ahead.Buffers();
 	if (!table.MayHold(vaddr, size)) return {};
@@ -1646,8 +1654,7 @@ BufferId BufferCache::AheadTake(HiddenAhead& ahead, uint64_t vaddr, uint64_t siz
 	if (answer == Answer::Taken) {
 		auto& run = static_cast<HiddenAhead::Run&>(*piece);
 		// (As KYTY_LIGHT_AHEAD asks of a buffer it is about to make, now that this one is to be registered.)
-		if (LightAheadTaken(run.begin, run.end) ||
-		    LightAheadCheck(run.begin, run.Size(), m_gc_tick) != LightAhead::Refusal::Count) {
+		if (!AheadWanted(run.begin, run.end)) {
 			table.CancelTake(run);
 			answer = Answer::Refused;
 		} else {
