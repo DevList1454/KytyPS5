@@ -127,6 +127,11 @@ struct ImageResource {
 	static constexpr uint32_t RuntimeIndirectSearch = UINT32_MAX;
 	// max_array_index when no bound of an array image's layer coordinate was shown.
 	static constexpr uint32_t NoArrayIndexBound = UINT32_MAX;
+	// max_array_index of an image a compute program declares as a volume and reads in one way alone, by samples at level zero:
+	// of a volume one slice deep each gives the texel a 2D texture's would, bit for bit, whatever the third coordinate, unless
+	// the sampler has a border there (KYTY_FLAT_VOLUMES: ShowFlatVolumes). Below NoArrayIndexBound, which any other use of the
+	// image leaves (the largest of its uses'), and past any texture's layers: no bound to a view of it.
+	static constexpr uint32_t LevelZeroVolume = UINT32_MAX - 1u;
 
 	uint32_t                      source            = 0;
 	uint32_t                      first_use_pc      = 0;
@@ -148,7 +153,7 @@ struct ImageResource {
 	uint32_t                      indirect_search_iterations = 0;
 	// A sampled array image's largest layer the shader can read, counted from the view's base layer (ResourceTracking:
 	// every sample and gather of it takes its layer coordinate from values of a known range). Its view needs no layer
-	// past it (descriptors.cpp TextureViewInfo).
+	// past it (descriptors.cpp TextureViewInfo). A volume's: LevelZeroVolume, or no bound.
 	uint32_t                      max_array_index = NoArrayIndexBound;
 	std::vector<uint32_t>         indirect_resources;
 

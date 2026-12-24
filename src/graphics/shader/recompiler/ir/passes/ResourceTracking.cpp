@@ -1555,6 +1555,21 @@ private:
 		return static_cast<uint32_t>(std::floor(bound + 0.5));
 	}
 
+	// What a use of an image leaves in ImageResource::max_array_index. (Its own function: Collect keeps its PGO profile.)
+	uint32_t ReadBound(const Inst& inst, const MemoryInfo& memory, ValueOpcode op) {
+		return memory.image_dimension == Decoder::ImageDimension::Dim3D ? VolumeReads(memory, op) : ArrayIndexBound(inst, memory, op);
+	}
+
+	// Of an image declared as a volume: LevelZeroVolume of a compute program's plain sample at level zero, no bound of any
+	// other. (A sample whose level the code gives isn't one: translated for a 2D texture it takes the third coordinate for the
+	// level, the address laid out by the texture bound. Nor is a load by texel numbers: past the first slice it reads zero.)
+	[[nodiscard]] uint32_t VolumeReads(const MemoryInfo& memory, ValueOpcode op) const {
+		return m_program.stage == ShaderType::Compute && op == ValueOpcode::ImageSampleRaw && !memory.image_cube &&
+		               memory.image_sample_flags == Decoder::ImageSampleFlagLevelZero
+		           ? ImageResource::LevelZeroVolume
+		           : ImageResource::NoArrayIndexBound;
+	}
+
 	// The lanes an image operation's result is kept for: every component of it taken out and written to a register by
 	// a select on one condition (the exec mask the translator gives the operation's destination registers), that
 	// condition. None (an empty value: every lane) when a use is anything else or the conditions differ.
@@ -2014,7 +2029,7 @@ private:
 		} else {
 			GetHandle(inst.Arg(0), ValueOpcode::GetImageResource, 8, flags.pc, handle, source);
 		}
-		resource = AddImage(source, memory, op, flags.pc, ArrayIndexBound(inst, memory, op));
+		resource = AddImage(source, memory, op, flags.pc, ReadBound(inst, memory, op));
 		if (resource == UINT32_MAX) {
 			Fail(flags.pc, "image resource limit exceeded");
 		}
