@@ -2945,7 +2945,7 @@ struct PipelineCache::ProgramCache {
 				else if (p.recorded_inputs != 0) p.ReportRecorded(false);
 			}
 			IndexPrograms(p);
-			if (flat_asked_count.load(std::memory_order_relaxed) != 0) p.flat_asked.store(true, std::memory_order_relaxed); // (before this list was)
+			if (flat_asked_news.load(std::memory_order_relaxed)) p.flat_asked.store(true, std::memory_order_relaxed); // (asked for before this list was made)
 			p.ready.store(true, std::memory_order_release);
 			AheadNew();
 			// (Nothing spins while it translates beside the weave, until the "all" line: spin-gate.h's Quiet.)
@@ -4834,23 +4834,28 @@ struct PipelineCache::ProgramCache {
 	}
 
 	// (KYTY_PREFETCH_FLAT_LATER) The flat forms this PC's play asked for though their programs' plans say that a small flat texture is
-	// shown there as a volume: a larger one was bound, or a sampler with a border. Kept beside the recording, a digest (FormDigest) a
-	// line: the recording alone can't tell them from those recorded before KYTY_FLAT_VOLUMES, which nobody asks for any more. They never
-	// wait: each is late once at most, not at every new build's first start. (Those of earlier sessions: read-only once loaded.)
+	// shown there as a volume: the rule refused what was bound (a larger one, say, or a sampler with a border: flatVolumes.cpp has them
+	// all). Kept beside the recording, a digest (FormDigest) a line: the recording alone can't tell them from those recorded before
+	// KYTY_FLAT_VOLUMES, which nobody asks for any more. They never wait: each is late once, not at every new build's first start.
+	// (Those of earlier sessions: read-only once loaded.)
 	static constexpr size_t      MostFlatAsked = 65536;
 	std::unordered_set<uint64_t> flat_asked_before;
 	std::unordered_set<uint64_t> flat_asked_now; // (this session's, told or not before: under the cache's m_mutex)
 	std::atomic<size_t>          flat_asked_count {0};
+	std::atomic<bool>            flat_asked_news {false}; // (one of them no earlier session had: the list doesn't know it)
 	std::filesystem::path        flat_asked_path;
 	static std::filesystem::path FlatAskedPath(std::filesystem::path recording) {
 		recording += ".flat";
 		return recording;
 	}
 	static void AppendFlatAsked(const std::filesystem::path& path, std::span<const uint64_t> digests) {
-		std::error_code error;
+		static std::mutex     one; // (several workers append: on Windows the end is sought first, then written at)
+		const std::lock_guard lock(one);
+		std::error_code       error;
 		if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), error);
 		std::ofstream file(path, std::ios::binary | std::ios::app);
 		for (const auto digest: digests) file << fmt::format("{:016x}\n", digest);
+		if (!file.flush()) PipelineCacheLog("Shader warmup: {} flat forms play asked for can't be noted in {}", digests.size(), Common::PathToString(path));
 	}
 	void LoadFlatAsked(const std::filesystem::path& recording, const std::filesystem::path& adopted) {
 		flat_asked_path = FlatAskedPath(recording);
@@ -4867,7 +4872,8 @@ struct PipelineCache::ProgramCache {
 		if (!flat_asked_before.empty())
 			PipelineCacheLog("Shader warmup: {} flat forms this PC's play asks for still, by earlier sessions: they never wait", flat_asked_before.size());
 	}
-	// A lookup met a form for the first time (Get, where it is recorded): remembered if it is such a one.
+	// A lookup made a form's permutation (Get, where it is recorded; one the warmup made was asked for before): remembered if it is such
+	// a one, unless the rule is off by now (flat_volumes set to 0 in the running game, speculation mode 4): all are asked for then.
 	void NoteFlatAsked(const ProgramKey& key, const ShaderRecompiler::IR::ResourcePlan& plan,
 	                   const ShaderRecompiler::IR::ResourceSpecialization& specialization) {
 		if (key.stage != ShaderType::Compute || plan.flat_volumes == 0 || !VolumeForms::FlatLater()) return;
@@ -4880,8 +4886,10 @@ struct PipelineCache::ProgramCache {
 		const auto digest = flat ? FormDigest(key, specialization) : 0;
 		if (!flat || flat_asked_now.size() >= MostFlatAsked || !flat_asked_now.insert(digest).second) return;
 		flat_asked_count.fetch_add(1, std::memory_order_relaxed);
+		if (flat_asked_before.contains(digest)) return; // (it had its place in the list: it says nothing of those that wait)
+		flat_asked_news.store(true, std::memory_order_relaxed);
 		if (auto* const live = prefetch_live.load(std::memory_order_acquire); live != nullptr) live->FlatAsked();
-		if (flat_asked_path.empty() || flat_asked_before.contains(digest)) return;
+		if (flat_asked_path.empty() || TextureCache::FlatVolumes() == nullptr || ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4) return;
 		push_job([path = flat_asked_path, digest] { AppendFlatAsked(path, std::span(&digest, 1)); }, true);
 	}
 
