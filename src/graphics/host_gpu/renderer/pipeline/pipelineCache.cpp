@@ -1527,7 +1527,7 @@ struct PipelineCache::ProgramCache {
 			// that play asks for it still.
 			bool              later = false;
 			std::atomic<bool> waits {false};
-			uint32_t          passed_at = UINT32_MAX; // (under follow_mutex: the least distance it was passed over at)
+			uint32_t          passed_by = 0, passed_at = 0; // (under follow_mutex: the newest window that passed it over, 0 none; how far on)
 			uint32_t push_cursor = 0;
 			uint64_t form        = 0;
 			Program* program     = nullptr;
@@ -1689,31 +1689,38 @@ struct PipelineCache::ProgramCache {
 					const auto next = nearest.front();
 					std::pop_heap(nearest.begin(), nearest.end(), Further {});
 					nearest.pop_back();
-					if (used[next.place] != 0) continue; // (a window opened there since)
-					if (!next.alone) PushPlace({next.distance + 1, next.opened, next.place + 1});
+					if (!next.alone) {
+						if (used[next.place] != 0) continue; // (a window opened there since)
+						PushPlace({next.distance + 1, next.opened, next.place + 1});
+					}
 					auto* group = by_record[next.place];
 					if (group == nullptr || group->state.load(std::memory_order_relaxed) != Pending) continue;
 					if (!Waits(*group)) return group;
-					if (next.distance >= group->passed_at) continue;
+					if (next.opened <= group->passed_by) continue;
+					if (group->passed_by == 0) passed.push_back(next.place);
+					group->passed_by = next.opened;
 					group->passed_at = next.distance;
-					passed.push_back({next.distance, next.opened, next.place, true});
 				}
 			}
 		}
 		// (KYTY_PREFETCH_FLAT_LATER) Whether what follows play passes `group` over. None once play did ask for one its program's plan
 		// said it wouldn't (Claim, NoteFlatAsked): where the game binds larger flat textures, or a sampler with a border, those near it
-		// are made ahead as they were before, and so are those near play it had passed over by then (`passed`, under follow_mutex).
+		// are made ahead as they were before, and so are those the last PassedWindows windows had passed over by then (`passed`, their
+		// places, each group once, under follow_mutex). What older ones did is no longer near play: NextFlat's.
 		bool Waits(const Group& group) const {
 			return group.waits.load(std::memory_order_relaxed) && !flat_asked.load(std::memory_order_relaxed);
 		}
-		std::vector<NextPlace> passed;
+		static constexpr uint32_t PassedWindows = 64;
+		std::vector<uint32_t>     passed;
 		void FlatAsked() {
 			if (flat_asked.exchange(true, std::memory_order_relaxed)) return;
 			{
 				std::lock_guard lock(follow_mutex); // (one passing a group over holds it: it is in `passed` by now, or its next look sees the flag)
-				nearest.insert(nearest.end(), passed.begin(), passed.end());
+				for (const auto place: passed)
+					if (const auto* const group = by_record[place]; group->passed_by + PassedWindows > opened)
+						nearest.push_back({group->passed_at, group->passed_by, place, true});
 				std::make_heap(nearest.begin(), nearest.end(), Further {});
-				std::vector<NextPlace>().swap(passed);
+				std::vector<uint32_t>().swap(passed);
 				generation++;
 			}
 			follow_cv.notify_all();
