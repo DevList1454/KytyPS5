@@ -1706,11 +1706,12 @@ struct PipelineCache::ProgramCache {
 		// (KYTY_PREFETCH_FLAT_LATER) Whether what follows play passes `group` over. None once play did ask for one its program's plan
 		// said it wouldn't (Claim, NoteFlatAsked): where the game binds larger flat textures, or a sampler with a border, those near it
 		// are made ahead as they were before, and so are those the last PassedWindows windows had passed over by then (`passed`, their
-		// places, each group once, under follow_mutex). What older ones did is no longer near play: NextFlat's.
+		// places, each group once, under follow_mutex), the nearest first. What older ones did is NextFlat's. (As many as a level's entry
+		// opens: some 600 forms new to play in 0.6 s, 236 of them in 0.1, KytyPS5 v3 S412.)
 		bool Waits(const Group& group) const {
 			return group.waits.load(std::memory_order_relaxed) && !flat_asked.load(std::memory_order_relaxed);
 		}
-		static constexpr uint32_t PassedWindows = 64;
+		static constexpr uint32_t PassedWindows = 512;
 		std::vector<uint32_t>     passed;
 		void FlatAsked() {
 			if (flat_asked.exchange(true, std::memory_order_relaxed)) return;
@@ -4867,7 +4868,7 @@ struct PipelineCache::ProgramCache {
 		for (const auto digest: digests) file << fmt::format("{:016x}\n", digest);
 		static bool said = false;
 		if (!file.flush() && !std::exchange(said, true))
-			PipelineCacheLog("Shader warmup: the flat forms play asks for can't be noted in {}: they come late again on a new build", Common::PathToString(path));
+			PipelineCacheLog("Shader warmup: a flat form play asked for couldn't be noted in {}: it comes late again on a new build", Common::PathToString(path));
 	}
 	void LoadFlatAsked(const std::filesystem::path& recording, const std::filesystem::path& adopted) {
 		flat_asked_path = FlatAskedPath(recording);
@@ -6169,7 +6170,7 @@ void PipelineCache::ReportSession() {
 			PipelineCacheLog("Shader prefetch: of {} recorded flat forms to come after all other recorded ones {} were made at once and {} translated by "
 			                 "the game{}",
 			                 prefetch->flat_later, prefetch->flat_at_once.load(), prefetch->flat_by_game.load(),
-			                 prefetch->flat_asked.load() ? ", which had those near it made next, the others behind the recorded ones" : "");
+			                 prefetch->flat_asked.load() ? "; play has asked for one: those near it come next, the others behind the recorded ones" : "");
 	}
 	PipelineCacheLog("Pipelines compiled unoptimized first: {}, replaced by their optimized build: {}",
 	                 m_unoptimized_builds, m_replaced_pipelines.size());
