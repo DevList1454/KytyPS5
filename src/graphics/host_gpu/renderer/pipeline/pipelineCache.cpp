@@ -1526,6 +1526,7 @@ struct PipelineCache::ProgramCache {
 			// follows play passes it over (Nearest): no more once it is known that play asks for it still.
 			bool              later = false;
 			std::atomic<bool> waits {false};
+			uint32_t          passed_at = UINT32_MAX; // (under follow_mutex: the least distance it was passed over at)
 			uint32_t push_cursor = 0;
 			uint64_t form        = 0;
 			Program* program     = nullptr;
@@ -1624,6 +1625,7 @@ struct PipelineCache::ProgramCache {
 		// it meets is made by then). None is dropped.
 		struct NextPlace {
 			uint32_t distance = 0, opened = 0, place = 0;
+			bool     alone    = false; // (one passed over that comes up again, FlatAsked: its window is past it)
 		};
 		struct Further {
 			bool operator()(const NextPlace& a, const NextPlace& b) const {
@@ -1687,17 +1689,33 @@ struct PipelineCache::ProgramCache {
 					std::pop_heap(nearest.begin(), nearest.end(), Further {});
 					nearest.pop_back();
 					if (used[next.place] != 0) continue; // (a window opened there since)
-					PushPlace({next.distance + 1, next.opened, next.place + 1});
+					if (!next.alone) PushPlace({next.distance + 1, next.opened, next.place + 1});
 					auto* group = by_record[next.place];
-					if (group != nullptr && group->state.load(std::memory_order_relaxed) == Pending && !Waits(*group)) return group;
+					if (group == nullptr || group->state.load(std::memory_order_relaxed) != Pending) continue;
+					if (!Waits(*group)) return group;
+					if (next.distance >= group->passed_at) continue;
+					group->passed_at = next.distance;
+					passed.push_back({next.distance, next.opened, next.place, true});
 				}
 			}
 		}
 		// (KYTY_PREFETCH_FLAT_LATER) Whether what follows play passes `group` over. None once play did ask for one its program's plan
 		// said it wouldn't (Claim, NoteFlatAsked): where the game binds larger flat textures, or a sampler with a border, those near it
-		// are made ahead as they were before.
+		// are made ahead as they were before, and so are those near play it had passed over by then (`passed`, under follow_mutex).
 		bool Waits(const Group& group) const {
 			return group.waits.load(std::memory_order_relaxed) && !flat_asked.load(std::memory_order_relaxed);
+		}
+		std::vector<NextPlace> passed;
+		void FlatAsked() {
+			if (flat_asked.exchange(true, std::memory_order_relaxed)) return;
+			{
+				std::lock_guard lock(follow_mutex); // (one passing a group over holds it: it is in `passed` by now, or its next look sees the flag)
+				nearest.insert(nearest.end(), passed.begin(), passed.end());
+				std::make_heap(nearest.begin(), nearest.end(), Further {});
+				std::vector<NextPlace>().swap(passed);
+				generation++;
+			}
+			follow_cv.notify_all();
 		}
 		std::atomic<bool>   flat_asked {false};
 		size_t              flat_later = 0; // (how many: the list's last)
@@ -1822,7 +1840,7 @@ struct PipelineCache::ProgramCache {
 			if (piece.later) flat_by_game.fetch_add(1, std::memory_order_relaxed);
 			else NoteRecorded(recorded_by_game, false);
 			if (Told(program, shown)) AskFlat(program);
-			else if (piece.later && (program.flat & ~shown) == 0) flat_asked.store(true, std::memory_order_relaxed);
+			else if (piece.later && (program.flat & ~shown) == 0) FlatAsked();
 			return true;
 		}
 		// The recorded input's group of `program` that makes `form` at push data start `cursor`; else one that makes it at
@@ -4862,7 +4880,7 @@ struct PipelineCache::ProgramCache {
 		const auto digest = flat ? FormDigest(key, specialization) : 0;
 		if (!flat || flat_asked_now.size() >= MostFlatAsked || !flat_asked_now.insert(digest).second) return;
 		flat_asked_count.fetch_add(1, std::memory_order_relaxed);
-		if (auto* const live = prefetch_live.load(std::memory_order_acquire); live != nullptr) live->flat_asked.store(true, std::memory_order_relaxed);
+		if (auto* const live = prefetch_live.load(std::memory_order_acquire); live != nullptr) live->FlatAsked();
 		if (flat_asked_path.empty() || flat_asked_before.contains(digest)) return;
 		push_job([path = flat_asked_path, digest] { AppendFlatAsked(path, std::span(&digest, 1)); }, true);
 	}
