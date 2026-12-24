@@ -149,22 +149,42 @@ Common::VirtualMemory::Mode ToMemoryMode(uint32_t protection) {
 	}
 }
 
+// A page region's lock asked for past SpinGuard's short spin, the `spins`th time. KYTY_PAGE_PATIENCE (page_patience, 200 with the
+// weave, 0 without: at once; live): for so many microseconds the waiter goes on asking, then it gives its processor away. It
+// nearly always has the memory region's lock in its hand here, and a write fault the table of mapped memory too, which others
+// and the GPU thread wait for: given away, the processor came back 1.3 ms later in a recording (KytyPS5 v3 S408, S414), where a
+// holder needs some microseconds for its protections. Past 200 us the holder itself has most likely lost its processor. (Asked
+// some four times a second in that recording: at most 1 ms of one processor a second. The clock is read here alone.)
+[[gnu::noinline]] void AskOn(uint32_t spins) noexcept {
+	static auto&                                       patience = LiveSwitch::FindBase("page_patience");
+	thread_local std::chrono::steady_clock::time_point since {};
+	if (const auto us = patience.load(std::memory_order_relaxed); us > 0) {
+		const auto now = std::chrono::steady_clock::now();
+		if (spins == 512) since = now; // (the first time for this lock)
+		if (now - since < std::chrono::microseconds(us)) {
+			for (int i = 0; i < 16; ++i) _mm_pause();
+			return;
+		}
+	}
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	SwitchToThread();
+#else
+	sched_yield();
+#endif
+}
+
 class SpinGuard final {
 public:
 	explicit SpinGuard(std::atomic_flag& lock): m_lock(lock) {
 		// Owners call VirtualProtect inside: past a short spin a waiter yields its CPU instead
-		// of competing with a descheduled owner (see TrackingSpinLock).
+		// of competing with a descheduled owner (see TrackingSpinLock), after some patience (AskOn).
 		uint32_t spins = 0;
 		while (m_lock.test_and_set(std::memory_order_acquire)) {
 			do {
 				if (++spins < 512) {
 					_mm_pause();
 				} else {
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-					SwitchToThread();
-#else
-					sched_yield();
-#endif
+					AskOn(spins);
 				}
 			} while (m_lock.test(std::memory_order_relaxed));
 		}
