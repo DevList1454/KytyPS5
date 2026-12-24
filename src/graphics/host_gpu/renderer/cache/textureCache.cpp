@@ -399,6 +399,7 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
 	m_image_granules.assign((ImageGranuleSpace >> ImageGranuleBits) / 64, 0);
 	(void)BlockClassOverlapReplaceOn(); // (its start-up line)
 	s_levels_current             = &LiveSwitch::FindBase("levels_current");
+	s_flat_volumes               = this;
 	g_report_cache               = this;
 	LiveCounters::g_image_report = [](const char* path) {
 		if (g_report_cache != nullptr) g_report_cache->WriteReport(path);
@@ -503,6 +504,7 @@ TextureCache::~TextureCache() {
 	for (auto& restore: m_offload_restores) (void)restore.release();
 	LiveCounters::g_image_report = nullptr;
 	g_report_cache               = nullptr;
+	s_flat_volumes               = nullptr;
 	m_slot_images.ForEach([&](ImageId id, const Image& image) {
 		if (image.registered) {
 			UnregisterImage(id);
@@ -1974,6 +1976,8 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 	    current_frame - std::min(current_frame, cached.frame_accessed_last) > NumFramesBeforeRemoval;
 
 	if (requested.data.address == cached.info.data.address) {
+		if ((requested.type == Prospero::ImageType::kFlatVolume) != (cached.info.type == Prospero::ImageType::kFlatVolume))
+			return BesideFlatVolume(requested, binding, cached_id, merged_id);
 		const uint32_t requested_block = requested.bytes_per_block * requested.samples;
 		const uint32_t cached_block    = cached.info.bytes_per_block * cached.info.samples;
 		if (requested.BlockExtent() != cached.info.BlockExtent() ||
@@ -3931,6 +3935,7 @@ ImageId TextureCache::ResolveOverlapReadOnly(ImageDesc& desc, bool exact_format,
 		const auto& requested      = merged ? m_slot_images[merged].info : desc.info;
 		const bool  safe_to_delete = frame - std::min(frame, cached.frame_accessed_last) > NumFramesBeforeRemoval;
 		if (requested.data.address == cached.info.data.address) {
+			if ((requested.type == Prospero::ImageType::kFlatVolume) != (cached.info.type == Prospero::ImageType::kFlatVolume)) return {};
 			if (requested.BlockExtent() != cached.info.BlockExtent() ||
 			    requested.bytes_per_block * requested.samples != cached.info.bytes_per_block * cached.info.samples) {
 				if (safe_to_delete) return {};
@@ -6606,6 +6611,7 @@ void TextureCache::RunGarbageCollector() {
 		RetireImage(item.second.id);
 		return true;
 	});
+	KeepFlatVolumes();
 	RetireStaleImages(tick);
 	// (KYTY_BLOCK_CLASS_OVERLAP_REPLACE: past its first 32 lines, the replacements since the last, every 60 flips.)
 	if (m_block_class_replaced != m_block_class_logged && tick >= m_block_class_tick + 60) {

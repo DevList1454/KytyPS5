@@ -104,7 +104,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"table_needed_only", 1}, {"light_ahead", 1},         {"file_follow_loads", 1},
     {"fault_note_log", 1},    {"bda_span_cap", 4096},     {"args_backing", 1},
     {"hidden_ahead", 1},      {"plan_ahead", 1},          {"pipeline_ahead", 1},
-    {"levels_current", 1},
+    {"levels_current", 1},    {"flat_volumes", 1},
     {"shared_page_reads", 1},
 };
 

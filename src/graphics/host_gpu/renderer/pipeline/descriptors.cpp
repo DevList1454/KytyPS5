@@ -866,6 +866,7 @@ TextureBinding RenderExecutor::ResolveTextureUncached(
     const ShaderRecompiler::IR::ImageResource& resource,
     const ShaderRecompiler::IR::DescriptorValue& value) {
 	auto descriptor = DecodeNativeDescriptor<ShaderTextureResource>(value);
+	const bool flat_volume = TextureCache::TakeFlatVolumeMark(descriptor); // (the T# as the game has it from here on)
 	const bool storage = resource.written;
 	if (storage) {
 		ValidateStorageImageResource(resource);
@@ -1067,7 +1068,7 @@ TextureBinding RenderExecutor::ResolveTextureUncached(
 	desc.info.data         = {address, size.size};
 	desc.info.pixel_format = pixel_format;
 	desc.info.guest_format = format;
-	desc.info.type         = TextureBaseType(type);
+	desc.info.type         = TextureCache::FlatVolumeType(TextureBaseType(type), flat_volume);
 	desc.info.extent       = {width, height, volume ? depth : 1u};
 	desc.info.resources    = {levels, image_layers};
 	desc.info.pitch        = pitch;

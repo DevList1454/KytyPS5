@@ -300,6 +300,9 @@ enum class ImageType : uint32_t {
 	kColor2DArray     = 13,
 	kColor2DMsaa      = 14,
 	kColor2DMsaaArray = 15,
+	// No descriptor has it. An image's (ImageInfo::type): a small 2D texture's texels, laid out in memory as that texture's, on
+	// the card a volume one slice deep (KYTY_FLAT_VOLUMES: cache/flatVolumes.cpp).
+	kFlatVolume = 2,
 };
 
 enum class DescriptorKind : uint32_t {

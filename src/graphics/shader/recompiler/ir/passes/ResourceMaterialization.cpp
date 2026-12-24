@@ -1998,6 +1998,7 @@ ResourcePlan ExtractResourcePlan(const Program& program, bool linear) {
 		}
 	}
 	CompactPlanMemoryInfo(plan);
+	plan.flat_volumes = LevelZeroVolumes(plan);
 	if (linear) BuildLinearSrtPlan(plan);
 	return plan;
 }
@@ -2025,6 +2026,68 @@ void CompactPlanMemoryInfo(ResourcePlan& plan) {
 	PlanVector<MemoryInfo>().swap(plan.memory_info);
 }
 
+uint64_t LevelZeroVolumes(const ResourcePlan& plan) {
+	const auto& images = plan.info.images;
+	uint64_t    mask   = 0;
+	for (size_t index = 0; index < images.size() && index < 64u; index++) {
+		const auto& image  = images[index];
+		const auto* source = Source(plan, image.source);
+		if (image.max_array_index != ImageResource::LevelZeroVolume || image.dimension != Decoder::ImageDimension::Dim3D ||
+		    image.resource_class != ImageResourceClass::Sampled || image.written || image.atomic || image.depth_compare ||
+		    image.cube || image.r128 || image.indirect_root != ImageResource::NoIndirectImage || source == nullptr ||
+		    source->indirect_image.has_value() ||
+		    std::ranges::any_of(images, [&](const ImageResource& other) {
+			    return other.source == image.source && other.resource_class != ImageResourceClass::Sampled;
+		    }))
+			continue;
+		mask |= uint64_t {1} << index;
+	}
+	return mask;
+}
+
+// Whether every sampler image `index` is read with gives a volume's one slice whatever the third coordinate: any address mode
+// but a border's, which a coordinate out of the slice meets. (Coordinates in texels take no volume.)
+static bool ThirdAxisHolds(const ResourcePlan& program, const ResourceSnapshot& resources, uint32_t index) {
+	for (const auto& pair: program.info.sampled_pairs) {
+		if (pair.image != index) continue;
+		if (pair.sampler >= resources.samplers.size()) return false;
+		const auto word  = resources.samplers[pair.sampler].dwords[0];
+		const auto third = static_cast<Prospero::SamplerClampMode>((word >> 6u) & 7u);
+		if (third == Prospero::SamplerClampMode::kClampHalfBorder || third == Prospero::SamplerClampMode::kClampBorder ||
+		    ((word >> 15u) & 1u) != 0u)
+			return false;
+	}
+	return true;
+}
+
+// Whether the program stores through a T# of `image`'s memory.
+static bool StoredBeside(const ResourcePlan& program, const ResourceSnapshot& resources, const DescriptorValue& image) {
+	for (size_t other = 0; other < program.info.images.size() && other < resources.images.size(); other++) {
+		const auto& value = resources.images[other];
+		if (program.info.images[other].resource_class != ImageResourceClass::Sampled && value.dwords[0] == image.dwords[0] &&
+		    ((value.dwords[1] ^ image.dwords[1]) & 0xffu) == 0u)
+			return true;
+	}
+	return false;
+}
+
+// KYTY_FLAT_VOLUMES: the 2D textures bound where the program declares a volume that `runtime` shows as volumes: their T#s changed
+// to a volume's of one slice, and marked. (Its own function, called always: MaterializeResources keeps its PGO profile.)
+static void ShowFlatVolumes(const ResourcePlan& program, const SrtRuntime& runtime, ResourceSnapshot& resources) {
+	if (program.flat_volumes == 0u || runtime.flat_texture == nullptr) return;
+	for (uint64_t left = program.flat_volumes; left != 0u; left &= left - 1u) {
+		const auto index = static_cast<uint32_t>(std::countr_zero(left));
+		if (index >= resources.images.size()) return;
+		auto& image = resources.images[index];
+		if (static_cast<Prospero::ImageType>(image.dwords[3] >> 28u) != Prospero::ImageType::kColor2D ||
+		    NullImageDescriptor(image) || !runtime.flat_texture(image) || !ThirdAxisHolds(program, resources, index) ||
+		    StoredBeside(program, resources, image))
+			continue;
+		image.dwords[3] = (image.dwords[3] & 0x0fffffffu) | static_cast<uint32_t>(Prospero::ImageType::kColor3D) << 28u;
+		image.dwords[7] = FlatVolumeMark;
+	}
+}
+
 bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime,
                           ResourceSnapshot& snapshot, ResourceSpecialization& specialization,
                           MaterializeReport* report, ResourceSpecializationGuard* shape_guard,
@@ -2037,6 +2100,7 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 	if (!MaterializeSnapshot(program, runtime, workspace, report)) {
 		return false;
 	}
+	ShowFlatVolumes(program, runtime, workspace.materialized.resources);
 	if (shape_guard != nullptr &&
 	    kyty_local_specialization_guard_mode.load(std::memory_order_relaxed) != 0) {
 		if (MatchesSpecializationGuard(program, workspace.materialized, *shape_guard)) {

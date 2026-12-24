@@ -12,6 +12,8 @@
 #include "graphics/host_gpu/renderer/image/blitHelper.h"
 #include "graphics/host_gpu/renderer/image/image.h"
 #include "graphics/host_gpu/renderer/image/tiler.h"
+#include "graphics/shader/recompiler/ir/ResourceSnapshot.h"
+#include "graphics/shader/shaderBindings.h"
 #include "speculation-state.h"
 
 #include <span>
@@ -43,6 +45,16 @@ public:
 	void WriteReport(const char* path);
 
 	enum class BindingType : uint8_t { Texture, Storage, RenderTarget, DepthTarget, VideoOut };
+
+	// KYTY_FLAT_VOLUMES (flatVolumes.cpp). FlatVolumes: what a materialization asks whether a 2D texture bound where a volume is
+	// declared is shown as one (SrtRuntime::flat_texture); null: off. TakeFlatVolumeMark: whether a T# is one shown so; it is then
+	// the 2D texture's again. FlatVolumeType: the type of the image it is given.
+	using FlatTexture = bool (*)(const ShaderRecompiler::IR::DescriptorValue& image);
+	[[nodiscard]] static FlatTexture         FlatVolumes();
+	[[nodiscard]] static bool                TakeFlatVolumeMark(ShaderTextureResource& texture);
+	[[nodiscard]] static Prospero::ImageType FlatVolumeType(Prospero::ImageType type, bool flat_volume) {
+		return flat_volume ? Prospero::ImageType::kFlatVolume : type;
+	}
 
 	struct ImageDesc {
 		ImageInfo     info;
@@ -526,6 +538,20 @@ private:
 	[[nodiscard]] static bool GuestTextureRequest(BindingType type, const ImageInfo& info);
 	void                      NoteGuestAlias(const ImageInfo& requested, Image& kept);
 	void                      FreeGuestAliases(ImageId written);
+	// (KYTY_FLAT_VOLUMES, flatVolumes.cpp) The small 2D textures shown as volumes: the T#'s words, the memory, the texture's own
+	// image and the copy's, and the resolution epoch at which nothing but textures the game made stood over that memory.
+	struct FlatVolume {
+		std::array<uint32_t, 5> words {};
+		uint64_t                address = 0, size = 0, epoch = 0;
+		ImageId                 flat, copy;
+	};
+	std::array<FlatVolume, 16>  m_flat_volumes;
+	uint32_t                    m_flat_volume_next = 0;
+	static inline TextureCache* s_flat_volumes     = nullptr; // (the cache asked)
+	static bool                 ShowsFlatVolume(const ShaderRecompiler::IR::DescriptorValue& image);
+	[[nodiscard]] bool          FlatVolumeHolds(FlatVolume& entry);
+	void                        KeepFlatVolumes();
+	[[nodiscard]] OverlapResult BesideFlatVolume(const ImageInfo& requested, BindingType binding, ImageId cached_id, ImageId merged_id);
 	void                      ParkImage(ImageId id);
 	[[nodiscard]] ImageId     TakeParkedImage(const ImageInfo& info);
 	void                      FreeImage(ImageId id, const char* site = "");

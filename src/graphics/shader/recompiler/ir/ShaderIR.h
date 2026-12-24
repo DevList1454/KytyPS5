@@ -823,6 +823,9 @@ struct ResourcePlan {
 	bool                                resource_tracking_complete = false;
 	ShaderInfo                          info;
 	UniformFillPlan                     uniform_fill;
+	// (KYTY_FLAT_VOLUMES) A bit an image: those a small 2D texture may be shown to as a volume (LevelZeroVolumes). Of an
+	// extracted plan, worked out from `info` as it is made or loaded.
+	uint64_t                            flat_volumes = 0;
 
 	// Whether the runtime reads' infos are plan_memory's (an extracted plan) rather than memory_info's (a program).
 	[[nodiscard]] bool UsesPlanMemory() const { return !plan_memory.empty() || memory_info.empty(); }

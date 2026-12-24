@@ -56,6 +56,7 @@ std::atomic<uint64_t> g_image_state_epoch {1};
 [[nodiscard]] vk::ImageType HostImageType(Prospero::ImageType type) {
 	switch (type) {
 		case Prospero::ImageType::kColor1D: return vk::ImageType::e1D;
+		case Prospero::ImageType::kFlatVolume:
 		case Prospero::ImageType::kColor3D: return vk::ImageType::e3D;
 		case Prospero::ImageType::kColor2D: return vk::ImageType::e2D;
 		default: EXIT("non-base image type: %u\n", static_cast<uint32_t>(type));
@@ -72,7 +73,7 @@ std::atomic<uint64_t> g_image_state_epoch {1};
 			flags |= vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
 		}
 	}
-	if (info.IsVolume()) {
+	if (info.IsVolume() || info.type == Prospero::ImageType::kFlatVolume) {
 		flags |= vk::ImageCreateFlagBits::e2DArrayCompatible;
 	}
 	return flags;
@@ -1039,6 +1040,11 @@ void Validate(const ImageInfo& info) {
 		case Prospero::ImageType::kColor2D:
 			if (info.extent.depth != 1) {
 				EXIT("invalid 2D image shape\n");
+			}
+			break;
+		case Prospero::ImageType::kFlatVolume:
+			if (info.extent.depth != 1 || info.resources.levels != 1 || info.resources.layers != 1 || info.samples != 1) {
+				EXIT("invalid flat volume shape\n");
 			}
 			break;
 		default: EXIT("non-base image type: %u\n", static_cast<uint32_t>(info.type));

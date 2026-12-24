@@ -50,6 +50,14 @@ ResourcePlan ExtractResourcePlan(const Program& program, bool linear = true);
 // reads the others. ExtractResourcePlan and ResourcePlanSerial::Load call it (plans of earlier builds too).
 void CompactPlanMemoryInfo(ResourcePlan& plan);
 
+// KYTY_FLAT_VOLUMES (cache/flatVolumes.cpp): a T# that ShowFlatVolumes shows as a volume's has this in its last word, which is
+// 0 before (it has no metadata), and a volume's type. All that reads the snapshot then takes it for a volume of one slice; the
+// renderer, which makes its image, finds the mark (TakeFlatVolumeMark).
+inline constexpr uint32_t FlatVolumeMark = 0xf1a70a3du;
+// The images of a plan (a bit each) of which a volume one slice deep gives the program what a 2D texture there does: declared as
+// volumes, read by samples at level zero alone (ImageResource::LevelZeroVolume), of a T# of their own that nothing stores through.
+uint64_t LevelZeroVolumes(const ResourcePlan& plan);
+
 // Resolves and specializes the immutable resource plan in one transaction. On failure both
 // destinations are unchanged.
 struct MaterializeReport {

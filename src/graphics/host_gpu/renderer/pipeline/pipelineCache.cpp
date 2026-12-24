@@ -2009,6 +2009,7 @@ struct PipelineCache::ProgramCache {
 		}
 		auto key = fmt::format("{}|{}|features {}|subgroup {}", identity, build,
 		                       ShaderRecompiler::Frontend::TranslatorFeatureSet(), host_subgroup_size);
+		key += "|plans 3"; // (what a plan says beside its values: 3, ImageResource::LevelZeroVolume)
 		for (const char* name: {"KYTY_LANE_LOCAL", "KYTY_PS_WAVE_OR", "KYTY_PS_WAVE64", "KYTY_COMPUTE_WAVE64"}) {
 			const char* value = std::getenv(name);
 			key += fmt::format("|{}={}", name, value != nullptr ? value : "");
@@ -4016,6 +4017,7 @@ struct PipelineCache::ProgramCache {
 		    .sync_memory                = SyncShaderGuestMemory,
 		    .try_read_memory_span       = ReadShaderMemorySpan,
 		    .mapping_end                = ShaderMappingEnd,
+		    .flat_texture               = TextureCache::FlatVolumes(),
 		};
 		ShaderReadObserver::Runtime observed_runtime(input_runtime);
 		const auto& runtime = observed_runtime.Get();
@@ -7303,6 +7305,7 @@ bool PipelineCache::RematerializeStage(const ShaderRecompiler::IR::CompiledShade
 	    .read_specialization_memory = ReadShaderGuestMemory,
 	    .sync_memory                = SyncShaderGuestMemory,
 	    .try_read_memory_span       = ReadMappedMemorySpan,
+	    .flat_texture               = TextureCache::FlatVolumes(),
 	};
 	ShaderReadObserver::Runtime observed_runtime(input_runtime);
 	ShaderRecompiler::IR::ResourceSpecialization        specialization;
