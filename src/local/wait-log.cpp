@@ -12,9 +12,11 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <x86intrin.h>
@@ -64,27 +66,50 @@ void Note(Clock::time_point begin, const char* what) {
 	std::fflush(stdout);
 }
 
+// What each piece of the driver's memory the allocator has is, by its handle: a call that gives one back has nothing but that.
+struct Kind {
+	uint64_t size = 0;
+	uint32_t type = 0;
+	bool     own  = false; // (one buffer's or image's: VMA says so to the driver)
+};
+std::mutex                                g_kinds_mutex;
+std::unordered_map<VkDeviceMemory, Kind>& g_kinds = *new std::unordered_map<VkDeviceMemory, Kind>; // (the allocator goes late)
+
+void Describe(char (&what)[128], const Kind& kind, const char* done) {
+	const auto flags = kind.type < g_types.memoryTypeCount ? g_types.memoryTypes[kind.type].propertyFlags : 0u;
+	std::snprintf(what, sizeof(what), "%.1f MiB %s, %s (type %u: %s%s)", static_cast<double>(kind.size) / (1024.0 * 1024.0), done,
+	              kind.own ? "one buffer's or image's own" : "a block of many", kind.type, (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0u ? "the card's" : "the PC's",
+	              (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0u ? ", the processor sees it" : "");
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL TimedAllocate(VkDevice device, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks* callbacks,
                                              VkDeviceMemory* memory) {
 	const auto begin  = Clock::now();
 	const auto result = g_allocate(device, info, callbacks, memory);
-	bool       own    = false; // (one buffer's or image's: VMA says so to the driver)
+	Kind       kind {info->allocationSize, info->memoryTypeIndex};
 	for (const auto* next = static_cast<const VkBaseInStructure*>(info->pNext); next != nullptr; next = next->pNext)
-		own |= next->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
-	const auto flags = info->memoryTypeIndex < g_types.memoryTypeCount ? g_types.memoryTypes[info->memoryTypeIndex].propertyFlags : 0u;
-	char       what[128];
-	std::snprintf(what, sizeof(what), "%.1f MiB %s, %s (type %u: %s%s)", static_cast<double>(info->allocationSize) / (1024.0 * 1024.0),
-	              result == VK_SUCCESS ? "taken" : "refused", own ? "one buffer's or image's own" : "a block of many", info->memoryTypeIndex,
-	              (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0u ? "the card's" : "the PC's",
-	              (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0u ? ", the processor sees it" : "");
+		kind.own |= next->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+	char what[128];
+	Describe(what, kind, result == VK_SUCCESS ? "taken" : "refused");
 	Note(begin, what);
+	if (result == VK_SUCCESS) {
+		const std::scoped_lock lock(g_kinds_mutex);
+		g_kinds[*memory] = kind;
+	}
 	return result;
 }
 
 VKAPI_ATTR void VKAPI_CALL TimedFree(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* callbacks) {
+	Kind kind;
+	{
+		const std::scoped_lock lock(g_kinds_mutex); // (before the driver has it back and may give its handle to another)
+		if (const auto found = g_kinds.find(memory); found != g_kinds.end()) kind = found->second, g_kinds.erase(found);
+	}
 	const auto begin = Clock::now();
 	g_free(device, memory, callbacks);
-	Note(begin, "a block given back");
+	char what[128];
+	Describe(what, kind, "given back");
+	Note(begin, what);
 }
 
 #if defined(_WIN32)
