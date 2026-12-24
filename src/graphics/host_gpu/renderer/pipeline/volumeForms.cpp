@@ -61,25 +61,46 @@ bool Listed() {
 	return listed;
 }
 
-uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, uint32_t own) {
-	std::unordered_map<uint64_t, uint64_t> volumes; // (by program: the images some record of it has as volumes)
-	for (const auto records: {inputs, std::span<const Words>(recorded)})
-		for (const auto& words: records) {
+bool FlatLater() {
+	static const bool later = Listed() && LiveSwitch::AtStart("prefetch_flat_later") != 0;
+	return later;
+}
+
+uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, uint32_t own, std::vector<uint64_t>* flat) {
+	struct Volumes {
+		uint64_t known = 0, played = 0; // (the images some record of the program has as volumes; some record of play)
+	};
+	std::unordered_map<uint64_t, Volumes> volumes; // (by program)
+	for (const bool played: {false, true})
+		for (const auto& words: played ? std::span<const Words>(recorded) : inputs) {
 			LocalShaderWarmup::Record record;
 			if (!Read(words, record)) continue;
-			if (const auto mask = Images(record, ImageDimension::Dim3D); mask != 0) volumes[ProgramOf(record)] |= mask;
+			const auto mask = Images(record, ImageDimension::Dim3D);
+			if (mask == 0) continue;
+			auto& of = volumes[ProgramOf(record)];
+			of.known |= mask;
+			if (played) of.played |= mask;
 		}
+	if (flat != nullptr) flat->clear();
 	std::vector<Words>           listed;
 	std::unordered_set<uint64_t> before; // (the records with a volume listed so far)
 	listed.reserve(recorded.size() + recorded.size() / 8);
 	uint32_t own_listed = 0;
 	for (size_t place = 0; place < recorded.size(); place++) {
 		LocalShaderWarmup::Record record;
+		uint64_t                  shown = 0;
 		if (Read(recorded[place], record)) {
 			if (Images(record, ImageDimension::Dim3D) != 0) before.insert(Digest(recorded[place]));
-			if (const auto known = volumes.find(ProgramOf(record)); known != volumes.end())
-				if (auto deep = Deep(record, known->second); !deep.empty() && before.insert(Digest(deep)).second)
+			if (const auto known = volumes.find(ProgramOf(record)); known != volumes.end()) {
+				shown = Images(record, ImageDimension::Dim2D) & known->second.known;
+				if ((shown & ~known->second.played) != 0) shown = 0;
+				if (auto deep = Deep(record, known->second.known); !deep.empty() && before.insert(Digest(deep)).second)
 					listed.push_back(std::move(deep));
+			}
+		}
+		if (flat != nullptr) {
+			flat->resize(listed.size()); // (0 for the form put in)
+			flat->push_back(shown);
 		}
 		listed.push_back(std::move(recorded[place]));
 		if (place + 1 == own) own_listed = static_cast<uint32_t>(listed.size());

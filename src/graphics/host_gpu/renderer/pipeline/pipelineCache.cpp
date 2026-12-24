@@ -1522,6 +1522,10 @@ struct PipelineCache::ProgramCache {
 			// (KYTY_PREFETCH_PIECES) What its program's groups share (null at 0), which holds the key. Of a recorded input's
 			// group (`piece`): the form it makes (FormDigest) and the push data start it was recorded at.
 			bool     piece       = false;
+			// (KYTY_PREFETCH_FLAT_LATER) A recorded flat form that comes after all recorded ones, not counted with them. `waits`: nothing
+			// makes it before (Nearest): no more once it is known that play asks for it still.
+			bool              later = false;
+			std::atomic<bool> waits {false};
 			uint32_t push_cursor = 0;
 			uint64_t form        = 0;
 			Program* program     = nullptr;
@@ -1542,6 +1546,10 @@ struct PipelineCache::ProgramCache {
 			// go (null too: it can't be, `built`), for the next reading: on Windows its code stays for good (JitArena), so the helper
 			// makes it once.
 			bool                                                       named = false, passed = false, built = false;
+			// (KYTY_PREFETCH_FLAT_LATER) The images its groups that come later have flat, a bit each; whether it is known if the
+			// program is shown a small flat texture there as a volume.
+			std::atomic<bool>                                          judged {false};
+			uint64_t                                                   flat = 0;
 			std::shared_ptr<const ShaderRecompiler::IR::LinearSrtPlan> linear;
 		};
 		static const ProgramKey& KeyOf(const Group& group) { return group.program != nullptr ? *group.program->key : group.key; }
@@ -1681,9 +1689,37 @@ struct PipelineCache::ProgramCache {
 					if (used[next.place] != 0) continue; // (a window opened there since)
 					PushPlace({next.distance + 1, next.opened, next.place + 1});
 					auto* group = by_record[next.place];
-					if (group != nullptr && group->state.load(std::memory_order_relaxed) == Pending) return group;
+					if (group != nullptr && group->state.load(std::memory_order_relaxed) == Pending && !Waits(*group)) return group;
 				}
 			}
+		}
+		// (KYTY_PREFETCH_FLAT_LATER) Whether what follows play passes `group` over. None once play did ask for one: where the game
+		// binds larger flat textures, or a sampler with a border, those near it are made ahead as before.
+		bool Waits(const Group& group) const {
+			return group.waits.load(std::memory_order_relaxed) && !flat_asked.load(std::memory_order_relaxed);
+		}
+		std::atomic<bool>   flat_asked {false};
+		size_t              flat_later = 0; // (how many come after the recorded ones)
+		std::atomic<size_t> flat_at_once {0}, flat_by_game {0};
+		// The groups of `program` that wait, asked for (after what follows play): the game made its plan itself, and no worker will
+		// learn from it whether play asks for them. (One of its others left: that one tells, LeavesFlat.)
+		void AskFlat(Program& program) {
+			if (program.flat == 0 || program.planned.load(std::memory_order_acquire) != nullptr) return;
+			for (const auto* group: program.groups)
+				if (const auto state = group->state.load(std::memory_order_acquire);
+				    group->piece && !group->later && (state == Pending || state == Running))
+					return;
+			if (program.judged.exchange(true, std::memory_order_relaxed)) return;
+			{
+				std::lock_guard lock(follow_mutex);
+				for (auto* group: program.groups) {
+					if (!group->later) continue;
+					group->waits.store(false, std::memory_order_relaxed);
+					claimed_groups.push_back(group);
+				}
+				generation++;
+			}
+			follow_cv.notify_all();
 		}
 		// The state the GPU thread claims a pending group with.
 		static uint8_t ClaimState() { return PrefetchForms() ? Claimed : Taken; }
@@ -1755,9 +1791,15 @@ struct PipelineCache::ProgramCache {
 			                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
 			                     .count());
 		}
+		void ReportAll() {
+			ReportRecorded(true);
+			if (flat_later != 0)
+				PipelineCacheLog("Shader prefetch: {} recorded flat forms come after them, {} of them made at once, {} asked for by the game",
+				                 flat_later, flat_at_once.load(std::memory_order_relaxed), flat_by_game.load(std::memory_order_relaxed));
+		}
 		void NoteRecorded(std::atomic<size_t>& kind, bool worker) {
 			kind.fetch_add(1, std::memory_order_relaxed);
-			if (recorded_done.fetch_add(1, std::memory_order_acq_rel) + 1 == recorded_inputs) return ReportRecorded(true);
+			if (recorded_done.fetch_add(1, std::memory_order_acq_rel) + 1 == recorded_inputs) return ReportAll();
 			if (!worker) return;
 			const int64_t at =
 			    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
@@ -1768,7 +1810,13 @@ struct PipelineCache::ProgramCache {
 		bool Claim(Group& piece) {
 			auto expected = static_cast<uint8_t>(Pending);
 			if (!piece.state.compare_exchange_strong(expected, Taken, std::memory_order_acq_rel)) return false;
-			NoteRecorded(recorded_by_game, false);
+			if (piece.later) {
+				flat_by_game.fetch_add(1, std::memory_order_relaxed);
+				flat_asked.store(true, std::memory_order_relaxed);
+			} else {
+				NoteRecorded(recorded_by_game, false);
+			}
+			AskFlat(*piece.program);
 			return true;
 		}
 		// The recorded input's group of `program` that makes `form` at push data start `cursor`; else one that makes it at
@@ -2346,7 +2394,7 @@ struct PipelineCache::ProgramCache {
 			group.cached              = true;
 			PublishPlan(group);
 			OfferPiece(group);
-			if (group.piece) {
+			if (group.piece && !group.later) {
 				(group.modules.empty() ? p.recorded_refused : p.recorded_made).fetch_add(1, std::memory_order_relaxed);
 				p.recorded_done.fetch_add(1, std::memory_order_relaxed);
 			}
@@ -2590,8 +2638,9 @@ struct PipelineCache::ProgramCache {
 	// (`inputs`, by its place in the recorded play; by_record names it from here on), one for several that make one form at
 	// one push data start, at the first one's place; then one for a program's other inputs, its guesses, then the programs no
 	// play recorded, as they were. Their order (Group::recorded, which StartPrefetch sorts
-	// by): the recorded inputs' own places, the guesses in their programs' order, the rest the biggest first.
-	static void SplitGroups(Prefetch& p, const std::vector<RecordedInput>& inputs, uint32_t own) {
+	// by): the recorded inputs' own places, the flat forms that come later (KYTY_PREFETCH_FLAT_LATER; `flat`: VolumeForms::PutBefore's),
+	// the guesses in their programs' order, the rest the biggest first.
+	static void SplitGroups(Prefetch& p, const std::vector<RecordedInput>& inputs, uint32_t own, const std::vector<uint64_t>& flat) {
 		std::vector<std::unique_ptr<Prefetch::Group>> whole;
 		whole.swap(p.groups);
 		decltype(p.index)().swap(p.index);
@@ -2626,6 +2675,12 @@ struct PipelineCache::ProgramCache {
 				piece->form        = inputs[i].form;
 				piece->program     = from.program;
 				piece->program->groups.push_back(piece);
+				if (i < flat.size() && flat[i] != 0) {
+					piece->later = true;
+					piece->waits.store(true, std::memory_order_relaxed);
+					piece->program->flat |= flat[i];
+					p.flat_later++;
+				}
 			}
 			// (A place in this PC's play over one in the release's, as a program's there.)
 			if (piece->recorded == UINT32_MAX || (i < own && piece->recorded >= own)) {
@@ -2634,7 +2689,10 @@ struct PipelineCache::ProgramCache {
 			}
 			p.by_record[i] = piece;
 		}
-		p.recorded_inputs = p.groups.size();
+		p.recorded_inputs = p.groups.size() - p.flat_later;
+		if (p.flat_later != 0)
+			for (auto& group: p.groups)
+				if (group->later) group->recorded += count;
 		for (auto& group: whole) {
 			std::vector<uint32_t> guesses;
 			for (const auto index: group->records)
@@ -2642,7 +2700,7 @@ struct PipelineCache::ProgramCache {
 			if (guesses.empty()) continue; // (every one recorded)
 			group->records = std::move(guesses);
 			if (group->recorded != UINT32_MAX) {
-				group->recorded += count;
+				group->recorded += 2 * count;
 				p.guess_groups++;
 			} else {
 				p.never_recorded++;
@@ -2651,6 +2709,44 @@ struct PipelineCache::ProgramCache {
 			p.groups.push_back(std::move(group));
 		}
 	}
+
+	// (KYTY_PREFETCH_FLAT_LATER, the loader, once the shader cache's are taken) The flat forms of a program back to their places where
+	// its plan, the cache's, says that play asks for them, or nobody will tell (LeavesFlat): no other of its forms is left to make.
+	// True: some went.
+	static bool KeepUntold(Prefetch& p) {
+		const auto count = static_cast<uint32_t>(p.by_record.size());
+		const auto had   = p.flat_later;
+		for (auto& [key, program]: p.piece_programs) {
+			if (program.flat == 0) continue;
+			bool left = false, told = false;
+			for (const auto* group: program.groups) {
+				if (!group->piece || group->state.load(std::memory_order_relaxed) != Prefetch::Pending) continue;
+				(group->later ? left : told) = true;
+			}
+			if (!left) continue;
+			if (const auto* planned = program.planned.load(std::memory_order_relaxed); planned != nullptr) {
+				ShaderRecompiler::IR::ResourcePlan plan;
+				bool                               linear = false;
+				told = ReadDiskPlan(p.spill, {planned->plan_offset, planned->plan_hash, planned->plan_bytes, planned->plan_raw}, plan, linear) &&
+				       (program.flat & ~plan.flat_volumes) == 0;
+			}
+			if (told) continue;
+			for (auto* group: program.groups) {
+				if (!group->later || group->state.load(std::memory_order_relaxed) != Prefetch::Pending) continue;
+				group->later = false;
+				group->waits.store(false, std::memory_order_relaxed);
+				group->recorded -= count;
+				p.flat_later--;
+				p.recorded_inputs++;
+			}
+		}
+		return p.flat_later != had;
+	}
+	struct PlaceOf { // (StartPrefetch's order; no lambda: a new one would cost others of this file their compiler profile)
+		std::pair<uint32_t, size_t> operator()(const std::unique_ptr<Prefetch::Group>& group) const {
+			return {group->recorded, ~group->code_words};
+		}
+	};
 
 	// Loads the inputs on a thread of its own, leaves out the programs the warmup holds (`warm`), and
 	// starts the translation: first the programs of this PC's recorded play (`recorded`, the warmup's records when it
@@ -2700,9 +2796,10 @@ struct PipelineCache::ProgramCache {
 			}
 			p.inputs.KeepRecordsOnly(); // (the records alone are read: the recipes go)
 			// (KYTY_FLAT_VOLUMES: the forms play asks for now in place of recorded flat ones, each just before it.)
+			std::vector<uint64_t> flat; // (KYTY_PREFETCH_FLAT_LATER: the flat ones, which come later)
 			if (VolumeForms::Listed()) {
 				const auto read = recorded.size();
-				own             = VolumeForms::PutBefore(p.inputs.records, recorded, own);
+				own = VolumeForms::PutBefore(p.inputs.records, recorded, own, VolumeForms::FlatLater() ? &flat : nullptr);
 				PipelineCacheLog("Shader prefetch: {} volume forms put before the recorded flat ones", recorded.size() - read);
 			}
 			const std::unordered_set<ProgramKey, ProgramKeyHash> skip(warm.begin(), warm.end());
@@ -2772,7 +2869,7 @@ struct PipelineCache::ProgramCache {
 			}
 			std::vector<std::vector<uint32_t>>().swap(recorded);
 			const size_t programs_listed = p.groups.size();
-			if (PrefetchPieces()) SplitGroups(p, inputs, own);
+			if (PrefetchPieces()) SplitGroups(p, inputs, own, flat);
 			std::ranges::stable_sort(p.groups, {}, [](const auto& group) {
 				return std::pair {group->recorded, ~group->code_words};
 			});
@@ -2783,6 +2880,7 @@ struct PipelineCache::ProgramCache {
 				p.spill_end.store(cache.end.load(std::memory_order_relaxed), std::memory_order_relaxed);
 				p.cache_loaded = ApplyDiskCache(p);
 			}
+			if (p.flat_later != 0 && KeepUntold(p)) std::ranges::stable_sort(p.groups, {}, PlaceOf {});
 			ReleaseDiskIndex();
 			if (p.spill == 0) p.spill = LocalPlatform::OpenScratchFile();
 			if (p.spill == 0) {
@@ -2814,6 +2912,9 @@ struct PipelineCache::ProgramCache {
 				PipelineCacheLog("Shader prefetch: single forms, nearest first (KYTY_PREFETCH_PIECES=1): {} programs, {} recorded inputs ({} more "
 				                 "make the same forms), {} groups of guesses, {} programs never recorded, {} workers ({} for the guesses)",
 				                 programs_listed, p.recorded_inputs, p.same_forms, p.guess_groups, p.never_recorded, threads, p.gentle_threads);
+				if (p.flat_later != 0)
+					PipelineCacheLog("Shader prefetch: {} recorded flat forms to come after the recorded inputs (KYTY_PREFETCH_FLAT_LATER=1)",
+					                 p.flat_later);
 				p.started = std::chrono::steady_clock::now();
 				if (p.recorded_inputs != 0) p.ReportRecorded(p.recorded_done.load(std::memory_order_relaxed) == p.recorded_inputs);
 			}
@@ -2956,6 +3057,7 @@ struct PipelineCache::ProgramCache {
 	bool RunPiece(Prefetch& p, Prefetch::Group& group) {
 		if (!p.Run(group)) return false;
 		PrefetchTranslate(group);
+		const bool leaves_flat = LeavesFlat(group);
 		AddGroupMemory(p, group);
 		SpillPlan(p, group);
 		NotePiece(group);
@@ -2964,9 +3066,24 @@ struct PipelineCache::ProgramCache {
 		const bool made = !group.modules.empty();
 		group.state.store(Prefetch::Done, std::memory_order_release);
 		group.state.notify_all();
-		if (group.piece) p.NoteRecorded(made ? p.recorded_made : p.recorded_refused, true);
+		if (group.piece && !group.later) p.NoteRecorded(made ? p.recorded_made : p.recorded_refused, true);
+		if (leaves_flat) MakeFlatAtOnce(p, *group.program);
 		SaveDiskCacheIfDue(disk);
 		return true;
+	}
+	// (KYTY_PREFETCH_FLAT_LATER) Whether `group`, translated just now with its program's plan, tells that play asks for the program's flat
+	// forms still: some image they have flat isn't read as KYTY_FLAT_VOLUMES needs it (ResourcePlan::flat_volumes). Told once a program.
+	static bool LeavesFlat(const Prefetch::Group& group) {
+		auto* const program = group.program;
+		return program != nullptr && program->flat != 0 && group.plan != nullptr &&
+		       !program->judged.exchange(true, std::memory_order_relaxed) && (program->flat & ~group.plan->flat_volumes) != 0;
+	}
+	void MakeFlatAtOnce(Prefetch& p, const Prefetch::Program& program) {
+		for (auto* group: program.groups) {
+			if (!group->later) continue;
+			group->waits.store(false, std::memory_order_relaxed);
+			if (RunPiece(p, *group)) p.flat_at_once.fetch_add(1, std::memory_order_relaxed);
+		}
 	}
 	// The plan `group` made (or the shader cache lists for it) as its program's; another's is there already: its own dropped.
 	static void PublishPlan(Prefetch::Group& group) {
@@ -6000,6 +6117,7 @@ PipelineCache::PipelineCache(GraphicContext& graphics)
 	if (m_program_cache->plans_by_hash) m_program_cache->sources_ahead.reserve(ProgramCache::MaxPlansAhead); // (or it grows under m_mutex)
 	(void)LiveSwitch::FindBase("prefetch_forms"); // (made for the record: PrefetchForms reads the variable itself, once)
 	(void)LiveSwitch::FindBase("prefetch_pieces"); // (the same: PrefetchPieces)
+	(void)LiveSwitch::FindBase("prefetch_flat_later"); // (the same: VolumeForms::FlatLater)
 	LiveCounters::g_objects_report = [](uint64_t id) {
 		if (g_live_pipeline_cache != nullptr) g_live_pipeline_cache->ReportObjects(id);
 	};
