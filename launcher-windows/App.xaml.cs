@@ -15,7 +15,7 @@ namespace KytyLauncher {
 // For tests:
 //   --dry-run <file>       the play, precompile and hints commands the current settings make, written to <file>
 //   --screenshot <folder>  each page rendered to <folder>\<page>.png, then exit
-//   --size <w>x<h>         (with --screenshot) the window's size inside, 1280x800 otherwise
+//   --size <w>x<h>         (with --screenshot) the window's size inside, 1280x800 otherwise, in units of 1/96 inch
 //   --simulate <words>     (with either) another PC than this one: LauncherContext.Simulate
 //   --lang en|zh|ru        the window's language for this run (the saved choice otherwise)
 //   --no-art               (with --screenshot) no game art behind the window

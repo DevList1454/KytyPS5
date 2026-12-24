@@ -235,7 +235,7 @@ partial class MainWindow {
 		names.Children.Add(name);
 		dot.Margin = new Thickness(10, 0, 0, 0);
 		names.Children.Add(dot);
-		if (item.Experimental) names.Children.Add(new Border { BorderBrush = Res<Brush>("BorderHoverBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+		if (item.Experimental) names.Children.Add(new Border { UseLayoutRounding = false, BorderBrush = Res<Brush>("BorderHoverBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
 			Padding = new Thickness(7, 0, 7, 1), Margin = new Thickness(10, 0, 0, 0), Child = new TextBlock { Text = T("experimental"), Foreground = Res<Brush>("TextDimBrush"), FontSize = 18 } });
 		var why = Text("");
 		var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };

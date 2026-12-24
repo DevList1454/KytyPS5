@@ -416,7 +416,10 @@ partial class MainWindow : Window {
 
 	public void SavePicture(string file, Size size) {
 		LayOut(size);
-		var bitmap = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, PixelFormats.Pbgra32);
+		// (At the screen's own scaling, which the layout is rounded for: at another a hairline can fall between two dots.)
+		var dpi = VisualTreeHelper.GetDpi(this);
+		var bitmap = new RenderTargetBitmap((int)Math.Round(size.Width * dpi.DpiScaleX), (int)Math.Round(size.Height * dpi.DpiScaleY), dpi.PixelsPerInchX, dpi.PixelsPerInchY,
+			PixelFormats.Pbgra32);
 		var backdrop = new DrawingVisual();
 		using (var dc = backdrop.RenderOpen()) dc.DrawRectangle(Background, null, new Rect(size));
 		bitmap.Render(backdrop);
