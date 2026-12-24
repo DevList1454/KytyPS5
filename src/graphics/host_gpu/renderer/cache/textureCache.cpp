@@ -77,6 +77,12 @@ namespace {
 // worker's was a hole (Inner Ward: 830-1,385 holes a frame with 8 workers and the GPU thread asking).
 constexpr auto AskWait = std::chrono::microseconds {5};
 
+// (Counted: a slow frame's line then says why its workers left their draws to the GPU thread.)
+[[gnu::noinline]] bool AskDeclined() {
+	LiveCounters::Add(LiveCounters::WeaveAsksDeclined);
+	return false;
+}
+
 // m_lock for a question the weave's reader or one of its workers asks (Weave::OffGpuThread; a worker inside its draw,
 // the reader as it reads guest memory, Memory::TryReadGpuCleanBackingToHost): waited for at most AskWait there, never
 // without limit, since the GPU thread may hold it while it keeps a slot a worker's draw holds (EraseRetired,
@@ -95,7 +101,7 @@ constexpr auto AskWait = std::chrono::microseconds {5};
 		for (int i = 0; i < 4; ++i) _mm_pause();
 		if (lock.try_lock()) return true;
 	} while (std::chrono::steady_clock::now() < until);
-	return false;
+	return AskDeclined();
 }
 // The lock-free first look of such a question (TextureCacheLock::ReadShared): on the reader or a worker, a holder
 // inside reads as `held`, not waited for here (each caller's `held` goes on to its locked question, whose LockToAsk

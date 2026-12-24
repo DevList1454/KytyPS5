@@ -233,6 +233,7 @@ enum class Slot : uint8_t { Buffer, Image };
 
 // Why a worker made a draw a hole (counted by group, never per reason).
 enum class Miss : uint8_t { Packet, Pair, Shaders, Variant, State, Targets, Tables, Set, Buffers, Ring, Memory, Other };
+inline constexpr size_t Misses = static_cast<size_t>(Miss::Other) + 1;
 
 // --- Threads, the feed and the parcels (weave.cpp) ---
 

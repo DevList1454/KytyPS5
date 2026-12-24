@@ -134,6 +134,7 @@ struct WeaveWorker {
 	RenderState pass;
 	// Counted once at the parcel's end.
 	uint32_t holes = 0, holes_buffers = 0, holes_ring = 0;
+	std::array<uint32_t, Weave::Misses> holes_by {}; // (each by its Weave::Miss)
 	// KYTY_WEAVE_SECONDARIES: its pool (WeaveSecondaryPool, made at the first use, never freed) and the GPU's clock.
 	void*                  secondaries = nullptr;
 	const MasterSemaphore* master      = nullptr;
@@ -699,6 +700,7 @@ bool RenderExecutor::WeaveParcelBegin(uint32_t worker, Weave::Parcel& parcel, HW
 	w.pending              = true;
 	w.hole = w.started = w.pass_known = w.pass_opened = false;
 	w.holes = w.holes_buffers = w.holes_ring = 0;
+	w.holes_by.fill(0);
 	t_weave_keep         = Weave::KeepDirty(); // (KYTY_WEAVE_KEEP_DIRTY: once a parcel)
 	t_weave_lean = static_cast<uint32_t>(WeaveLeanMakeSwitch().load(std::memory_order_relaxed)); // (KYTY_WEAVE_LEAN_MAKE)
 	t_weave_keep_taken   = 0;
@@ -854,6 +856,12 @@ void RenderExecutor::WeaveNewStretch(const uint32_t* packet) {
 	++w.forget;
 }
 
+// A parcel's holes by kind, into their counters (a function of its own: its caller keeps its shape).
+[[gnu::noinline]] static void WeaveCountHoles(const std::array<uint32_t, Weave::Misses>& holes) {
+	for (size_t i = 0; i < holes.size(); ++i)
+		if (holes[i] != 0) LiveCounters::Add(static_cast<LiveCounters::Id>(LiveCounters::WeaveHolePacket + i), holes[i]);
+}
+
 void RenderExecutor::WeaveStretch(const uint32_t* packet) {
 	WeaveNewStretch(packet);
 	WeaveBreak();
@@ -862,6 +870,7 @@ void RenderExecutor::WeaveStretch(const uint32_t* packet) {
 void RenderExecutor::WeaveHole(Weave::Miss miss) {
 	auto& w = *t_weave_worker;
 	++w.holes;
+	++w.holes_by[static_cast<size_t>(miss)];
 	if (miss == Weave::Miss::Buffers) ++w.holes_buffers;
 	if (miss == Weave::Miss::Ring) ++w.holes_ring;
 	w.hole    = true;
@@ -1013,6 +1022,7 @@ void RenderExecutor::WeaveParcelEnd() {
 		r.slab.used = w.slab_used;
 	}
 	WeaveLists(r);
+	WeaveCountHoles(w.holes_by);
 	if (w.holes != 0) LiveCounters::Add(LiveCounters::WeaveHoles, w.holes);
 	if (w.holes_buffers != 0) LiveCounters::Add(LiveCounters::WeaveHolesBuffers, w.holes_buffers);
 	if (w.holes_ring != 0) LiveCounters::Add(LiveCounters::WeaveHolesRing, w.holes_ring);

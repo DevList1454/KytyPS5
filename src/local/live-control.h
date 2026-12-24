@@ -144,7 +144,15 @@ inline void Flip() {
 		                                     C::PipelineSyncUnasked, C::PipelineSyncUnaskedUs, C::PipelineUnaskedRecord,
 		                                     C::PipelineUnaskedForm, C::PipelineUnaskedRoom, C::PipelineUnaskedChoice,
 		                                     C::PipelineUnaskedStore, C::PipelineUnaskedTwin, C::VideoMemoryWaitUs,
-		                                     C::WeaveHoldWaitUs, C::LockWaitUs, C::FreedBlockUs, C::SpareBlockUsed, C::SpareBlockMissed};
+		                                     C::WeaveHoldWaitUs, C::LockWaitUs, C::FreedBlockUs, C::SpareBlockUsed, C::SpareBlockMissed,
+		                                     C::PieceMemories, C::PieceMemoryUs, C::PieceRefused, C::PieceJoins,
+		                                     // (The draws the weave's workers made or left to this thread: KytyPS5 v3 S416.)
+		                                     C::WeaveParcels, C::WeaveParcelsOpened, C::WeaveParcelsRefusedLate, C::WeaveParcelsEmpty,
+		                                     C::WeaveStrandsCut, C::WeaveDrawsSpliced, C::WeaveHoles, C::WeaveAsksDeclined,
+		                                     C::WeaveHolePacket, C::WeaveHolePair, C::WeaveHoleShaders, C::WeaveHoleVariant,
+		                                     C::WeaveHoleState, C::WeaveHoleTargets, C::WeaveHoleTables, C::WeaveHoleSet,
+		                                     C::WeaveHoleBuffer, C::WeaveHoleRingRoom, C::WeaveHoleMemory, C::WeaveHoleOther,
+		                                     C::GuestSyncRunKt, C::TextureUnmapUs};
 		static constexpr const char* waits[] = {"gpu_wait", "readback_wait", "download_wait", "compile", "record_wait"};
 		static std::chrono::steady_clock::time_point     last {};
 		static int64_t                                   last_idle = 0;

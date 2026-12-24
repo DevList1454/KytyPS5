@@ -683,6 +683,20 @@ enum Id : uint32_t {
 	PieceTakenOver,      // ... made over bytes the open command buffer used through another: a barrier first
 	PieceCompared,       // KYTY_BUFFER_PIECES=2: joins whose bytes were read through the old buffer and the new
 	PieceMismatch,       // ... and differed (must read 0)
+	WeaveHolePacket,     // the draws the weave's workers left to the GPU thread, by what they lacked (Weave::Miss, in its order): a draw
+	WeaveHolePair,       // no worker makes, no table pair, its shaders, its variant, its state, its targets, its tables, its set, a buffer, room in
+	WeaveHoleShaders,    // the ring, the guest's memory (a read declined), another (KYTY_HITCH_LOG_MS: in a slow frame's line, where the GPU
+	WeaveHoleVariant,    // thread's own work for them had no name, KytyPS5 v3 S415)
+	WeaveHoleState,
+	WeaveHoleTargets,
+	WeaveHoleTables,
+	WeaveHoleSet,
+	WeaveHoleBuffer,
+	WeaveHoleRingRoom,
+	WeaveHoleMemory,
+	WeaveHoleOther,
+	WeaveAsksDeclined,   // questions of the weave's threads to the texture cache given up after 5 us: its lock was held (textureCache.cpp, LockToAsk)
+	WeaveParcelsEmpty,   // parcels with nothing to open: their walk spoiled, or no draw made
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -726,6 +740,9 @@ inline constexpr const char* Names[Count] = {
     "spare_block_kept", "spare_block_wait_us",
     "piece_memories", "piece_memory_bytes", "piece_memory_us", "piece_refused", "piece_buffers", "piece_joins", "piece_join_bytes",
     "piece_taken_over", "piece_compared", "piece_mismatch",
+    "weave_hole_packet", "weave_hole_pair", "weave_hole_shaders", "weave_hole_variant", "weave_hole_state", "weave_hole_targets",
+    "weave_hole_tables", "weave_hole_set", "weave_hole_buffer", "weave_hole_ring_room", "weave_hole_memory", "weave_hole_other",
+    "weave_asks_declined", "weave_parcels_empty",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 

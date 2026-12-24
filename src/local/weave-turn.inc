@@ -175,7 +175,7 @@ bool RenderExecutor::WeaveOpen(Weave::Parcel& parcel, bool copies_matched,
 	// its binds recorded may be gone; one evicted later is the strand test's).
 	if (r.spoiled || r.lost || r.made.empty() || r.slab.ring < 0 || begun.slab < 0 ||
 	    PipelineEvictionCount() != r.evictions)
-		return false;
+		return refuse(LiveCounters::WeaveParcelsEmpty);
 	// (Its worker's page chains filled its page table, so it noted the rest today's way: counted for each parcel
 	// tested.)
 	if (r.chains_fell_back) LiveCounters::Add(LiveCounters::WeavePageChainsFallbacks);
