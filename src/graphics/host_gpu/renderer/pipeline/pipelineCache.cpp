@@ -2646,7 +2646,9 @@ struct PipelineCache::ProgramCache {
 	// play recorded, as they were. Their order (Group::recorded, which StartPrefetch sorts
 	// by): the recorded inputs' own places, the guesses in their programs' order, the rest the biggest first; then the flat forms that
 	// come later (KYTY_PREFETCH_FLAT_LATER; `flat`: VolumeForms::PutBefore's).
-	static void SplitGroups(Prefetch& p, const std::vector<RecordedInput>& inputs, uint32_t own, const std::vector<uint64_t>& flat) {
+	// (`asked`: forms that never wait, flat_asked_before.)
+	static void SplitGroups(Prefetch& p, const std::vector<RecordedInput>& inputs, uint32_t own, const std::vector<uint64_t>& flat,
+	                        const std::unordered_set<uint64_t>& asked) {
 		std::vector<std::unique_ptr<Prefetch::Group>> whole;
 		whole.swap(p.groups);
 		decltype(p.index)().swap(p.index);
@@ -2681,7 +2683,7 @@ struct PipelineCache::ProgramCache {
 				piece->form        = inputs[i].form;
 				piece->program     = from.program;
 				piece->program->groups.push_back(piece);
-				if (i < flat.size() && flat[i] != 0) {
+				if (i < flat.size() && flat[i] != 0 && !asked.contains(inputs[i].form)) {
 					piece->later = true;
 					piece->waits.store(true, std::memory_order_relaxed);
 					piece->program->flat |= flat[i];
@@ -2873,7 +2875,7 @@ struct PipelineCache::ProgramCache {
 			}
 			std::vector<std::vector<uint32_t>>().swap(recorded);
 			const size_t programs_listed = p.groups.size();
-			if (PrefetchPieces()) SplitGroups(p, inputs, own, flat);
+			if (PrefetchPieces()) SplitGroups(p, inputs, own, flat, flat_asked_before);
 			std::ranges::stable_sort(p.groups, {}, [](const auto& group) {
 				return std::tuple {group->later, group->recorded, ~group->code_words};
 			});
@@ -2925,6 +2927,7 @@ struct PipelineCache::ProgramCache {
 				else if (p.recorded_inputs != 0) p.ReportRecorded(false);
 			}
 			IndexPrograms(p);
+			if (flat_asked_count.load(std::memory_order_relaxed) != 0) p.flat_asked.store(true, std::memory_order_relaxed); // (before this list was)
 			p.ready.store(true, std::memory_order_release);
 			AheadNew();
 			// (Nothing spins while it translates beside the weave, until the "all" line: spin-gate.h's Quiet.)
@@ -4529,6 +4532,7 @@ struct PipelineCache::ProgramCache {
 				FillRecord(record, stage, params, input_info, push_data_cursor, permutation.specialization);
 				const auto index = warmup.Add(record);
 				if (index != LocalShaderWarmup::NoShader) recorded_programs[permutation.handle.id] = index;
+				NoteFlatAsked(entry->first, entry->second.resource_plan, permutation.specialization);
 			}
 		}
 		publish_stage(permutation.program);
@@ -4808,6 +4812,59 @@ struct PipelineCache::ProgramCache {
 		PipelineCacheLog("Shader warmup: loaded {} shader inputs and {} pipeline recipes", warmup.records.size(), warmup.pipelines.size());
 		warm_records.assign(warmup.records.begin(), warmup.records.end());
 		warm_recipes = warmup.pipelines;
+		if (VolumeForms::FlatLater()) LoadFlatAsked(path, adopt_from);
+	}
+
+	// (KYTY_PREFETCH_FLAT_LATER) The flat forms this PC's play asked for though their programs' plans say that a small flat texture is
+	// shown there as a volume: a larger one was bound, or a sampler with a border. Kept beside the recording, a digest (FormDigest) a
+	// line: the recording alone can't tell them from those recorded before KYTY_FLAT_VOLUMES, which nobody asks for any more. They never
+	// wait: each is late once at most, not at every new build's first start. (Those of earlier sessions: read-only once loaded.)
+	static constexpr size_t      MostFlatAsked = 65536;
+	std::unordered_set<uint64_t> flat_asked_before;
+	std::unordered_set<uint64_t> flat_asked_now; // (this session's, told or not before: under the cache's m_mutex)
+	std::atomic<size_t>          flat_asked_count {0};
+	std::filesystem::path        flat_asked_path;
+	static std::filesystem::path FlatAskedPath(std::filesystem::path recording) {
+		recording += ".flat";
+		return recording;
+	}
+	static void AppendFlatAsked(const std::filesystem::path& path, std::span<const uint64_t> digests) {
+		std::error_code error;
+		if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), error);
+		std::ofstream file(path, std::ios::binary | std::ios::app);
+		for (const auto digest: digests) file << fmt::format("{:016x}\n", digest);
+	}
+	void LoadFlatAsked(const std::filesystem::path& recording, const std::filesystem::path& adopted) {
+		flat_asked_path = FlatAskedPath(recording);
+		std::error_code error;
+		const bool      own  = std::filesystem::exists(flat_asked_path, error);
+		std::ifstream   file(own || adopted.empty() ? flat_asked_path : FlatAskedPath(adopted), std::ios::binary);
+		for (std::string line; flat_asked_before.size() < MostFlatAsked && std::getline(file, line);) {
+			uint64_t   digest = 0;
+			const auto parsed = std::from_chars(line.data(), line.data() + line.size(), digest, 16);
+			if (parsed.ec == std::errc {} && digest != 0) flat_asked_before.insert(digest);
+		}
+		if (!own && !flat_asked_before.empty())
+			AppendFlatAsked(flat_asked_path, std::vector<uint64_t>(flat_asked_before.begin(), flat_asked_before.end()));
+		if (!flat_asked_before.empty())
+			PipelineCacheLog("Shader warmup: {} flat forms this PC's play asks for still, by earlier sessions: they never wait", flat_asked_before.size());
+	}
+	// A lookup met a form for the first time (Get, where it is recorded): remembered if it is such a one.
+	void NoteFlatAsked(const ProgramKey& key, const ShaderRecompiler::IR::ResourcePlan& plan,
+	                   const ShaderRecompiler::IR::ResourceSpecialization& specialization) {
+		if (key.stage != ShaderType::Compute || plan.flat_volumes == 0 || !VolumeForms::FlatLater()) return;
+		bool flat = false;
+		for (size_t index = 0; index < std::min<size_t>(specialization.images.size(), 64); ++index) {
+			const auto& image = specialization.images[index];
+			flat |= ((plan.flat_volumes >> index) & 1u) != 0 && image.dimension == ShaderRecompiler::Decoder::ImageDimension::Dim2D &&
+			        image.indirect_root == ShaderRecompiler::IR::ImageResource::NoIndirectImage;
+		}
+		const auto digest = flat ? FormDigest(key, specialization) : 0;
+		if (!flat || flat_asked_now.size() >= MostFlatAsked || !flat_asked_now.insert(digest).second) return;
+		flat_asked_count.fetch_add(1, std::memory_order_relaxed);
+		if (auto* const live = prefetch_live.load(std::memory_order_acquire); live != nullptr) live->flat_asked.store(true, std::memory_order_relaxed);
+		if (flat_asked_path.empty() || flat_asked_before.contains(digest)) return;
+		push_job([path = flat_asked_path, digest] { AppendFlatAsked(path, std::span(&digest, 1)); }, true);
 	}
 
 	// The recording's records translated (warm_permutations: each record's permutation). In front of the game
@@ -5314,16 +5371,19 @@ struct PipelineCache::ProgramCache {
 	std::vector<std::vector<uint32_t>>     warm_recipes;
 	std::vector<ProgramKey>                warm_keys;
 	std::vector<uint64_t>                  warm_held; // the RecordDigests, sorted, of the records it translated (StartPrefetch)
-	// (KYTY_PREFETCH_FLAT_LATER) For the prefetch's loader, which starts after the warmup: the compute programs with volumes the warmup
-	// translated, and in which of those a small flat texture is shown them as a volume (ResourcePlan::flat_volumes: KeepUntold's); the
-	// volumes the recording shows (VolumeForms::PutBefore's).
+	// (KYTY_PREFETCH_FLAT_LATER) For the prefetch's loader, which starts after the warmup and frees them: the compute programs the
+	// warmup translated, and in which of their images a small flat texture is shown them as a volume (ResourcePlan::flat_volumes:
+	// KeepUntold's); the volumes the recording shows (VolumeForms::PutBefore's).
 	std::unordered_map<ProgramKey, uint64_t, ProgramKeyHash> warm_shown;
 	VolumeForms::Volumes                                     warm_volumes;
 	// (KYTY_PREFETCH_FLAT_LATER, TranslateWarmup's) The recording's flat forms the workers left. Those of a program whose translation
 	// says that play asks for them still are wanted at once: as soon as both are known, whichever of them came first.
 	struct LeftFlat {
 		LeftFlat(ProgramCache& cache, bool on): on(on), cache(cache) {
-			if (on) recording = VolumeForms::OfRecording(cache.warm_records);
+			if (!on) return;
+			recording = VolumeForms::OfRecording(cache.warm_records);
+			for (size_t index = 0; !cache.flat_asked_before.empty() && index < recording.flat.size(); ++index)
+				if (recording.flat[index] != 0 && AskedBefore(index)) recording.flat[index] = 0;
 		}
 		bool                                                                on = false;
 		VolumeForms::Recording                                              recording;
@@ -5348,14 +5408,17 @@ struct PipelineCache::ProgramCache {
 		// A program's plan, of one that was translated.
 		void Learn(const ProgramKey& key, const ShaderRecompiler::IR::ResourcePlan& plan) {
 			if (key.stage != ShaderType::Compute) return;
-			bool volumes = false;
-			for (const auto& image: plan.info.images) volumes |= image.dimension == ShaderRecompiler::Decoder::ImageDimension::Dim3D;
-			if (!volumes || !cache.warm_shown.try_emplace(key, plan.flat_volumes).second) return;
+			if (!cache.warm_shown.try_emplace(key, plan.flat_volumes).second) return;
 			if (const auto those = unknown.find(key); those != unknown.end())
 				for (const auto index: those->second) Want(index, plan.flat_volumes);
 		}
 
 	private:
+		bool AskedBefore(size_t index) const {
+			LocalShaderWarmup::Record record;
+			LocalShaderWarmup::Reader reader {cache.warm_records[index]};
+			return LocalShaderWarmup::Visit(reader, record) && cache.flat_asked_before.contains(LookupForm(WarmKey(record), record.specialization));
+		}
 		void Want(size_t index, uint64_t shown) {
 			if ((recording.flat[index] & ~shown) == 0) return;
 			wanted.push_back(index);
@@ -6143,10 +6206,12 @@ void PipelineCache::ReportObjects(uint64_t id) const {
 	std::string pieces;
 	if (PrefetchPieces() && prefetch != nullptr)
 		pieces = fmt::format(" prefetch_recorded={} prefetch_by_game={} prefetch_refused={} prefetch_waits={} prefetch_wait_ms={:.1f} "
-		                     "builds_dropped={} prefetch_flat_later={} prefetch_flat_at_once={} prefetch_flat_by_game={}",
+		                     "builds_dropped={} prefetch_flat_later={} prefetch_flat_at_once={} prefetch_flat_by_game={} "
+		                     "flat_forms_asked={}",
 		                     prefetch->recorded_made.load(), prefetch->recorded_by_game.load(), prefetch->recorded_refused.load(),
 		                     prefetch->waits.load(), static_cast<double>(prefetch->wait_us.load()) / 1000.0,
-		                     m_program_cache->builds_dropped, prefetch->flat_later, prefetch->flat_at_once.load(), prefetch->flat_by_game.load());
+		                     m_program_cache->builds_dropped, prefetch->flat_later, prefetch->flat_at_once.load(), prefetch->flat_by_game.load(),
+		                     m_program_cache->flat_asked_count.load());
 	if (const auto* const ahead = m_program_cache->RecordedPipelines(); ahead != nullptr)
 		pieces += fmt::format(" pipelines_ahead_held={} plans_ahead_held={} pipelines_ahead_taken={} compared={} mismatch={}", ahead->Held(),
 		                      m_program_cache->named_plans.size(), LiveCounters::Value(LiveCounters::PipelineAheadReady),
