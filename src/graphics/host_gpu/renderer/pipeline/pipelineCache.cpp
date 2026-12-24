@@ -18,6 +18,7 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineCacheBlobs.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderAhead.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderReadObserver.h"
+#include "graphics/host_gpu/renderer/pipeline/volumeForms.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/shader/recompiler/ShaderRecompiler.h"
@@ -2675,7 +2676,7 @@ struct PipelineCache::ProgramCache {
 			// from a recording of its own: a first frame of 0.4 s, 9 slow frames, none translated there.
 			// (KYTY_PREFETCH_FORMS: for a PC with recorded play too, after its own.)
 			const bool alone = recorded.empty() && warm.empty();
-			const auto own   = static_cast<uint32_t>(recorded.size()); // (the first of `recorded`: this PC's own)
+			auto       own   = static_cast<uint32_t>(recorded.size()); // (the first of `recorded`: this PC's own)
 			if (release.reader.joinable()) release.reader.join();
 			else if (!released.empty() && (alone || PrefetchForms())) ReadRelease(released, host_subgroup_size);
 			if (release.ready.load(std::memory_order_relaxed))
@@ -2697,6 +2698,12 @@ struct PipelineCache::ProgramCache {
 				p.inputs.records.clear();
 			}
 			p.inputs.KeepRecordsOnly(); // (the records alone are read: the recipes go)
+			// (KYTY_FLAT_VOLUMES: the forms play asks for now in place of recorded flat ones, each just before it.)
+			if (VolumeForms::Listed()) {
+				const auto read = recorded.size();
+				own             = VolumeForms::PutBefore(p.inputs.records, recorded, own);
+				PipelineCacheLog("Shader prefetch: {} volume forms put before the recorded flat ones", recorded.size() - read);
+			}
 			const std::unordered_set<ProgramKey, ProgramKeyHash> skip(warm.begin(), warm.end());
 			for (uint32_t i = 0; i < p.inputs.records.size() && !p.stop.load(std::memory_order_relaxed); ++i) {
 				LocalShaderWarmup::Record record;
@@ -6180,12 +6187,20 @@ void PipelineCache::RunWarmup(WarmupSettings settings) {
 		                             m_graphics.SupportsComputeWave64() ? 64u : 32u);
 	if (settings.compile_shaders) programs.TranslateWarmup(m_mutex, settings.background, m_warmup_stop);
 	// (The recording's records the warmup did not translate: the shader prefetch's first.)
-	std::vector<std::vector<uint32_t>> recorded_inputs;
+	std::vector<std::vector<uint32_t>> recorded_inputs, volume_forms;
 	for (size_t i = 0; i < programs.warm_records.size(); ++i)
 		if (i >= programs.warm_permutations.size() || programs.warm_permutations[i] == nullptr)
 			recorded_inputs.emplace_back(programs.warm_records[i].begin(), programs.warm_records[i].end());
-		else programs.warm_held.push_back(ProgramCache::RecordDigest(programs.warm_records[i]));
+		else {
+			programs.warm_held.push_back(ProgramCache::RecordDigest(programs.warm_records[i]));
+			if (!VolumeForms::Listed()) continue;
+			if (auto form = VolumeForms::Of(programs.warm_records[i], programs.warm_permutations[i]->program.info); !form.empty())
+				volume_forms.push_back(std::move(form));
+		}
 	std::ranges::sort(programs.warm_held);
+	// (KYTY_FLAT_VOLUMES: the forms play asks for now in place of the recording's flat ones, those it hasn't. One twice is one input.)
+	for (auto& form: volume_forms)
+		if (!std::ranges::binary_search(programs.warm_held, ProgramCache::RecordDigest(form))) recorded_inputs.push_back(std::move(form));
 	const auto memory_shaders = LocalPlatform::ProcessMemory();
 	// By scene (local/scene-tags.h): the shader prefetch at once, the pipelines once the game loads its first scene (after
 	// the title and menus, whose own it makes where needed), those of later scenes as it loads them (SceneLoop).

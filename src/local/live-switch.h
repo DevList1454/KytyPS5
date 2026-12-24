@@ -87,7 +87,7 @@ inline bool Set(const char* name, int64_t value) {
 // on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's, light_ahead's, hidden_ahead's, pipeline_ahead's and shared_page_reads'
 // verify value, 2, is their variable's or a `set`'s. plan_ahead's and pipeline_ahead's lists are made as the pipeline cache is
 // (BaseAsked), hidden_ahead's helper and the game's hook at the start: set on later in a run that began without them, they find
-// nothing.
+// nothing. What flat_volumes has the shader prefetch list is decided at the start too (VolumeForms).
 // prefetch_forms and prefetch_pieces are here for the record: the pipeline cache reads their variables once, at the start,
 // and no `set` or FollowWeave reaches them after.
 struct BaseValue {
@@ -118,6 +118,12 @@ inline constexpr int64_t BaseValueOf(const char* name) noexcept {
 // A base switch's value as the weave stands now.
 inline int64_t BaseDefault(const char* name) noexcept {
 	return Weave::Enabled() ? BaseValueOf(name) : 0;
+}
+
+// Its value for what is decided once, before the weave starts: its variable's, else the base's where the weave will run.
+inline int64_t AtStart(const char* name) {
+	const char* const set = std::getenv(Variable(name).c_str());
+	return set != nullptr && *set != '\0' ? std::strtoll(set, nullptr, 10) : Weave::Predicted() ? BaseValueOf(name) : 0;
 }
 
 inline std::atomic<int64_t>& FindBase(const char* name) {
