@@ -148,6 +148,9 @@ private:
 	[[nodiscard]] bool        TryInvalidateCpuWriteWindow(uint64_t fault);
 	// One window of the fault's mapped range: [window_begin, window_begin + window_size) within it.
 	[[nodiscard]] bool        TryInvalidateCpuWriteWindow(uint64_t fault, uint64_t window_begin, uint64_t window_size);
+	// That window, no lock waited for with another in hand (writeWindow.cpp, KYTY_EMPTY_HANDED; off: the one above).
+	[[nodiscard]] bool         WriteWindow(uint64_t fault, uint64_t window_begin, uint64_t window_size);
+	[[nodiscard]] WindowAnswer WriteWindowSoon(uint64_t fault, uint64_t window_begin, uint64_t window_size, const TrackingSpinLock*& held);
 	void                      SynchronizeDirtyBdaRegions(GuestRange range);
 	void RefreshBdaRanges();
 	// Fresh memory (src/local/fresh-memory.h): the never-written granules of a mapping the CPU and the GPU may use,

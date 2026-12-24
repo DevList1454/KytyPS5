@@ -97,12 +97,12 @@ bool GpuResourceManager::TryInvalidateCpuWriteWindow(uint64_t fault) {
 	thread_local uint64_t last_end = 0, last_tsc = 0;
 	const uint64_t        now      = __rdtsc();
 	const bool            stream   = window_begin == last_end && now - last_tsc < 6'400'000;
-	if (stream && TryInvalidateCpuWriteWindow(fault, window_begin, stream_size)) {
+	if (stream && WriteWindow(fault, window_begin, stream_size)) {
 		last_end = window_begin + stream_size;
 		last_tsc = now;
 		return true;
 	}
-	if (!TryInvalidateCpuWriteWindow(fault, window_begin, window_size)) return false;
+	if (!WriteWindow(fault, window_begin, window_size)) return false;
 	last_end = window_begin + window_size;
 	last_tsc = now;
 	return true;

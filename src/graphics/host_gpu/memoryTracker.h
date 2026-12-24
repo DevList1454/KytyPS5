@@ -22,6 +22,9 @@ extern volatile std::atomic<uint32_t> kyty_local_async_reprotect_mode;
 
 namespace Libs::Graphics {
 
+// A write fault's window made the CPU's, not to be made so, or a lock on the way held by another (writeWindow.cpp).
+enum class WindowAnswer { No, Yes, Held };
+
 class MemoryTracker final {
 public:
 	explicit MemoryTracker(PageManager& page_manager);
@@ -92,6 +95,10 @@ public:
 	// protection change does not extend the caller's critical section.
 	[[nodiscard]] bool TryInvalidateCpuWriteWindow(uint64_t fault, uint64_t begin, uint64_t size,
 	                                               std::unique_lock<TextureCacheLock>* handoff = nullptr) noexcept;
+	// The same without waiting (writeWindow.cpp, KYTY_EMPTY_HANDED): Held, nothing changed and `held` its lock, where the region
+	// stays locked; `images`, held by the caller, released once the region is.
+	[[nodiscard]] WindowAnswer WriteWindowSoon(uint64_t fault, uint64_t begin, uint64_t size, std::unique_lock<TextureCacheLock>& images,
+	                                           const TrackingSpinLock*& held) noexcept;
 	[[nodiscard]] bool IsRegionGpuModified(uint64_t vaddr, uint64_t size);
 	void               MarkRegionAsCpuModified(uint64_t vaddr, uint64_t size);
 	// CPU-dirty, the write protection kept (RegionManager::MarkCpuDirtyKeepProtection): for a write through the

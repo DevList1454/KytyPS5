@@ -211,6 +211,7 @@ public:
 		m_readers.fetch_sub(1, std::memory_order_release);
 	}
 	[[nodiscard]] bool        OwnedByCurrentThread() const noexcept { return m_exclusive.OwnedByCurrentThread(); }
+	[[nodiscard]] bool        Held() const noexcept { return m_exclusive.Held(); } // (by any thread, alone: writeWindow.cpp)
 	[[nodiscard]] static bool HeldSharedHere() noexcept { return t_shared_depth != 0; }
 	[[nodiscard]] bool        SharedMode() const noexcept { return m_shared.load(std::memory_order_relaxed); }
 	// The shared mode on (once; never off), under the flag: no exclusive holder is inside meanwhile, and every exclusive
