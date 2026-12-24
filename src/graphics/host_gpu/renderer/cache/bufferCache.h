@@ -81,6 +81,7 @@ public:
 	// cache's, or the region's in `held`; and the processor given away until the texture cache's looks free.
 	[[nodiscard]] WindowAnswer WriteWindowSoon(uint64_t fault, uint64_t begin, uint64_t size, const TrackingSpinLock*& held);
 	void                       GiveWayToImages() const noexcept;
+	[[nodiscard]] bool         WindowsLetGo() const noexcept; // (whether this way serves now)
 	void                   ReadMemory(uint64_t vaddr, uint64_t size, bool is_write = false);
 	[[nodiscard]] Buffer&  GetBuffer(BufferId id) { return m_slot_buffers[id]; }
 	[[nodiscard]] Buffer* GetBufferIfLive(BufferId id) {

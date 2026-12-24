@@ -1,18 +1,22 @@
-// KYTY_EMPTY_HANDED (empty_handed, 1 with the weave, 0 without; live): a write fault gives its processor away with nothing in its hand.
+// KYTY_EMPTY_HANDED (empty_handed, 1 with the weave, 0 without; live): a write fault gives its processor away for one of the two
+// locks that are asked for again and again with neither of them, nor the table of mapped memory, in its hand.
 //
 // A game thread's write into a watched page (GpuResourceManager::HandleFault) holds the table of mapped memory, shared, while
 // it asks for the texture cache's lock, and that lock while it asks for the memory region's. Both ask again and again
 // (TrackingSpinLock::lock), and past 512 pauses give the processor to whoever is ready there, a thread of lower priority too. On a
-// busy PC the next turn comes milliseconds later, and until then everybody waits for what the thread has in its hand: the other
+// busy PC the next turn may come milliseconds later, and until then everybody waits for what the thread has in its hand: the other
 // job threads and the GPU thread for the texture cache, and the GPU thread, asleep and in no counter, for the table, which it
-// takes alone at each map and unmap. In a recording of 12 s round m02_01's hall (KytyPS5 v3 S408, read by S414) each of the
-// five times the texture cache's lock was held for 0.9 ms and more it was so (2.1 at most, seven threads and the GPU thread
-// asking), and threads stood without a processor with the table in hand for up to 9.3 ms.
+// takes alone at each map and unmap. In a recording of 12 s round m02_01's hall (KytyPS5 v3 S408, read by S414) that kept the
+// texture cache's lock for 2.1, 1.1 and 1.1 ms, once with six threads and the GPU thread asking, and threads stood without a
+// processor with the table in hand for up to 9.3 ms; the GPU thread met some 1 ms of it twice. With every processor busy, at the
+// desk, it waited up to 31 ms.
 //
 // So here neither lock is waited for with something in hand: each is asked for as long as lock() asks without giving way, and one
-// still held then has everything let go, the processor given away, and the fault begun again. A thread Windows takes off by
-// itself isn't covered. The functions below are the twins of GpuResourceManager's and BufferCache's
-// TryInvalidateCpuWriteWindow and of MemoryTracker's: a change there belongs here too.
+// still held then has everything let go, the processor given away, and the fault begun again. Not covered, as before: a thread
+// Windows takes off by itself, and the sleeping ones further in (the downloads' mutex, the address space's, a page region's lock).
+// The functions below are the twins of GpuResourceManager's and BufferCache's TryInvalidateCpuWriteWindow and of MemoryTracker's:
+// a change there belongs here too. They stand aside where the originals keep the texture cache's lock to the end
+// (KYTY_WRITE_WINDOW_HANDOFF=0) or it has readers (its shared mode, under KYTY_SPECULATE=4: they could turn every try away).
 // (A unit of its own: nothing the PGO profile covers is in it.)
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
 #include "graphics/host_gpu/renderer/cache/gpuResourceManager.h"
@@ -27,6 +31,10 @@
 #include <immintrin.h>
 #include <mutex>
 #include <shared_mutex>
+
+extern "C" {
+extern volatile std::atomic<uint32_t> kyty_local_write_window_handoff_mode; // (textureCache.cpp)
+}
 
 namespace Libs::Graphics {
 namespace {
@@ -77,8 +85,12 @@ WindowAnswer BufferCache::WriteWindowSoon(uint64_t fault, uint64_t begin, uint64
 	const auto       images = m_texture_cache.FindImagesInRegion(begin, size, true);
 	if (!images.empty() && !m_texture_cache.WriteWindowPassesImages(images, begin, size)) return WindowAnswer::No;
 	if (m_texture_cache.HasPendingDownload(begin, size)) return WindowAnswer::No;
-	if (!images.empty()) m_texture_cache.NoteWriteWindowImages(images, begin, size); // (again in the next round: a notice changes nothing twice)
+	if (!images.empty()) m_texture_cache.NoteWriteWindowImages(images, begin, size); // (again in the next round: the same ranges, their count one further)
 	return m_memory_tracker.WriteWindowSoon(fault, begin, size, lock, held);
+}
+
+bool BufferCache::WindowsLetGo() const noexcept {
+	return kyty_local_write_window_handoff_mode.load(std::memory_order_relaxed) != 0 && !m_texture_cache.m_lock.SharedMode();
 }
 
 void BufferCache::GiveWayToImages() const noexcept {
@@ -110,7 +122,7 @@ WindowAnswer GpuResourceManager::WriteWindowSoon(uint64_t fault, uint64_t window
 
 bool GpuResourceManager::WriteWindow(uint64_t fault, uint64_t window_begin, uint64_t window_size) {
 	static auto& on = LiveSwitch::FindBase("empty_handed");
-	if (on.load(std::memory_order_relaxed) != 0) {
+	if (on.load(std::memory_order_relaxed) != 0 && m_buffer_cache.WindowsLetGo()) {
 		for (uint32_t round = 0; round < Rounds; ++round) {
 			const TrackingSpinLock* held   = nullptr; // (the region's lock that stayed held; null: the texture cache's)
 			const auto              answer = WriteWindowSoon(fault, window_begin, window_size, held);
