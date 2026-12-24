@@ -225,6 +225,7 @@ void GraphicContext::DestroyAllocator() {
 	if (allocator == nullptr) {
 		return;
 	}
+	SpareBlock::Stop(); // (its thread reads the budget through what goes next)
 	LiveCounters::g_vma_report = nullptr;
 	g_report_allocator         = nullptr;
 	g_report_context           = nullptr;
@@ -238,7 +239,6 @@ void GraphicContext::DestroyAllocator() {
 		game_buffer_pool = nullptr;
 	}
 	DestroyAheadPools();
-	SpareBlock::Stop();
 	vmaDestroyAllocator(allocator);
 	allocator = nullptr;
 	for (const auto memory: simulation_ballast) device.freeMemory(memory);
@@ -320,6 +320,7 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 	if (!CanReportMemoryUsage() || allocator == nullptr) {
 		return 0;
 	}
+	const uint64_t spare = SpareBlock::Held(); // (KYTY_SPARE_BLOCK; before the figures: never too little taken off them)
 	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
 	vmaGetHeapBudgets(allocator, budgets);
 	const bool discrete =
@@ -333,7 +334,7 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 			usage += budgets[heap].usage;
 		}
 	}
-	return usage - std::min(usage, simulation_ballast_bytes + SpareBlock::Held());
+	return usage - std::min(usage, simulation_ballast_bytes + spare);
 }
 
 uint64_t GraphicContext::GetVideoMemoryRoom() const {
@@ -341,6 +342,7 @@ uint64_t GraphicContext::GetVideoMemoryRoom() const {
 	if (allocator == nullptr || !CanReportMemoryUsage()) {
 		return 0;
 	}
+	const uint64_t spare = SpareBlock::Held(); // (given back as soon as the room is needed)
 	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
 	vmaGetHeapBudgets(allocator, budgets);
 	const auto& heaps = physical_device_memory_properties.memoryHeaps;
@@ -354,7 +356,7 @@ uint64_t GraphicContext::GetVideoMemoryRoom() const {
 	}
 	// (The driver's usage holds KYTY_SIMULATE_VRAM_MB's ballast: the room left is the same.)
 	const auto& budget = budgets[video];
-	const uint64_t used = budget.usage - std::min<uint64_t>(budget.usage, SpareBlock::Held()); // (given back as soon as the room is needed)
+	const uint64_t used = budget.usage - std::min<uint64_t>(budget.usage, spare);
 	return budget.budget > used ? budget.budget - used : 0;
 }
 
@@ -362,6 +364,7 @@ uint64_t GraphicContext::GetTotalMemoryBudget() const {
 	if (allocator == nullptr) {
 		return 0;
 	}
+	const uint64_t spare = SpareBlock::Held(); // (KYTY_SPARE_BLOCK)
 	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
 	vmaGetHeapBudgets(allocator, budgets);
 	const bool discrete =
@@ -382,7 +385,7 @@ uint64_t GraphicContext::GetTotalMemoryBudget() const {
 		}
 	}
 	budget -= std::min(budget, simulation_ballast_bytes);
-	usage -= std::min(usage, simulation_ballast_bytes);
+	usage -= std::min(usage, simulation_ballast_bytes + spare);
 	local -= std::min(local, simulation_ballast_bytes);
 	if (discrete) {
 		return budget - std::min<uint64_t>(budget / 8, 1024ull * 1024 * 1024);

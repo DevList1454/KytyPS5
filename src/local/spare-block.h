@@ -7,15 +7,15 @@
 // The allocator (VMA) asks the driver for 256 MiB at a time, 64 on cards of less than 13 GiB, when a buffer or an image finds no room
 // in the blocks it has. On AMD's Windows driver that is 5 to 9 ms of the thread that asked: twice in the first 1.1 s after a new
 // player got control, frames of 17 ms between ones of 9 (KytyPS5 v3 S413), and ten times in eight walks through m02_01's hall.
-// - A thread of its own, asleep otherwise, fetches a block just as the allocator last asked for one, 100 ms after anybody's last
+// - A thread of its own (asleep until a block was dear, then with a look every 250 ms, 25 while one is wanted) fetches a block just as the allocator last asked for one, 100 ms after anybody's last
 //   call for video memory. The allocator's next request of exactly that kind, by the GPU thread, gets it at once.
 // - While the driver serves that fetch it serves nobody else's: a call of the GPU thread's own for video memory waits for the rest of
 //   it (measured, S414: 8 MiB 4.4 ms instead of 0.4). So the 100 ms; and a request for the very block under way waits for that one
 //   and never fetches a second. Submissions, pipelines and descriptors aren't held up; the card itself has 0.2 ms of work with it.
 // - Only where it pays: the GPU thread's own last fetch took 1 ms or longer on this card.
 // - It costs its size in video memory, held earlier than needed. Only with 1 GiB to spare under the line where the caches make
-//   room; given back 512 MiB under it, at the end, and as soon as the driver refuses anybody memory, who then asks again. The
-//   caches' figure of what is in use is without it (Held): none lets go of anything sooner for it.
+//   room; given back 512 MiB under it, at the end, and as soon as the driver refuses the allocator memory, which then asks again. The
+//   caches' figures of what is in use and of what they may use are without it (Held): none lets go of anything sooner for it.
 // Each block made, handed over, missed or given back is a line of the log, and counted: spare_block_made, _used, _missed, _wait_us.
 
 #include <cstdint>
