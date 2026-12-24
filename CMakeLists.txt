@@ -493,6 +493,8 @@ list(APPEND kyty_emulator_src
 	"${KYTY_SOURCE_DIR}/local/section-lists.cpp"
 	"${KYTY_SOURCE_DIR}/local/wait-log.h"
 	"${KYTY_SOURCE_DIR}/local/wait-log.cpp"
+	"${KYTY_SOURCE_DIR}/local/spare-block.h"
+	"${KYTY_SOURCE_DIR}/local/spare-block.cpp"
 	"${KYTY_SOURCE_DIR}/local/screenshot.h"
 	"${KYTY_SOURCE_DIR}/local/screenshot.cpp"
 	"${KYTY_SOURCE_DIR}/local/anti-lag.h"

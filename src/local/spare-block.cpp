@@ -1,0 +1,271 @@
+#include <vulkan/vulkan_core.h>
+
+#include "spare-block.h"
+
+#include "live-census.h"
+#include "live-counters.h"
+#include "live-switch.h"
+#include "local-platform.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <mutex>
+#include <thread>
+
+namespace SpareBlock {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+constexpr auto     Quiet    = 100ms;                  // (after anybody's last call for video memory)
+constexpr auto     Flipping = 50ms;                   // (the last flip no older: the game is shown, not held at a load)
+constexpr auto     Look     = 25ms;                   // (while a spare is wanted: whether it may be fetched)
+constexpr auto     Watch    = 250ms;                  // (while there is one: whether its room is needed)
+constexpr auto     Refused  = 30s;                    // (no spare after the driver refused somebody memory)
+constexpr uint64_t RoomMade = uint64_t {1024} << 20u; // (under the line, beside the spare: made; kept)
+constexpr uint64_t RoomKept = uint64_t {512} << 20u;
+constexpr int64_t  Dear     = 1'000'000;              // ns: a fetch that takes the GPU thread so long is worth a spare
+
+// Who has the spare's handle: nobody has one; its thread is at the driver for it; it lies ready; somebody is taking it out.
+enum State : uint32_t { None, Fetching, Ready, Leaving };
+
+Driver                           g_driver;
+VkPhysicalDeviceMemoryProperties g_types {};
+uint64_t                         g_block      = 0;
+void (*g_refresh)()                           = nullptr;
+std::atomic<int64_t>*            g_on         = nullptr;
+std::atomic<uint32_t>            g_state {None};
+VkDeviceMemory                   g_memory     = VK_NULL_HANDLE; // (Ready, and Leaving: whoever set that)
+std::atomic<uint32_t>            g_type {UINT32_MAX};           // the memory type of the block the GPU thread asked for last; none yet
+std::atomic<uint32_t>            g_spare_type {UINT32_MAX};     // the spare's own (set before it is fetched)
+std::atomic<bool>                g_dear {false};
+std::atomic<int64_t>             g_last_call {0}, g_last_refusal {0}, g_last_flip {0}; // steady-clock ns
+std::atomic<uint64_t>            g_used {0}, g_line {0}, g_held {0};
+std::mutex                       g_mutex; // (g_stop's, and the sleep's)
+std::condition_variable          g_wake;
+bool                             g_stop = false, g_news = false;
+std::thread                      g_thread;
+
+int64_t Now() {
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+}
+double Ms(int64_t ns) {
+	return static_cast<double>(ns) / 1e6;
+}
+long long UnixMs() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+bool On() {
+	return g_on->load(std::memory_order_relaxed) != 0;
+}
+
+template <typename... Args>
+void Line(const char* format, Args... args) {
+	static std::atomic<uint32_t> lines {0};
+	if (lines.fetch_add(1, std::memory_order_relaxed) >= 400) return;
+	std::printf(format, args...);
+	std::fflush(stdout);
+}
+
+void Wake() {
+	{
+		const std::scoped_lock lock(g_mutex);
+		g_news = true;
+	}
+	g_wake.notify_one();
+}
+
+// The request is for a block of many as the allocator makes them: its size, the card's own memory which the processor doesn't see,
+// and nothing said with it but that buffers in it may have addresses.
+bool ForABlock(const VkMemoryAllocateInfo& info, const VkAllocationCallbacks* callbacks) {
+	if (info.allocationSize != g_block || callbacks != nullptr || info.memoryTypeIndex >= g_types.memoryTypeCount) return false;
+	const auto flags = g_types.memoryTypes[info.memoryTypeIndex].propertyFlags;
+	if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0 || (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) return false;
+	const auto* next = static_cast<const VkMemoryAllocateFlagsInfo*>(info.pNext);
+	return next != nullptr && next->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO && next->pNext == nullptr &&
+	       next->flags == VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+}
+
+// The driver asked for a block as ForABlock knows it.
+VkResult Fetch(uint32_t type, VkDeviceMemory* memory) {
+	VkMemoryAllocateFlagsInfo flags {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+	flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+	VkMemoryAllocateInfo info {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+	info.pNext           = &flags;
+	info.allocationSize  = g_block;
+	info.memoryTypeIndex = type;
+	return g_driver.allocate(g_driver.device, &info, nullptr, memory);
+}
+
+// The spare taken out, by whoever is first; null where there is none. One under way is waited for.
+VkDeviceMemory TakeOut() {
+	for (;;) {
+		uint32_t state = g_state.load(std::memory_order_acquire);
+		if (state == None) return VK_NULL_HANDLE;
+		if (state != Ready) {
+			g_state.wait(state, std::memory_order_acquire);
+			continue;
+		}
+		if (!g_state.compare_exchange_strong(state, Leaving, std::memory_order_acq_rel)) continue;
+		const auto memory = std::exchange(g_memory, VK_NULL_HANDLE);
+		g_state.store(None, std::memory_order_release);
+		g_state.notify_all();
+		return memory;
+	}
+}
+
+// The spare back to the driver, whoever asks: true where there was one.
+bool GiveBack(const char* why) {
+	const auto memory = TakeOut();
+	if (memory == VK_NULL_HANDLE) return false;
+	const auto begin = Now();
+	g_driver.free(g_driver.device, memory, nullptr);
+	Line("Spare block: given back in %.1f ms: %s, unix_ms=%lld\n", Ms(Now() - begin), why, UnixMs());
+	return true;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL Allocate(VkDevice device, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory) {
+	const bool block = LiveCensus::g_render && ForABlock(*info, callbacks); // (another thread's own time is its own)
+	const auto begin = Now();
+	if (block && On() && g_spare_type.load(std::memory_order_acquire) == info->memoryTypeIndex) {
+		if (const auto spare = TakeOut(); spare != VK_NULL_HANDLE) {
+			const auto waited = Now() - begin;
+			*memory           = spare;
+			LiveCounters::Add(LiveCounters::SpareBlockUsed);
+			LiveCounters::Add(LiveCounters::SpareBlockWaitUs, static_cast<uint64_t>(waited) / 1000u);
+			g_last_call.store(Now(), std::memory_order_relaxed);
+			Wake();
+			Line("Spare block: %llu MiB handed to the GPU thread after %.3f ms, unix_ms=%lld\n", static_cast<unsigned long long>(g_block >> 20u), Ms(waited), UnixMs());
+			return VK_SUCCESS;
+		}
+	}
+	auto       result = g_driver.allocate(device, info, callbacks, memory);
+	const auto took   = Now() - begin;
+	if (result < 0) {
+		g_last_refusal.store(Now(), std::memory_order_relaxed);
+		if (GiveBack("the driver refused somebody memory")) result = g_driver.allocate(device, info, callbacks, memory);
+	}
+	g_last_call.store(Now(), std::memory_order_relaxed);
+	if (block && result == VK_SUCCESS) {
+		g_dear.store(took >= Dear, std::memory_order_relaxed);
+		g_type.store(info->memoryTypeIndex, std::memory_order_relaxed);
+		if (On()) {
+			LiveCounters::Add(LiveCounters::SpareBlockMissed);
+			Wake();
+		}
+	}
+	return result;
+}
+
+// Whether the caches leave room for a spare, `under` their line beside it.
+bool Room(uint64_t under) {
+	const auto used = g_used.load(std::memory_order_relaxed);
+	return used != 0 && used + g_block + under <= g_line.load(std::memory_order_relaxed);
+}
+
+// Whether a spare may be fetched now, there being room.
+bool May(int64_t now) {
+	const auto ns = [](auto time) { return std::chrono::duration_cast<std::chrono::nanoseconds>(time).count(); };
+	const auto refusal = g_last_refusal.load(std::memory_order_relaxed);
+	return now - g_last_call.load(std::memory_order_relaxed) >= ns(Quiet) &&
+	       now - g_last_flip.load(std::memory_order_relaxed) <= ns(Flipping) && (refusal == 0 || now - refusal >= ns(Refused));
+}
+
+void Main() {
+	LocalPlatform::SetThreadName("Kyty.Spare");
+	std::unique_lock lock(g_mutex);
+	while (!g_stop) {
+		const bool have = g_state.load(std::memory_order_acquire) == Ready;
+		const bool want = !have && On() && g_dear.load(std::memory_order_relaxed) && g_type.load(std::memory_order_relaxed) != UINT32_MAX;
+		g_news          = false;
+		lock.unlock();
+		if (have) {
+			const bool other = g_type.load(std::memory_order_relaxed) != g_spare_type.load(std::memory_order_relaxed);
+			if (const char* why = !On() ? "switched off" : !Room(RoomKept) ? "the caches will need the room" : other ? "another kind is asked for" : nullptr;
+			    why != nullptr && GiveBack(why))
+				g_last_call.store(Now(), std::memory_order_relaxed);
+		} else if (want && Room(RoomMade) && May(Now())) {
+			// (Counted from before the driver has it to after it has it no more: the caches' figure never holds it.)
+			g_held.store(g_block, std::memory_order_relaxed);
+			const auto type = g_type.load(std::memory_order_relaxed);
+			g_spare_type.store(type, std::memory_order_release);
+			g_state.store(Fetching, std::memory_order_release);
+			const auto     begin  = Now();
+			VkDeviceMemory memory = VK_NULL_HANDLE;
+			const auto     result = Fetch(type, &memory);
+			const auto     took   = Now() - begin;
+			g_memory              = memory;
+			if (result < 0) g_last_refusal.store(Now(), std::memory_order_relaxed);
+			else LiveCounters::Add(LiveCounters::SpareBlockMade);
+			g_state.store(result < 0 ? None : Ready, std::memory_order_release);
+			g_state.notify_all();
+			Line("Spare block: %llu MiB %s in %.1f ms, unix_ms=%lld\n", static_cast<unsigned long long>(g_block >> 20u), result < 0 ? "refused by the driver" : "taken ahead", Ms(took), UnixMs());
+			if (result >= 0) g_refresh(); // (else the caches' figure would be its size too low until the allocator asks by itself)
+		}
+		// (Handed over, given back or refused: the driver's figure read again, then it is counted no more.)
+		if (g_held.load(std::memory_order_relaxed) != 0 && g_state.load(std::memory_order_acquire) == None) {
+			g_refresh();
+			g_held.store(0, std::memory_order_relaxed);
+		}
+		lock.lock();
+		if (g_stop || g_news) continue;
+		const bool ready = g_state.load(std::memory_order_acquire) == Ready;
+		const auto news  = [] { return g_stop || g_news; };
+		if (ready) g_wake.wait_for(lock, Watch, news);
+		else if (On() && g_dear.load(std::memory_order_relaxed)) g_wake.wait_for(lock, Room(RoomMade) ? Look : Watch, news);
+		else g_wake.wait(lock, news); // (nobody asked for a block yet, or it isn't dear here, or the switch is off: AtFlip wakes it as it is set)
+	}
+}
+
+} // namespace
+
+PFN_vkAllocateMemory Start(const Driver& driver, const VkPhysicalDeviceMemoryProperties& types, uint64_t block, void (*refresh)()) {
+	if (LiveSwitch::AtStart("spare_block") == 0 || driver.allocate == nullptr || driver.free == nullptr || g_thread.joinable()) return nullptr;
+	g_driver  = driver;
+	g_types   = types;
+	g_block   = block;
+	g_refresh = refresh;
+	g_on      = &LiveSwitch::FindBase("spare_block");
+	g_stop    = false;
+	g_thread  = std::thread(Main);
+	std::printf("Spare block: on, %llu MiB kept ready once the GPU thread's own fetch took 1 ms or longer (KYTY_SPARE_BLOCK=0: off)\n", static_cast<unsigned long long>(block >> 20u));
+	std::fflush(stdout);
+	return Allocate;
+}
+
+void Stop() {
+	if (!g_thread.joinable()) return;
+	{
+		const std::scoped_lock lock(g_mutex);
+		g_stop = true;
+	}
+	g_wake.notify_all();
+	g_thread.join();
+	(void)GiveBack("the emulator ends");
+	Line("Spare block: %llu made, %llu handed over (the GPU thread waited %.1f ms for them), %llu times none was there\n",
+	     static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMade)), static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockUsed)),
+	     static_cast<double>(LiveCounters::Value(LiveCounters::SpareBlockWaitUs)) / 1000.0, static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMissed)));
+	g_type.store(UINT32_MAX, std::memory_order_relaxed);
+	g_spare_type.store(UINT32_MAX, std::memory_order_relaxed);
+	g_dear.store(false, std::memory_order_relaxed);
+	g_held.store(0, std::memory_order_relaxed);
+}
+
+void AtFlip(uint64_t used, uint64_t line) noexcept {
+	if (g_on == nullptr) return;
+	g_used.store(used, std::memory_order_relaxed);
+	g_line.store(line, std::memory_order_relaxed);
+	g_last_flip.store(Now(), std::memory_order_relaxed);
+	static int64_t was = -1; // (the GPU thread's)
+	if (const auto on = g_on->load(std::memory_order_relaxed); std::exchange(was, on) != on) Wake();
+}
+
+uint64_t Held() noexcept {
+	return g_held.load(std::memory_order_relaxed);
+}
+
+} // namespace SpareBlock

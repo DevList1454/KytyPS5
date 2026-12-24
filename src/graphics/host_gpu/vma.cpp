@@ -32,6 +32,7 @@
 #include "frame-gen.h"
 #include "live-counters.h"
 #include "local-platform.h"
+#include "spare-block.h"
 #include "wait-log.h"
 
 #include <cstdio>
@@ -46,6 +47,10 @@ void FlushBufferReclaimer(); // streamBuffer.cpp (KYTY_BUFFER_RECLAIM)
 // Local diagnostic (live `vma <path>`): VMA is thread-safe, so the live thread writes it.
 static VmaAllocator          g_report_allocator = nullptr;
 static const GraphicContext* g_report_context   = nullptr;
+// KYTY_SPARE_BLOCK: the driver's figure of the memory in use read again (VMA asks it itself only every 30 allocations).
+static void RereadBudget() {
+	if (g_report_context != nullptr) const_cast<GraphicContext*>(g_report_context)->RefreshMemoryBudget();
+}
 // Freed images kept for reuse (KYTY_IMAGE_POOL): at most 1 GiB, and a 16th of the GPU's memory budget.
 static uint64_t g_image_pool_limit = 1024ull << 20;
 static void WriteVmaReport(const char* path) {
@@ -101,6 +106,14 @@ bool GraphicContext::CreateAllocator() {
 			info.preferredLargeHeapBlockSize = uint64_t {64} << 20u;
 		}
 	}
+
+	// (KYTY_SPARE_BLOCK: the call above, or the one that hands over a block kept ready.)
+	if (const auto ready = SpareBlock::Start({functions.vkAllocateMemory != nullptr ? functions.vkAllocateMemory : VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory,
+	                                                functions.vkFreeMemory != nullptr ? functions.vkFreeMemory : VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory, device},
+	                                               physical_device_memory_properties,
+	                                               info.preferredLargeHeapBlockSize != 0 ? info.preferredLargeHeapBlockSize : VMA_DEFAULT_LARGE_HEAP_BLOCK_SIZE, RereadBudget);
+	    ready != nullptr)
+		functions.vkAllocateMemory = ready;
 
 	const auto result = static_cast<vk::Result>(vmaCreateAllocator(&info, &allocator));
 	if (result != vk::Result::eSuccess) {
@@ -225,6 +238,7 @@ void GraphicContext::DestroyAllocator() {
 		game_buffer_pool = nullptr;
 	}
 	DestroyAheadPools();
+	SpareBlock::Stop();
 	vmaDestroyAllocator(allocator);
 	allocator = nullptr;
 	for (const auto memory: simulation_ballast) device.freeMemory(memory);
@@ -269,6 +283,7 @@ uint64_t GraphicContext::DriverVideoMemory() const {
 	for (uint32_t heap = 0; heap < physical_device_memory_properties.memoryHeapCount; heap++)
 		if (physical_device_memory_properties.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)
 			own += budgets[heap].statistics.blockBytes;
+	own += SpareBlock::Held();
 	return video - std::min(video, own);
 }
 
@@ -292,7 +307,7 @@ void GraphicContext::LogVideoMemory(const char* label) const {
 	// use is the driver's own (pipelines, shader local memory, descriptors).
 	const uint64_t plain_in_system = std::min(plain, shared - std::min(shared, host));
 	const uint64_t plain_in_video  = plain - plain_in_system;
-	const uint64_t driver          = video - std::min(video, local + plain_in_video);
+	const uint64_t driver          = video - std::min(video, local + plain_in_video + SpareBlock::Held());
 	std::printf("Video memory (%s): %" PRIu64 " MiB in use of %" PRIu64 " MiB (VMA device-local %" PRIu64 " MiB, plain type %" PRIu64
 	            " MiB in video memory, driver %" PRIu64 " MiB); GPU system memory %" PRIu64 " MiB (plain type %" PRIu64
 	            " MiB, host-visible %" PRIu64 " MiB)\n",
@@ -318,7 +333,7 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 			usage += budgets[heap].usage;
 		}
 	}
-	return usage - std::min(usage, simulation_ballast_bytes);
+	return usage - std::min(usage, simulation_ballast_bytes + SpareBlock::Held());
 }
 
 uint64_t GraphicContext::GetVideoMemoryRoom() const {
@@ -339,7 +354,8 @@ uint64_t GraphicContext::GetVideoMemoryRoom() const {
 	}
 	// (The driver's usage holds KYTY_SIMULATE_VRAM_MB's ballast: the room left is the same.)
 	const auto& budget = budgets[video];
-	return budget.budget > budget.usage ? budget.budget - budget.usage : 0;
+	const uint64_t used = budget.usage - std::min<uint64_t>(budget.usage, SpareBlock::Held()); // (given back as soon as the room is needed)
+	return budget.budget > used ? budget.budget - used : 0;
 }
 
 uint64_t GraphicContext::GetTotalMemoryBudget() const {
