@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <utility>
 
 namespace Libs::Graphics {
 namespace {
@@ -47,7 +46,8 @@ void TrackingSpinLock::AskOn(uint32_t spins) const noexcept {
 	YieldCpu();
 	const auto now = Clock::now();
 	wait.away      = std::max(wait.away, now - from);
-	if (now - wait.told >= WaitLog::HolderAt && !std::exchange(wait.looked, true)) WaitLog::Holder(wait.holder, (now - wait.told).count());
+	if (now - wait.told >= WaitLog::HolderAt && !wait.looked && m_owner.load(std::memory_order_relaxed) != 0)
+		wait.looked = true, WaitLog::Holder(m_owner, (now - wait.told).count());
 	if (!m_lock.test(std::memory_order_relaxed)) wait.Free(now, TextureCacheLock::Is(this) ? "the texture cache's lock" : "a memory region's lock");
 }
 

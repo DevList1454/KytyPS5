@@ -70,7 +70,7 @@ void Note(Clock::time_point begin, const char* what) {
 struct Kind {
 	uint64_t size = 0;
 	uint32_t type = 0;
-	bool     own  = false; // (one buffer's or image's: VMA says so to the driver)
+	bool     own  = false; // (one buffer's or image's: VMA says so to the driver. Not for a piece's own, KYTY_BUFFER_PIECES: many buffers')
 };
 std::mutex                                g_kinds_mutex;
 std::unordered_map<VkDeviceMemory, Kind>& g_kinds = *new std::unordered_map<VkDeviceMemory, Kind>; // (the allocator goes late)
@@ -335,8 +335,9 @@ void Asked(int64_t ns, int64_t away, const char* what, uint32_t holder) noexcept
 	std::fflush(stdout);
 }
 
-void Holder(uint32_t holder, int64_t ns) noexcept {
+void Holder(const std::atomic<uint32_t>& owner, int64_t ns) noexcept {
 #if defined(_WIN32)
+	const uint32_t holder = owner.load(std::memory_order_relaxed);
 	if (Mode() < 2 || holder == 0 || holder == LocalPlatform::ThreadId()) return;
 	static std::atomic<int64_t> last {0};
 	const int64_t               now  = Clock::now().time_since_epoch().count();
@@ -345,18 +346,16 @@ void Holder(uint32_t holder, int64_t ns) noexcept {
 	if (now - then < 5'000'000 || !last.compare_exchange_strong(then, now, std::memory_order_relaxed) || !lines.Room()) return;
 	const uint64_t thread = LocalPlatform::OpenThreadForSampling(holder);
 	if (thread == 0) return;
-	const uint64_t cycles = LocalPlatform::ThreadCycles(thread), tsc = __rdtsc();
-	while (__rdtsc() - tsc < 200'000) _mm_pause(); // (some 50 us)
-	const bool runs = (LocalPlatform::ThreadCycles(thread) - cycles) * 4 > __rdtsc() - tsc;
 	Place      place;
-	const bool got = LocalPlatform::SampleThread(thread, 0, 0, place.stack.data(), place.stack.size());
+	const bool got   = LocalPlatform::SampleThread(thread, 0, 0, place.stack.data(), place.stack.size());
+	const bool still = owner.load(std::memory_order_relaxed) == holder; // (let go meanwhile, its stack may be from after that)
 	LocalPlatform::CloseThreadForSampling(thread);
 	std::printf("[tsc %llu] Lock holder: thread %u, %.1f ms into a wait of thread %u for it, %s, at%s, unix_ms=%lld\n", static_cast<unsigned long long>(__rdtsc()),
-	            holder, static_cast<double>(ns) / 1e6, LocalPlatform::ThreadId(), runs ? "on a processor" : "on none", got ? Said(place).c_str() : " (not seen)",
+	            holder, static_cast<double>(ns) / 1e6, LocalPlatform::ThreadId(), still ? "had it still" : "had let go of it by then", got ? Said(place).c_str() : " (not seen)",
 	            static_cast<long long>(UnixMs()));
 	std::fflush(stdout);
 #else
-	(void)holder, (void)ns;
+	(void)owner, (void)ns;
 #endif
 }
 
