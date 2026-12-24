@@ -144,6 +144,34 @@ static class LauncherCatalogTests {
 			heights.Find("ratio").Set("16:9");
 			Check(tall.Settings.Int("render") == 2160 && tall.Settings.Str("resolution") == "2560x1440", "16:9 does not bring 2160 and the size back");
 
+			// A Sony controller's reports, each kind it sends: the DualSense's over USB, its short and its full one over
+			// Bluetooth, the DualShock 4's over USB and its full one over Bluetooth.
+			Func<int, int, int, byte[]> report = (id, sticks, buttons) => {
+				var bytes = new byte[78];
+				bytes[0] = (byte)id;
+				for (int i = 0; i < 4; i++) bytes[sticks + i] = 128;
+				bytes[buttons] = 8;
+				return bytes;
+			};
+			foreach (var kind in new[] { new[] { 0x01, 1, 8, 0, 0 }, new[] { 0x01, 1, 5, 1, 0 }, new[] { 0x31, 2, 9, 1, 0 }, new[] { 0x01, 1, 5, 0, 1 }, new[] { 0x11, 3, 7, 1, 1 } }) {
+				Func<byte[], int> held = bytes => SonyPad.Parse(bytes, kind[3] != 0, kind[4] != 0);
+				var name = "report 0x" + kind[0].ToString("x") + (kind[3] != 0 ? " Bluetooth" : " USB") + (kind[4] != 0 ? " DualShock 4" : "");
+				Check(held(report(kind[0], kind[1], kind[2])) == 0, name + ": something held at rest");
+				foreach (var press in new[] { "0 0 up", "0 2 right", "0 4 down", "0 6 left", "0 24 reset", "0 40 ok", "0 72 back", "0 136 more", "1 1 previous", "1 2 next", "1 32 play" }) {
+					var parts = press.Split(' ');
+					var bytes = report(kind[0], kind[1], kind[2]);
+					bytes[kind[2] + int.Parse(parts[0])] = byte.Parse(parts[1]);
+					Check(held(bytes) == Gamepad.Bit(parts[2]), name + ": " + parts[2]);
+				}
+				foreach (var stick in new[] { "0 0 left", "0 255 right", "1 0 up", "1 255 down", "3 0 scrollUp", "3 255 scrollDown" }) {
+					var parts = stick.Split(' ');
+					var bytes = report(kind[0], kind[1], kind[2]);
+					bytes[kind[1] + int.Parse(parts[0])] = byte.Parse(parts[1]);
+					Check(held(bytes) == Gamepad.Bit(parts[2]), name + ": the stick " + parts[2]);
+				}
+			}
+			Check(SonyPad.Parse(new byte[78], true, false) == -1, "a report of another kind is read");
+
 			// Every text has its Chinese and Russian, its own unless it is a name or a number.
 			var missing = Strings.Untranslated().ToList();
 			Check(missing.Count == 0, "not translated: " + string.Join(", ", missing));

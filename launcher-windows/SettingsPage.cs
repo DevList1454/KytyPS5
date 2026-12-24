@@ -34,7 +34,9 @@ partial class MainWindow {
 	readonly Dictionary<string, string> currentRow = new Dictionary<string, string>(); // (each page's setting the note is about)
 	readonly HashSet<string> opened = new HashSet<string>();                           // (the pages whose "Show more" was pressed)
 	readonly TranslateTransform noteShift = new TranslateTransform();
-	readonly DispatcherTimer restTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+	// The row under the mouse lights at once. The note turns to it a moment later, so that crossing other rows on the way
+	// to the note leaves it as it is. (At the input's own priority: a lower one waits for the mouse to stop.)
+	readonly DispatcherTimer restTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(70) };
 	string resting;          // the row the mouse is over
 	bool noteOpen;           // "More": stays as the player leaves it
 	bool refreshing;         // the controls are being set from the settings: their events are not choices
@@ -208,10 +210,14 @@ partial class MainWindow {
 		view.Frame.Tag = "row." + id;
 		view.Frame.MouseEnter += (s, e) => {
 			resting = id;
+			LightRow(id);
 			restTimer.Stop();
 			restTimer.Start();
 		};
-		view.Frame.MouseLeave += (s, e) => resting = null;
+		view.Frame.MouseLeave += (s, e) => {
+			resting = null;
+			LightRow(CurrentItem()?.Id);
+		};
 		view.Frame.PreviewMouseDown += (s, e) => SetCurrent(id);
 		view.Frame.IsKeyboardFocusWithinChanged += (s, e) => { if (view.Frame.IsKeyboardFocusWithin) SetCurrent(id); };
 		rows.Add(view);
@@ -219,12 +225,16 @@ partial class MainWindow {
 		lines.Add(view.Frame);
 	}
 
+	// The one lit row: the mouse's, else the note's.
+	void LightRow(string id) {
+		foreach (var row in rows) Ui.SetCurrent(row.Frame, row.Item.Id == id);
+	}
+
 	void SetCurrent(string id) {
 		var before = CurrentItem();
 		currentRow[page] = id;
-		if (before == null || before.Id == id) return;
-		foreach (var row in rows) Ui.SetCurrent(row.Frame, row.Item.Id == id);
-		RefreshNote();
+		LightRow(id);
+		if (before != null && before.Id != id) RefreshNote();
 	}
 
 	RowView SettingRow(Item item) {

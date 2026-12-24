@@ -174,7 +174,7 @@ static class LauncherWindowTests {
 				window.Width = size.Width;
 				window.Height = size.Height;
 				window.UpdateLayout();
-				foreach (var problem in window.TestController().Concat(window.TestDirections(ref views))) Problem(pc + " " + size.Width + "x" + size.Height + ": " + problem);
+				foreach (var problem in window.TestController().Concat(window.TestMouse()).Concat(window.TestDirections(ref views))) Problem(pc + " " + size.Width + "x" + size.Height + ": " + problem);
 			}
 			window.Close();
 		}
@@ -309,6 +309,34 @@ partial class MainWindow {
 		undo = null;
 		saveTimer.Stop();
 		catalog.HeightsFromSettings();
+		return wrong;
+	}
+
+	// The mouse over the rows: the one under it lit at once and alone, the note after a moment, and not for a row only crossed.
+	internal List<string> TestMouse() {
+		var wrong = new List<string>();
+		Action<bool, string> check = (right, what) => { if (!right) wrong.Add("mouse: " + what); };
+		Go("display");
+		UpdateLayout();
+		Action<int, bool> over = (index, enter) => rows[index].Frame.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = enter ? Mouse.MouseEnterEvent : Mouse.MouseLeaveEvent });
+		Func<string> lit = () => string.Join(",", rows.Where(r => Ui.GetCurrent(r.Frame)).Select(r => r.Item.Id));
+		Func<string> told = () => ((TextBlock)note.Children[0]).Text;
+		Action<int> wait = ms => {
+			var watch = System.Diagnostics.Stopwatch.StartNew();
+			while (watch.ElapsedMilliseconds < ms) Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+		};
+		over(2, true);
+		check(lit() == rows[2].Item.Id, "lit at once: " + lit());
+		check(told() != rows[2].Item.Name(), "the note turned at once");
+		wait(150);
+		check(told() == rows[2].Item.Name(), "the note after a moment is still about " + told());
+		over(2, false);
+		over(1, true);
+		wait(20);
+		over(1, false);
+		check(lit() == rows[2].Item.Id, "after a row only crossed, lit: " + lit());
+		wait(150);
+		check(told() == rows[2].Item.Name(), "a row only crossed turned the note to " + told());
 		return wrong;
 	}
 
