@@ -320,7 +320,7 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 	if (!CanReportMemoryUsage() || allocator == nullptr) {
 		return 0;
 	}
-	const uint64_t spare = SpareBlock::Held(); // (KYTY_SPARE_BLOCK; before the figures: never too little taken off them)
+	const uint64_t spare = SpareBlock::Held(); // (KYTY_SPARE_BLOCK; before the figures, else one let go between the two would be missing from it)
 	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
 	vmaGetHeapBudgets(allocator, budgets);
 	const bool discrete =

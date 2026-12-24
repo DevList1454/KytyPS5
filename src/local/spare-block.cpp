@@ -46,8 +46,9 @@ std::atomic<uint32_t>            g_spare_type {UINT32_MAX};     // the spare's o
 std::atomic<bool>                g_dear {false};
 std::atomic<int64_t>             g_last_call {0}, g_last_refusal {0}, g_last_flip {0}; // steady-clock ns
 std::atomic<uint64_t>            g_used {0}, g_line {0}, g_held {0};
-std::mutex                       g_mutex; // (g_stop's, and the sleep's)
-std::condition_variable          g_wake;
+// (Never freed, as the thread's object: a program may end while it sleeps in them, and glibc's pthread_cond_destroy waits for a waiter.)
+std::mutex&                      g_mutex = *new std::mutex; // (g_stop's, and the sleep's)
+std::condition_variable&         g_wake  = *new std::condition_variable;
 bool                             g_stop = false, g_news = false;
 std::thread*                     g_thread = nullptr; // (never freed while it runs: a program that ends without Stop ends with it running)
 
@@ -127,10 +128,11 @@ VkDeviceMemory TakeOut(uint32_t type) {
 	}
 }
 
-// The spare back to the driver, whoever asks: true where there was one.
+// The spare back to the driver, whoever asks: true where there was one, given back by another while this one waited for it too.
 bool GiveBack(const char* why) {
+	if (g_state.load(std::memory_order_acquire) == None) return false;
 	const auto memory = TakeOut(UINT32_MAX);
-	if (memory == VK_NULL_HANDLE) return false;
+	if (memory == VK_NULL_HANDLE) return true;
 	const auto begin = Now();
 	g_driver.free(g_driver.device, memory, nullptr);
 	Set(None); // (not before: its thread takes it out of the caches' figure then)
@@ -200,12 +202,12 @@ void Main() {
 			if (const char* why = !On() ? "switched off" : !Room(RoomKept) ? "the caches will need the room" : other ? "another kind is asked for" : nullptr;
 			    why != nullptr && GiveBack(why))
 				g_last_call.store(Now(), std::memory_order_relaxed);
-		} else if (want && Room(RoomMade) && May(Now())) {
+		} else if (uint32_t none = None; want && Room(RoomMade) && May(Now()) && g_state.compare_exchange_strong(none, Fetching, std::memory_order_acq_rel)) {
+			// (From None alone: one that somebody has just taken out, and may put back, isn't written over.)
 			// (Counted from before the driver has it to after it has it no more: the caches' figure never holds it.)
 			g_held.store(g_block, std::memory_order_relaxed);
 			const auto type = g_type.load(std::memory_order_relaxed);
-			g_spare_type.store(type, std::memory_order_release);
-			g_state.store(Fetching, std::memory_order_release);
+			g_spare_type.store(type, std::memory_order_relaxed); // (read by whoever takes it out, after Ready)
 			const auto     begin  = Now();
 			VkDeviceMemory memory = VK_NULL_HANDLE;
 			const auto     result = Fetch(type, &memory);
