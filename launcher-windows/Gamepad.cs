@@ -41,6 +41,9 @@ sealed class Gamepad {
 
 	public Gamepad(Action<string, string> pressed) {
 		this.pressed = pressed;
+	}
+
+	public void Start() {
 		new Thread(Read) { IsBackground = true, Name = "Controller" }.Start();
 	}
 
@@ -69,7 +72,7 @@ sealed class Gamepad {
 				foreach (var gone in sony.Where(p => p.Value.Gone || !there.Contains(p.Key)).Select(p => p.Key).ToList()) {
 					sony[gone].Close();
 					sony.Remove(gone);
-					sources.Remove(gone);
+					Gone(gone);
 				}
 				foreach (var path in there.Where(p => !sony.ContainsKey(p))) {
 					var pad = SonyPad.Open(path);
@@ -79,13 +82,22 @@ sealed class Gamepad {
 			foreach (var index in xbox) {
 				var held = XInput.Read(index);
 				if (held >= 0) Take("xbox" + index, "xbox", held, now);
+				else Gone("xbox" + index);
 			}
 			foreach (var pad in sony)
 				if (pad.Value.Held >= 0) Take(pad.Key, "ps", pad.Value.Held, now);
 		}
 	}
 
-	void Take(string id, string kind, int on, int now) {
+	// A controller unplugged, a button still held on it perhaps: it no longer keeps the others out.
+	internal void Gone(string id) {
+		Source source;
+		if (!sources.TryGetValue(id, out source)) return;
+		if (inUse == source) inUse = null;
+		sources.Remove(id);
+	}
+
+	internal void Take(string id, string kind, int on, int now) {
 		Source source;
 		if (!sources.TryGetValue(id, out source)) sources[id] = source = new Source { Ignored = on };
 		source.Ignored &= on;

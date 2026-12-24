@@ -21,8 +21,8 @@ partial class MainWindow {
 	TextBlock heroTitle;
 	Button bigPlay, primary; // (Play where the game is ready; the page's red button: Play, or the step to take now)
 
-	bool ChoosingGame { get { return choosing || !game.Found && !gameLoading; } }
-	bool ChoosingFirst { get { return !game.Found && !gameLoading && page == "play"; } }
+	bool ChoosingGame { get { return choosing || !game.Playable && !gameLoading; } }
+	bool ChoosingFirst { get { return !game.Playable && !gameLoading && page == "play"; } }
 	bool ShadersToDo { get { return storeState == StoreState.None || storeState == StoreState.Outdated || storeState == StoreState.OutdatedAll; } }
 
 	TextBlock Text(string text, string style = "Desc") {
@@ -63,7 +63,7 @@ partial class MainWindow {
 		var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
 		titles.Children.Add(titleBox);
 		titles.Children.Add(line);
-		var name = game.Name.Length != 0 ? game.Name : game.Found ? game.TitleId : System.IO.Path.GetFileNameWithoutExtension(game.Path);
+		var name = game.Name.Length != 0 ? game.Name : game.Found ? game.TitleId : NameOf(game.Path);
 		bigPlay = primary = null;
 		if (ChoosingGame || ShadersToDo) {
 			heroTitle.Text = ChoosingFirst ? T("play.first") : name;
@@ -102,6 +102,11 @@ partial class MainWindow {
 		FitScene();
 		if (focused != null) FocusTag(PlayHost, focused);
 		else if (IsLoaded && (Keyboard.FocusedElement == null || Keyboard.FocusedElement == this)) primary.Focus();
+	}
+
+	// (Its folder's or file's name; a path in the settings file can hold characters no path has.)
+	static string NameOf(string path) {
+		return path.IndexOfAny(System.IO.Path.GetInvalidPathChars()) >= 0 ? path : System.IO.Path.GetFileNameWithoutExtension(path);
 	}
 
 	void Line(FrameworkElement element) {
@@ -153,7 +158,7 @@ partial class MainWindow {
 
 	FrameworkElement GameCheck() {
 		if (gameLoading) return Check(Mark.Wait, T("check.game"), T("check.shaders.checking"));
-		return Check(Mark.Good, T("check.game"), F("check.game.ok", game.ShortVersion), MakeButton(T("button.change"), "LinkButton", "change", () => {
+		return Check(game.Found ? Mark.Good : Mark.Warn, T("check.game"), game.Found ? F("check.game.ok", game.ShortVersion) : T("check.game.unread"), MakeButton(T("button.change"), "LinkButton", "change", () => {
 			choosing = true;
 			BuildPlay();
 			FocusPlay();
@@ -258,7 +263,7 @@ partial class MainWindow {
 
 	FrameworkElement Steps() {
 		var first = ChoosingGame;
-		var bad = !game.Found && S.Str("game").Length != 0;
+		var bad = !game.Playable && S.GamePath.Length != 0;
 		var folder = MakeButton(T("button.choose"), "StepButton", "folder", BrowseGame);
 		primary = folder;
 		var zar = MakeButton(T("button.zarFile"), "FlatButton", "zar", BrowseZar);
@@ -321,13 +326,13 @@ partial class MainWindow {
 	}
 
 	void BrowseGame() {
-		var current = S.Str("game");
+		var current = S.GamePath;
 		var chosen = FolderPicker.Pick(this, T("dialog.game"), System.IO.Directory.Exists(current) ? current : null);
 		if (chosen != null) SetGame(chosen);
 	}
 
 	void BrowseZar() {
-		var current = S.Str("game");
+		var current = S.GamePath;
 		var dialog = new Microsoft.Win32.OpenFileDialog { Title = T("dialog.zar"), Filter = "ZArchive (*.zar)|*.zar" };
 		if (System.IO.File.Exists(current)) dialog.InitialDirectory = System.IO.Path.GetDirectoryName(current);
 		if (dialog.ShowDialog(this) == true) SetGame(dialog.FileName);

@@ -101,8 +101,12 @@ partial class CheatsWindow : Window {
 		window.Ok.Click += (s, e) => window.DialogResult = true;
 		if (window.ShowDialog() != true) return;
 		var wanted = window.boxes.Select(b => b.IsChecked == true).ToArray();
-		var result = Save(file, before, wanted);
-		if (result != null) Notice.Show(owner, Strings.T(result));
+		try {
+			var result = Save(file, before, wanted);
+			if (result != null) Notice.Show(owner, Strings.T(result));
+		} catch (Exception e) {
+			Notice.Show(owner, Strings.F("cheats.unsaved", file, e.Message)); // (a read-only file, or one another program holds)
+		}
 	}
 
 	// The flags written; null, or what went wrong (the file left as it was, or put back from its backup).
@@ -120,6 +124,7 @@ partial class CheatsWindow : Window {
 		var text = new StringBuilder();
 		Write(text, data, 0);
 		text.Append("\r\n");
+		if (File.Exists(file + ".bak")) File.SetAttributes(file + ".bak", FileAttributes.Normal); // (a read-only file's copy is read-only)
 		File.Copy(file, file + ".bak", true);
 		File.WriteAllText(file, text.ToString(), new UTF8Encoding(false));
 		// Read back: the same names and flags, or the backup goes back.

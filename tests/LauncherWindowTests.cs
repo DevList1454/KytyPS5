@@ -4,6 +4,8 @@
 //   --test layout <file> <languages> <pc> ...   every page, size and state of the PCs named (LauncherContext.Simulate): no text
 //                                         cut off, outside its place or under another, none smaller than the design's
 //   --test file <file>                    the window opened, every page looked at, and closed: launcher-settings.json as it was
+//   --test ways <file>                    what a player can run into: odd paths, a game without its title, a file that cannot be
+//                                         written, resets and "Undo", greyed lists
 //   --test keys <file> <pc> ...           every control of every page reached by the directions alone, and shown while it is
 // What went wrong is written to <file>; the exit code is 0 when nothing did.
 using System;
@@ -37,6 +39,7 @@ static class LauncherWindowTests {
 			switch (args[1]) {
 				case "layout": Layout(args[3].Split('+'), args.Skip(4).ToArray()); break;
 				case "file": File1(); break;
+				case "ways": Ways(); break;
 				case "keys": Keys(args.Skip(3).ToArray()); break;
 				default: throw new ArgumentException(args[1]);
 			}
@@ -57,6 +60,10 @@ static class LauncherWindowTests {
 		var context = new LauncherContext();
 		context.Settings.ReadOnly = true;
 		if (pc.Contains("nogame")) context.Settings.Set("game", "");
+		if (pc.Contains("untitled")) {
+			var folder = Directory.CreateDirectory(Path.Combine(context.Root, "untitled", "PPSA01341-app0")).FullName;
+			using (new FileStream(Path.Combine(folder, "eboot.bin"), FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite)) context.Settings.Set("game", folder);
+		}
 		if (pc.Contains("badgame")) context.Settings.Set("game", "C:\\not\\a\\game");
 		Strings.Language = Strings.Named(language);
 		return new MainWindow(context);
@@ -161,6 +168,77 @@ static class LauncherWindowTests {
 		if (before == null ? after != null : after == null || !before.SequenceEqual(after)) Problem("launcher-settings.json changed");
 	}
 
+	// Waits as a program does, its timers and other threads' work going on.
+	internal static void Pass(int milliseconds) {
+		var frame = new System.Windows.Threading.DispatcherFrame();
+		var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+		timer.Tick += (s, e) => { timer.Stop(); frame.Continue = false; };
+		timer.Start();
+		System.Windows.Threading.Dispatcher.PushFrame(frame);
+	}
+
+	static MainWindow Aside(LauncherContext context) {
+		var window = new MainWindow(context) { Left = -20000, Top = 0, WindowStartupLocation = WindowStartupLocation.Manual, ShowActivated = false, ShowInTaskbar = false };
+		window.Show();
+		window.UpdateLayout();
+		return window;
+	}
+
+	static void Ways() {
+		Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown; // (one window after another)
+		LauncherContext.Simulate = "";
+		Strings.Language = UiLanguage.English;
+		var folder = Path.Combine(new LauncherContext().Root, "ways");
+		if (Directory.Exists(folder)) Directory.Delete(folder, true);
+		Directory.CreateDirectory(Path.Combine(folder, "game"));
+		File.WriteAllText(Path.Combine(folder, "game", "eboot.bin"), "");
+		File.WriteAllText(Path.Combine(folder, "game.zar"), "");
+		var file = Path.Combine(folder, "launcher-settings.json");
+		Func<object[], LauncherContext> with = settings => {
+			File.Delete(file);
+			var context = new LauncherContext(folder, new Settings(file), 32UL << 30, 16);
+			for (int i = 0; i + 1 < settings.Length; i += 2) context.Settings.Set((string)settings[i], settings[i + 1]);
+			return context;
+		};
+		Action<string, bool> check = (what, right) => { views++; if (!right) Problem("ways: " + what); };
+		// Paths as a hand or Explorer's "Copy as path" leaves them.
+		foreach (var path in new[] { "\"" + folder + "\\game\"", "C:\\a|b", "C:\\a\nb", "\"", "<none>" }) {
+			var window = Aside(with(new object[] { "game", path, "streamline", path }));
+			check("a game path " + path + (path.Contains("game") ? " is not taken" : " is taken"), window.TestPlays() == path.Contains("game"));
+			window.Close();
+		}
+		// A game whose title cannot be read: Play is there, for a folder and for a .zar.
+		foreach (var path in new[] { Path.Combine(folder, "game"), Path.Combine(folder, "game.zar") }) {
+			var window = Aside(with(new object[] { "game", path }));
+			Pass(400);
+			check(Path.GetFileName(path) + " without a title: no Play", window.TestPlays());
+			check(Path.GetFileName(path) + " without a title: still being looked at", !window.TestText().Contains(Strings.T("play.checking")) && window.TestText().Contains(Strings.T("check.game.unread")));
+			window.Close();
+		}
+		check("a folder without a game has Play", !new Func<bool>(() => { var window = Aside(with(new object[] { "game", folder })); var plays = window.TestPlays(); window.Close(); return plays; })());
+		// A settings file that cannot be written for a moment, then as the window closes.
+		foreach (var closing in new[] { false, true }) {
+			var window = Aside(with(new object[0]));
+			File.WriteAllText(file, "{}");
+			using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+				window.TestChoose("display", "vsync", true);
+				Pass(500);
+				check("a change that is not saved is said to be", window.TestText().Contains(Strings.T("bar.unsaved")));
+			}
+			if (!closing) Pass(2300);
+			check("the bar still says it is not saved", closing || window.TestText().Contains(Strings.T("bar.saved")));
+			window.Close();
+			check("a change is lost" + (closing ? " as the window closes" : ""), new Settings(file).Bool("vsync"));
+		}
+		foreach (var pc in new[] { "amd", "rtx" }) {
+			var window = Window(pc, "en");
+			foreach (var problem in window.TestResets()) Problem("ways: " + pc + ": " + problem);
+			views++;
+		}
+		Strings.Language = UiLanguage.English;
+		Directory.Delete(folder, true);
+	}
+
 	static void Keys(string[] pcs) {
 		foreach (var pc in pcs) {
 			var window = Window(pc, "en");
@@ -230,12 +308,99 @@ partial class MainWindow {
 			yield return id + " all changed";
 		}
 		Go("audio");
-		Reset(catalog.Items.Where(i => i.Changed && i.Id != "uilang").ToList(), T("reset.allDone"));
+		Reset(catalog.Items.Where(i => i.Changed && i.Id != "uilang").ToList(), () => T("reset.allDone"));
 		yield return "after reset all";
+		undo = null;
+		message = null;
+		unsaved = true;
+		RefreshBar();
+		yield return "not saved";
+		unsaved = false;
 		S.Restore(kept);
 		undo = null;
 		saveTimer.Stop();
 		catalog.HeightsFromSettings();
+	}
+
+	internal bool TestPlays() { return page == "play" && bigPlay != null && bigPlay.IsVisible; }
+
+	// Every text the window shows, a line each.
+	internal string TestText() {
+		var text = new StringBuilder();
+		Action<DependencyObject> read = null;
+		read = at => {
+			if (at is UIElement && ((UIElement)at).Visibility != Visibility.Visible) return;
+			if (at is TextBlock) text.AppendLine(((TextBlock)at).Text);
+			for (int i = 0; i < VisualTreeHelper.GetChildrenCount(at); i++) read(VisualTreeHelper.GetChild(at, i));
+		};
+		UpdateLayout();
+		read(Root);
+		return text.ToString();
+	}
+
+	internal void TestChoose(string pageId, string id, object value) {
+		Go(pageId);
+		Choose(catalog.Find(id), value);
+	}
+
+	// Resets and what "Undo" brings back, the row led to from the Play page, a greyed list, the links in a note.
+	internal List<string> TestResets() {
+		var wrong = new List<string>();
+		Action<bool, string> check = (right, what) => { if (!right) wrong.Add(what); };
+		LayOut(new Size(1280, 800));
+		Func<string, bool> button = tag => Tagged(Bar, tag) != null;
+		foreach (var where in new[] { "launcher", "changed" }) {
+			S.Set("vsync", true);
+			S.Set("ui_language", "ru");
+			ChangeLanguage();
+			Go(where);
+			Reset(catalog.Items.Where(i => i.Changed).ToList(), () => T("reset.allDone"));
+			check(!S.Bool("vsync") && S.Str("ui_language") == "", where + ": reset all leaves something");
+			check(undo != null && button("undo") && message == T("reset.allDone"), where + ": no \"Undo\" after a reset of all with the language");
+			S.Set("streamline", "C:\\chosen since");
+			S.Set("keyboard_bindings", "changed since");
+			Undo();
+			check(S.Bool("vsync") && S.Str("ui_language") == "ru" && Strings.Language == UiLanguage.Russian, where + ": \"Undo\" does not bring back all");
+			check(S.Str("streamline") == "C:\\chosen since" && S.Str("keyboard_bindings") == "changed since", where + ": \"Undo\" takes back what came after the reset");
+			S.Set("vsync", false);
+			S.Set("ui_language", "");
+			S.Set("streamline", "");
+			ChangeLanguage();
+		}
+		Go("graphics");
+		LayOut(new Size(1280, 800));
+		var led = context.RtxGpu ? "streamline" : "fsrdir";
+		Highlight(led);
+		var frame = rows.First(r => r.Item.Id == led).Frame;
+		var background = ((Border)frame.Template.FindName("Bd", frame));
+		check(!SystemParameters.ClientAreaAnimation || background.ReadLocalValue(Border.BackgroundProperty) != DependencyProperty.UnsetValue, "the row led to does not glow");
+		SetCurrent("upscaler");
+		check(background.ReadLocalValue(Border.BackgroundProperty) == DependencyProperty.UnsetValue, "two rows are lit");
+		// Greyed: nothing in it can be chosen, whatever the list is told.
+		foreach (var info in catalog.Pages) {
+			opened.Add(info.Id);
+			Go(info.Id);
+			LayOut(new Size(1280, 800));
+			foreach (var row in rows.ToList()) {
+				var options = row.Item.Options == null ? new List<Option>() : row.Item.Options();
+				foreach (var option in options.Where(o => row.Item.Blocked() != null || o.Blocked != null)) {
+					var before = S.Copy();
+					var box = Stops(row.Frame).OfType<ComboBox>().FirstOrDefault();
+					if (box != null) box.SelectedItem = box.Items.Cast<Option>().First(o => Equals(o.Value, option.Value));
+					else Choose(row.Item, option.Value);
+					check(S.Copy().All(pair => Equals(pair.Value, before[pair.Key])), row.Item.Id + ": \"" + option.Label + "\" is greyed and can be chosen");
+				}
+			}
+			foreach (var item in info.Items.Where(i => i.Issues.Length != 0)) {
+				SetCurrent(item.Id);
+				noteOpen = true;
+				RefreshNote();
+				LayOut(new Size(1280, 800));
+				check(item.Issues.All(issue => Tagged(note, "note.issue" + issue) is Button && ((Button)Tagged(note, "note.issue" + issue)).Focusable), item.Id + ": its issue's link cannot be reached by keys");
+			}
+		}
+		saveTimer.Stop();
+		return wrong;
 	}
 
 	internal bool TestInSheet(DependencyObject element) {

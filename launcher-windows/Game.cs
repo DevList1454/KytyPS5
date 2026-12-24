@@ -18,6 +18,9 @@ sealed class GameInfo {
 	public string Picture;   // sce_sys\pic0.png or pic1.png of the dump (the game's own art, read from the user's files)
 	public string Icon;      // sce_sys\icon0.png
 	public bool Found { get { return TitleId.Length != 0; } }
+	public bool Startable;   // what run-windows.ps1 starts (its Test-Game): a folder with eboot.bin, or a .zar
+	// (A game whose title cannot be read - no param.json, or no precompile program to look into the .zar - plays all the same.)
+	public bool Playable { get { return Found || Startable; } }
 	public string GameId { get { return TitleId + "_" + Version; } }
 	// "1.07" for 01.007.000.
 	public string ShortVersion {
@@ -34,6 +37,7 @@ sealed class GameInfo {
 		if (info.Path.Length == 0) return info;
 		Dictionary<string, object> param = null;
 		try {
+			info.Startable = File.Exists(System.IO.Path.Combine(info.Path, "eboot.bin")) || info.Path.EndsWith(".zar", StringComparison.OrdinalIgnoreCase) && File.Exists(info.Path);
 			var file = System.IO.Path.Combine(info.Path, "sce_sys", "param.json");
 			if (Directory.Exists(info.Path) && File.Exists(file)) {
 				param = Parse(File.ReadAllText(file, Encoding.UTF8));
@@ -50,7 +54,7 @@ sealed class GameInfo {
 				// The precompile program copies param.json out of the archive (launcher.ps1's Read-GameParam).
 				var copy = System.IO.Path.GetTempFileName();
 				try {
-					if (RunHidden(tool, "--game \"" + info.Path + "\" --param \"" + copy + "\"", root, 15000) == 0)
+					if (RunHidden(tool, "--game " + Commands.Quote(info.Path) + " --param " + Commands.Quote(copy), root, 15000) == 0)
 						param = Parse(File.ReadAllText(copy, Encoding.UTF8));
 				} finally {
 					try { File.Delete(copy); } catch (Exception) { }
@@ -135,7 +139,7 @@ static class ShaderStore {
 		if (seeds == null || context.PrecompileTool == null) return StoreState.Current;
 		try {
 			var output = new StringBuilder();
-			var code = GameInfo.RunHidden(context.PrecompileTool, "--game \"" + game.Path + "\" --seeds \"" + seeds + "\" --status", context.Root, 60000, output);
+			var code = GameInfo.RunHidden(context.PrecompileTool, "--game " + Commands.Quote(game.Path) + " --seeds " + Commands.Quote(seeds) + " --status", context.Root, 60000, output);
 			if (code != 0) return StoreState.Unknown;
 			var text = output.ToString();
 			// (OutdatedAll: the store lacks a translation that changes nearly every shader, so the precompile redoes it all,

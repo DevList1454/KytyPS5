@@ -39,7 +39,7 @@ partial class MainWindow {
 	Grid sheetGrid, barGrid;
 	StackPanel list, note;
 	Button resetPage;
-	Dictionary<string, object> undo; // the settings before the last reset, for "Undo"
+	Dictionary<string, object> undo; // what the last reset changed, as it was before, for "Undo"
 	string message;                  // the bar's message in place of the count of changes
 
 	PageInfo ShownPage { get { return catalog.Pages.FirstOrDefault(p => p.Id == page); } }
@@ -148,7 +148,7 @@ partial class MainWindow {
 	}
 
 	FrameworkElement PageHead(PageInfo info) {
-		resetPage = MakeButton(T("reset.page"), "FlatButton", "reset.page", () => Reset(info.Items.Where(i => i.Changed).ToList(), F("reset.pageDone", info.Title)));
+		resetPage = MakeButton(T("reset.page"), "FlatButton", "reset.page", () => Reset(info.Items.Where(i => i.Changed).ToList(), () => F("reset.pageDone", info.Title)));
 		return Head(info.Title, info.Rule, resetPage);
 	}
 
@@ -160,7 +160,7 @@ partial class MainWindow {
 			Enter();
 		});
 		if (ShownItems().Count == 0) return Head(T("changed.title"), T("changed.noneRule"), back);
-		var all = MakeButton(T("reset.all"), "FlatButton", "reset.all", () => Reset(catalog.Items.Where(i => i.Changed).ToList(), T("reset.allDone")));
+		var all = MakeButton(T("reset.all"), "FlatButton", "reset.all", () => Reset(catalog.Items.Where(i => i.Changed).ToList(), () => T("reset.allDone")));
 		all.Margin = new Thickness(10, 0, 0, 0);
 		return Head(T("changed.title"), T("changed.rule"), back, all);
 	}
@@ -220,6 +220,7 @@ partial class MainWindow {
 		var before = CurrentItem();
 		currentRow[page] = id;
 		if (before == null || before.Id == id) return;
+		EndGlow();
 		foreach (var row in rows) Ui.SetCurrent(row.Frame, row.Item.Id == id);
 		RefreshNote();
 	}
@@ -474,6 +475,11 @@ partial class MainWindow {
 	// The player's choice: the only way a setting is written.
 	void Choose(Item item, object value) {
 		if (Equals(item.Get(), value is string && item.Kind == Kind.Text ? ((string)value).Trim() : value)) return;
+		// (Greyed out: the arrows and letters typed on a list would still choose.)
+		if (item.Blocked() != null || item.Options != null && item.Options().Any(o => o.Blocked != null && Equals(o.Value, value))) {
+			RefreshSettings();
+			return;
+		}
 		item.Set(value);
 		undo = null;
 		message = null;
@@ -491,18 +497,22 @@ partial class MainWindow {
 	}
 
 	void ResetOne(Item item) {
-		if (item.Changed) Reset(new List<Item> { item }, F("reset.done", item.Name(), item.Word(item.Default())));
+		if (item.Changed) Reset(new List<Item> { item }, () => F("reset.done", item.Name(), item.Word(item.Default())));
 	}
 
-	void Reset(List<Item> items, string done) {
-		undo = S.Copy();
-		message = done;
+	void Reset(List<Item> items, Func<string> done) {
+		var before = S.Copy();
 		// (First what stands under the present upscaler, then the rest, then what those brought back.)
 		foreach (var item in items.Where(i => i.Id == "render" || i.Id == "sharpen").Concat(items)) item.Set(item.Default());
 		foreach (var item in items.Where(i => i.Changed)) item.Set(item.Default());
 		catalog.HeightsFromSettings();
 		SaveSoon();
+		// (Only what the reset changed goes back: a folder or a key binding chosen since stays.)
+		var after = S.Copy();
+		undo = before.Where(pair => !Equals(pair.Value, after[pair.Key])).ToDictionary(pair => pair.Key, pair => pair.Value);
 		if (items.Any(i => i.Id == "uilang")) ChangeLanguage();
+		message = done(); // (in the language there is now)
+		if (items.Any(i => i.Id == "uilang")) RefreshBar();
 		else if (page == "changed") Redraw();
 		else RefreshSettings();
 	}
@@ -600,12 +610,8 @@ partial class MainWindow {
 		for (int i = 0; i < issues.Length; i++) {
 			if (i > 0) text.Inlines.Add(new Run(", "));
 			var address = "https://github.com/chenxiao07/KytyPS5/issues/" + issues[i];
-			var link = new Hyperlink(new Run("issue #" + issues[i])) { NavigateUri = new Uri(address), Foreground = Res<Brush>("TextBrush"), Focusable = false };
-			link.RequestNavigate += (s, e) => {
-				Open(address);
-				e.Handled = true;
-			};
-			text.Inlines.Add(link);
+			var link = MakeButton("issue #" + issues[i], "LinkButton", "note.issue" + issues[i], () => Open(address));
+			text.Inlines.Add(new InlineUIContainer(link) { BaselineAlignment = BaselineAlignment.TextBottom });
 		}
 		return text;
 	}
@@ -633,7 +639,7 @@ partial class MainWindow {
 		var focused = FocusedTag(barLeft);
 		barLeft.Children.Clear();
 		var changes = catalog.Items.Count(i => i.Changed);
-		var text = Text(message ?? T(changes == 0 ? "bar.defaults" : "bar.saved"));
+		var text = Text(unsaved ? T("bar.unsaved") : message ?? T(changes == 0 ? "bar.defaults" : "bar.saved"));
 		text.VerticalAlignment = VerticalAlignment.Center;
 		text.MaxWidth = 460;
 		if (message != null) {
@@ -679,10 +685,19 @@ partial class MainWindow {
 		var glow = new SolidColorBrush(Color.FromArgb(0x33, 255, 255, 255));
 		var frame = row.Frame.Template.FindName("Bd", row.Frame) as Border;
 		if (frame == null || !SystemParameters.ClientAreaAnimation) return;
+		EndGlow();
 		frame.Background = glow;
+		glowing = frame;
 		var fade = new ColorAnimation(Color.FromArgb(0x14, 255, 255, 255), TimeSpan.FromSeconds(1.3)) { BeginTime = TimeSpan.FromSeconds(1.1) };
-		fade.Completed += (s, e) => frame.ClearValue(Border.BackgroundProperty);
+		fade.Completed += (s, e) => { if (glowing == frame) EndGlow(); };
 		glow.BeginAnimation(SolidColorBrush.ColorProperty, fade);
+	}
+
+	Border glowing; // the row led to, while it glows: until another row is the current one
+
+	void EndGlow() {
+		if (glowing != null) glowing.ClearValue(Border.BackgroundProperty);
+		glowing = null;
 	}
 }
 

@@ -50,6 +50,7 @@ static partial class Strings {
 		"changed.row", "{0}. Default: {1}", "{0}。默认：{1}", "{0}. По умолчанию: {1}",
 		"changed.back", "Back to {0}", "返回“{0}”", "Назад: {0}",
 		"bar.saved", "Saved as you go.", "更改会自动保存。", "Сохраняется сразу.",
+		"bar.unsaved", "Not saved: the settings file can’t be written.", "未保存：无法写入设置文件。", "Не сохранено: файл настроек недоступен для записи.",
 		"bar.defaults", "All settings at their defaults.", "所有设置都是默认值。", "Все настройки по умолчанию.",
 		"note.default", "Default: {0}", "默认：{0}", "По умолчанию: {0}",
 		"note.speed", "Speed: {0}", "速度：{0}", "Скорость: {0}",
@@ -103,6 +104,7 @@ static partial class Strings {
 		"button.logsShort", "Logs", "日志", "Логи",
 		"button.folderShort", "Emulator folder", "模拟器文件夹", "Папка эмулятора",
 		"check.game", "Game", "游戏", "Игра",
+		"check.game.unread", "Its title can’t be read", "无法读取游戏标题", "Название не читается",
 		"check.game.ok", "Version {0}", "版本 {0}", "Версия {0}",
 		"check.gpu", "Graphics card", "显卡", "Видеокарта",
 		"check.gpu.ok", "{0}, {1} GB", "{0}，{1} GB", "{0}, {1} ГБ",
@@ -218,6 +220,7 @@ static partial class Strings {
 		"fsrdir.s", "Unpack AMD’s download, then choose its folder.", "解压 AMD 的下载包，然后选择其文件夹。", "Распакуйте архив AMD и укажите его папку.",
 		"fsrdir.own4", "Found next to the emulator, and signed by AMD. FSR 4 is ready.", "已在模拟器旁找到，且有 AMD 签名。FSR 4 已就绪。", "Найдены рядом с эмулятором, подписаны AMD. FSR 4 готов.",
 		"fsrdir.own", "Found next to the emulator, and signed by AMD.", "已在模拟器旁找到，且有 AMD 签名。", "Найдены рядом с эмулятором, подписаны AMD.",
+		"fsrdir.part", "Some of AMD’s files next to the emulator are missing, or not signed by AMD.", "模拟器旁的部分 AMD 文件缺失，或没有 AMD 签名。", "Рядом с эмулятором не хватает части файлов AMD, или на них нет подписи AMD.",
 		"fsrdir.ownGen", "Found next to the emulator, and signed by AMD. FSR frame generation is ready.", "已在模拟器旁找到，且有 AMD 签名。FSR 帧生成已就绪。", "Найдены рядом с эмулятором, подписаны AMD. Генерация кадров FSR готова.",
 		"fsrdir.m", "For FSR 4 on Radeon RX 6000, 7000 and 9000 cards with a current driver, and for FSR frame generation on any card. Choosing the folder copies AMD’s files next to the emulator, where earlier launchers look for them too. Files already there are never replaced.", "用于驱动较新的 Radeon RX 6000、7000 和 9000 显卡的 FSR 4，以及任何显卡的 FSR 帧生成。选择文件夹后，AMD 的文件会复制到模拟器旁，旧版启动器也在那里查找。已有的文件绝不会被替换。", "Для FSR 4 на картах Radeon RX 6000, 7000 и 9000 с актуальным драйвером и для генерации кадров FSR на любой видеокарте. Файлы AMD из выбранной папки копируются к эмулятору, где их ищут и прежние версии лаунчера. Уже лежащие там файлы не заменяются.",
 		"fsrdir.mOther", "For FSR frame generation on any graphics card. Choosing the folder copies AMD’s files next to the emulator, where earlier launchers look for them too. Files already there are never replaced.", "用于任何显卡的 FSR 帧生成。选择文件夹后，AMD 的文件会复制到模拟器旁，旧版启动器也在那里查找。已有的文件绝不会被替换。", "Для генерации кадров FSR на любой видеокарте. Файлы AMD из выбранной папки копируются к эмулятору, где их ищут и прежние версии лаунчера. Уже лежащие там файлы не заменяются.",
@@ -380,6 +383,7 @@ static partial class Strings {
 		// ---- dialogs of this window
 		"dialog.fsr", "The unpacked AMD FSR SDK", "解压后的 AMD FSR SDK", "Распакованный AMD FSR SDK",
 		"dialog.fsrBad", "AMD’s three signed FSR files aren’t in that folder or its Kits\\FidelityFX\\signedbin.\nDownload the FSR SDK 2.4 (its “Minimal package”) and choose the unpacked folder.", "该文件夹及其 Kits\\FidelityFX\\signedbin 中没有 AMD 签名的三个 FSR 文件。\n请下载 FSR SDK 2.4（其中的“Minimal package”），并选择解压后的文件夹。", "В этой папке и её Kits\\FidelityFX\\signedbin нет трёх подписанных AMD файлов FSR.\nСкачайте FSR SDK 2.4 («Minimal package») и выберите распакованную папку.",
+		"cheats.unsaved", "The cheats couldn’t be saved to {0}.\n{1}", "无法将作弊项保存到 {0}。\n{1}", "Не удалось сохранить читы в {0}.\n{1}",
 		"dialog.fsrOther", "Nothing was copied: {0} is already next to the emulator and isn’t signed by AMD.\nMove that file away, then choose the folder again.", "未复制任何文件：模拟器旁已有 {0}，但没有 AMD 签名。\n请先移走该文件，然后重新选择文件夹。", "Ничего не скопировано: рядом с эмулятором уже лежит {0} без подписи AMD.\nУберите этот файл и укажите папку ещё раз.",
 		"dialog.fsrCopy", "AMD’s files couldn’t be copied next to the emulator.\n{0}", "无法将 AMD 的文件复制到模拟器旁。\n{0}", "Не удалось скопировать файлы AMD к эмулятору.\n{0}",
 	};

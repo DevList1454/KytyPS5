@@ -27,7 +27,8 @@ if ($Keys) {
 	}
 } else {
 	$tests += Start-Test 'file' 'file'
-	foreach ($language in 'en', 'zh', 'ru') { foreach ($pcs in 'amd amd,fsr4,twogpus gtx amd,nogame', 'rtx rtx,streamline,fsr4,twogpus amd,badgame amd,lowram,fewcores,ecores') {
+	$tests += Start-Test 'ways' 'ways'
+	foreach ($language in 'en', 'zh', 'ru') { foreach ($pcs in 'amd amd,fsr4,twogpus gtx,untitled amd,nogame', 'rtx rtx,streamline,fsr4,twogpus amd,badgame,fsrpart amd,lowram,fewcores,ecores') {
 		$tests += Start-Test "layout-$language-$($pcs.Length)" "layout $language $pcs" } }
 }
 $failed = 0

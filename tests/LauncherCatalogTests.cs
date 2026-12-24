@@ -19,7 +19,7 @@ static class LauncherCatalogTests {
 		if (!value) throw new Exception(message);
 	}
 
-	static readonly string[] Pcs = { "amd", "amd,fsr4", "amd,fsr3,twogpus", "rtx", "rtx,streamline", "rtx,streamline,fsr4,ecores", "gtx", "gtx,fsr4", "amd,lowram,fewcores", "amd,ecores" };
+	static readonly string[] Pcs = { "amd", "amd,fsr4", "amd,fsr3,twogpus", "rtx", "rtx,streamline", "rtx,streamline,fsr4,ecores", "gtx", "gtx,fsr4", "amd,lowram,fewcores", "amd,ecores", "amd,fsrpart" };
 
 	static LauncherContext Pc(string words, params object[] settings) {
 		LauncherContext.Simulate = words;
@@ -87,6 +87,43 @@ static class LauncherCatalogTests {
 		return new Catalog(context, new Commands(context)).Find(id).Get();
 	}
 
+	// What a settings file can hold that no control wrote: the start command stays one run-windows.ps1 takes.
+	static void Commands1() {
+		Func<object[], string, string> play = (settings, pc) => new Commands(Pc(pc, settings)).PlayCommand(null, true);
+		// (Explorer's "Copy as path"; a game in a drive's root, whose backslash must not take the quotation mark along.)
+		Check(play(new object[] { "game", " \"C:\\Games\\X\" " }, "amd").Contains(" -Game \"C:\\Games\\X\""), "quotation marks around the game's path");
+		Check(play(new object[] { "game", "D:\\" }, "amd").Contains(" -Game \"D:\\\\\""), "a game in a drive's root");
+		foreach (var size in new[] { "2560X1440|2560 -Height 1440", "1920 × 1200|1920 -Height 1200", "1920x1200|1920 -Height 1200", "|2560 -Height 1440", "800|2560 -Height 1440", "wide|2560 -Height 1440", "1920x1080p|2560 -Height 1440" }) {
+			var context = Pc("amd", "resolution", size.Split('|')[0]);
+			Check(new Commands(context).PlayCommand(null, true).Contains(" -Width " + size.Split('|')[1] + " "), "the size " + size.Split('|')[0]);
+			Check(context.Settings.Str("resolution") == size.Split('|')[0] && ((string)Shows(context, "resolution")).Replace("x", " -Height ") == size.Split('|')[1], "the size " + size.Split('|')[0] + " is not shown as it is sent, or is replaced in the file");
+		}
+		foreach (var folder in new[] { "C:\\a\nb", "C:\\a|b", "\"", "\"C:\\nowhere\"" }) Check(LauncherContext.FindStreamline(folder) == null, "a Streamline folder that is none");
+		// Anti-Lag saved with a card that is gone: neither it nor its low latency, and it stays saved.
+		var moved = Pc("rtx", "antilag", true);
+		Check(!new Commands(moved).PlayCommand(null, true).Contains("KYTY_ANTI_LAG") && !new Commands(moved).PlayCommand(null, true).Contains("-LowLatency") && moved.Settings.Bool("antilag"), "Anti-Lag without an AMD card");
+		Check(play(new object[] { "antilag", true }, "amd").Contains("KYTY_ANTI_LAG=1") && play(new object[] { "antilag", true }, "amd").Contains("-LowLatency"), "Anti-Lag with an AMD card");
+		// A settings file that cannot be written is told to the caller.
+		var path = Path.Combine(root, "held.json");
+		File.WriteAllText(path, "{}");
+		using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read)) Check(!new Settings(path).Save(), "a file that cannot be written counts as saved");
+		Check(new Settings(path).Save(), "a file that can be written does not count as saved");
+		File.Delete(path);
+		// A controller unplugged with a button held does not keep the others out.
+		var presses = new List<string>();
+		var pads = new Gamepad((kind, press) => presses.Add(kind + " " + press));
+		int down = Gamepad.Bit("down"), ok = Gamepad.Bit("ok");
+		pads.Take("a", "ps", 0, 1000);
+		pads.Take("b", "xbox", 0, 1000);
+		pads.Take("a", "ps", down, 1010);
+		pads.Take("b", "xbox", ok, 2000);
+		Check(string.Join(",", presses) == "ps down", "two controllers at once: " + string.Join(",", presses));
+		pads.Take("b", "xbox", 0, 2010);
+		pads.Gone("a");
+		pads.Take("b", "xbox", ok, 2020);
+		Check(string.Join(",", presses) == "ps down,xbox ok", "a controller unplugged keeps the others out: " + string.Join(",", presses));
+	}
+
 	// "FSR SDK folder": AMD's files put next to the emulator, all or none, over nothing. `sdk`: AMD's unpacked SDK, or null
 	// (then only what needs no file of AMD's).
 	static void FsrFolder(string sdk) {
@@ -111,6 +148,19 @@ static class LauncherCatalogTests {
 		Check(context.UseFsrFolder(sdk) == null && there() == string.Join(" ", names) && context.Fsr.Runtime && context.Fsr.FrameGeneration, "AMD's files are not put next to the emulator: " + there());
 		Check(Different(before, context.Settings.Copy()).Count == 0, "the folder is saved");
 		Check(FsrFiles.Find(sdk).All(file => File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(Path.Combine(folder, Path.GetFileName(file))))), "a copy differs");
+		// By the emulator's own rule: which of AMD's files are there, and whose.
+		Func<Action, FsrFiles> after = change => { change(); return FsrFiles.In(folder); };
+		Action<int> away = i => File.Delete(Path.Combine(folder, names[i]));
+		Action<int> other = i => File.WriteAllText(Path.Combine(folder, names[i]), "mine");
+		var files = after(() => away(2));
+		Check(!files.Runtime && files.FrameGeneration && files.Some && !files.Complete, "no upscaler beside the loader counts as FSR 4");
+		files = after(() => File.WriteAllText(Path.Combine(folder, "OptiScaler.ini"), ""));
+		Check(files.Runtime && files.FrameGeneration && files.OptiScaler, "OptiScaler's setup loses FSR 4");
+		files = after(() => other(2));
+		Check(!files.Runtime && !files.FrameGeneration, "another's upscaler beside the loader: the emulator loads none of them");
+		files = after(() => { File.Delete(Path.Combine(folder, "OptiScaler.ini")); away(2); away(0); });
+		Check(!files.Runtime && !files.FrameGeneration && files.Some, "the loader alone");
+		Check(context.UseFsrFolder(sdk) == null && context.Fsr.Complete && there() == string.Join(" ", names), "the missing files are not added");
 		// Again, and beside one of them: nothing there is written again.
 		var kept = Path.Combine(folder, names[2]);
 		File.SetLastWriteTimeUtc(kept, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
@@ -163,6 +213,7 @@ static class LauncherCatalogTests {
 			var rtx = Pc("rtx,streamline,fsr4");
 			new Catalog(rtx, new Commands(rtx)).Find("upscaler").Set("fsr3");
 			Check(rtx.Settings.Str("fsr_version") == "" && (string)Shows(rtx, "upscaler") == "fsr3", "FSR on an RTX PC");
+			Commands1();
 			FsrFolder(args.Length != 0 ? args[0] : null);
 
 			// A DLSS saved while its files are away stays saved.

@@ -95,7 +95,7 @@ partial class MainWindow : Window {
 			AddToMenu(info.Id, info.Title);
 		}
 		filling = false;
-		LoadGame(S.Str("game"));
+		LoadGame(S.GamePath);
 		Go(page);
 	}
 
@@ -148,13 +148,23 @@ partial class MainWindow : Window {
 	// A setting changed: written soon (once for a slider being dragged), and at once before anything reads the file.
 	void SaveSoon() {
 		saveTimer.Stop();
+		saveTimer.Interval = TimeSpan.FromMilliseconds(300);
 		saveTimer.Start();
 	}
+
+	bool unsaved; // the last writing failed: tried again every 2 s and as the window closes, and the bar says so
 
 	void SaveNow() {
 		if (!saveTimer.IsEnabled) return;
 		saveTimer.Stop();
-		S.Save();
+		var failed = !S.Save();
+		if (failed) {
+			saveTimer.Interval = TimeSpan.FromSeconds(2);
+			saveTimer.Start();
+		}
+		if (failed == unsaved) return;
+		unsaved = failed;
+		if (page != "play" && Bar.Child != null) RefreshBar();
 	}
 
 	// ------------------------------------------------------------------ the game and its shaders
@@ -181,8 +191,9 @@ partial class MainWindow : Window {
 		ApplyGame(new GameInfo { Path = path });
 		var tool = context.PrecompileTool;
 		Task.Run(() => GameInfo.Read(path, tool, context.Root)).ContinueWith(task => Dispatcher.BeginInvoke(new Action(() => {
-			if (S.Str("game") != path) return;
+			if (S.GamePath != path) return;
 			gameLoading = false;
+			playBuilt = false; // (the page said the game was being looked at, whatever its shaders' state)
 			ApplyGame(task.Result);
 		})));
 	}
@@ -250,7 +261,7 @@ partial class MainWindow : Window {
 	// ------------------------------------------------------------------ what the buttons do
 
 	void Play() {
-		if (!game.Found && !gameLoading) {
+		if (!game.Playable && !gameLoading) {
 			Go("play");
 			FocusPlay();
 			return;

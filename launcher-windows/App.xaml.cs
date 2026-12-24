@@ -65,7 +65,7 @@ public partial class App : Application {
 			return;
 		}
 		if (Array.IndexOf(e.Args, "--play") >= 0) {
-			var game = GameInfo.Read(context.Settings.Str("game"), context.PrecompileTool, context.Root);
+			var game = GameInfo.Read(context.Settings.GamePath, context.PrecompileTool, context.Root);
 			if (game.Found) {
 				var commands = new Commands(context);
 				// The window that had the focus as this started (Steam's Big Picture when Steam starts it): the emulator

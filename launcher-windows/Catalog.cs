@@ -170,10 +170,10 @@ sealed class Catalog {
 		resolution.Options = () => {
 			var list = Resolutions().Select(size => new Option(SizeText(size), size)).ToList();
 			// (A size written into the file by hand is shown, not replaced.)
-			if (!list.Any(o => (string)o.Value == S.Str("resolution"))) list.Add(new Option(SizeText(S.Str("resolution")), S.Str("resolution")));
+			if (!list.Any(o => (string)o.Value == commands.Resolution)) list.Add(new Option(SizeText(commands.Resolution), commands.Resolution));
 			return list;
 		};
-		resolution.Get = () => S.Str("resolution");
+		resolution.Get = () => commands.Resolution;
 		resolution.Set = value => {
 			S.Set("resolution", (string)value);
 			FitRender();
@@ -186,7 +186,7 @@ sealed class Catalog {
 		ratio.Set = value => {
 			S.Set("ratio", (string)value);
 			// (The new shape's size nearest in height.)
-			S.Set("resolution", NearestResolution(S.Str("resolution")));
+			S.Set("resolution", NearestResolution(commands.Resolution));
 			FitRender();
 		};
 		ratio.Default = () => "16:9";
@@ -311,9 +311,9 @@ sealed class Catalog {
 		fsrdir.More = rtx;
 		if (rtx) fsrdir.Section = null;
 		// (The chosen folder's files are put next to the emulator: once they are there, there is nothing left to choose.)
-		fsrdir.Short = () => T(context.Fsr.Runtime ? context.OffersFsr4 ? "fsrdir.own4" : "fsrdir.own" : context.FsrAvailable ? "fsrdir.ownGen" : "fsrdir.s");
+		fsrdir.Short = () => T(context.Fsr.Complete ? context.OffersFsr4 ? "fsrdir.own4" : "fsrdir.own" : context.Fsr.Some ? "fsrdir.part" : context.FsrAvailable ? "fsrdir.ownGen" : "fsrdir.s");
 		fsrdir.Long = () => T(context.OffersFsr4 || rtx ? "fsrdir.m" : "fsrdir.mOther");
-		fsrdir.Buttons = () => context.Fsr.Runtime ? new List<RowButton> { new RowButton { Text = T("button.folderShort"), Act = "root" } } : Folder(false, "fsr");
+		fsrdir.Buttons = () => context.Fsr.Complete || context.Fsr.OptiScaler ? new List<RowButton> { new RowButton { Text = T("button.folderShort"), Act = "root" } } : Folder(false, "fsr");
 
 		var render = Add("render", "sec.upscaling", Kind.List, "render", "render_dlss");
 		render.Options = () => {

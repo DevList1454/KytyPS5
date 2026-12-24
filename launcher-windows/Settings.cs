@@ -90,6 +90,10 @@ sealed class Settings {
 		return values.TryGetValue(key, out value) && value != null ? Convert.ToString(value, CultureInfo.InvariantCulture) : "";
 	}
 
+	// The game's folder or .zar. (Explorer's "Copy as path" puts quotation marks around it, and the box of earlier launchers
+	// kept them.)
+	public string GamePath { get { return Str("game").Replace("\"", "").Trim(); } }
+
 	public bool Bool(string key) {
 		object value;
 		if (!values.TryGetValue(key, out value) || value == null) return false;
@@ -134,11 +138,12 @@ sealed class Settings {
 
 	// With a byte order mark: Windows PowerShell 5.1 (run-windows.ps1) reads a file without one as the ANSI code page,
 	// and a game folder or Streamline path with other letters than English ones would come out wrong.
-	public void Save() { Save(false); }
+	// False: it could not be written (a read-only folder, or another program holding the file).
+	public bool Save() { return Save(false); }
 
 	// The controls editor reports persistence failures instead of silently losing a layout.
-	public void Save(bool reportErrors) {
-		if (ReadOnly) return;
+	public bool Save(bool reportErrors) {
+		if (ReadOnly) return true;
 		var text = new StringBuilder();
 		text.Append("{\r\n");
 		for (int i = 0; i < order.Count; i++) {
@@ -155,9 +160,10 @@ sealed class Settings {
 					if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
 				} finally { if (File.Exists(temporary)) File.Delete(temporary); }
 			}
+			return true;
 		} catch (Exception) {
 			if (reportErrors) throw;
-			// A read-only folder: the choices last until the window closes.
+			return false;
 		}
 	}
 

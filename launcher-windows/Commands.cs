@@ -84,6 +84,15 @@ sealed class Commands {
 	// settings saved before the choice existed start the game as they did.
 	public bool Fsr3Chosen { get { return S.Str("fsr_version") == "3"; } }
 
+	// The game window's size as "<width>x<height>", which run-windows.ps1 takes as two numbers: another text in the file (put
+	// there by hand) is the usual size.
+	public string Resolution {
+		get {
+			var size = Regex.Match(S.Str("resolution"), @"^\s*(\d{3,5})\s*[xX×]\s*(\d{3,5})\s*$");
+			return size.Success ? size.Groups[1].Value + "x" + size.Groups[2].Value : "2560x1440";
+		}
+	}
+
 	// The game window's height in pixels: in full screen the display's, else the chosen size's (a window larger than the
 	// display is shrunk by the emulator); 0 when unknown.
 	public static int WindowHeight(string resolution, bool fullscreen, int display) {
@@ -105,7 +114,7 @@ sealed class Commands {
 		get {
 			var output = S.Str("output");
 			return output == "1080p" ||
-			       (output == "auto" && AutoHdOutput(S.Str("resolution"), S.Bool("fullscreen"), S.Str("ratio"), context.DisplayHeight));
+			       (output == "auto" && AutoHdOutput(Resolution, S.Bool("fullscreen"), S.Str("ratio"), context.DisplayHeight));
 		}
 	}
 
@@ -116,13 +125,13 @@ sealed class Commands {
 	// direct (--play, a start from Steam or a shortcut, maybe with only a gamepad at hand): no dialogs (-Prompt) and no
 	// wait for a key after a crash.
 	public string PlayCommand(GameInfo game = null, bool direct = false) {
-		var size = S.Str("resolution").Split('x');
+		var size = Resolution.Split('x');
 		var arguments = new List<string> { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Quote(Path.Combine(context.Root, "run-windows.ps1")) };
 		if (!direct) arguments.Add("-Prompt");
 		// (The core reservation: run-windows.ps1 starts its helper with Windows' prompt before the game. Not
 		// in a direct start, where nobody may be at the keyboard to answer it.)
 		if (ReserveOn && !direct) arguments.Add("-ReserveCore");
-		arguments.AddRange(new[] { "-Follow", "-Width", size[0], "-Height", size.Length > 1 ? size[1] : "1080", "-Language", Number(S.Int("language")) });
+		arguments.AddRange(new[] { "-Follow", "-Width", size[0], "-Height", size[1], "-Language", Number(S.Int("language")) });
 		var ratio = S.Str("ratio");
 		var wide = ratio == "21:9" || ratio == "32:9";
 		// (-AspectFit: the 16:9 picture between black bars on a screen of another shape; with 21:9 or 32:9 the frames without
@@ -139,11 +148,13 @@ sealed class Commands {
 		// Presents wait for the display's refresh (Vulkan FIFO): no tearing, and G-SYNC/FreeSync displays keep adapting.
 		if (S.Bool("vsync")) arguments.AddRange(new[] { "-PresentMode", "Fifo" });
 		// (AMD Anti-Lag, an experiment, works on top of low latency.)
-		if (S.Bool("lowlatency") || S.Bool("antilag")) arguments.Add("-LowLatency");
+		// (Only with an AMD card, as it is only offered there: the choice stays saved, and earlier launchers' window took it back.)
+		var antiLag = S.Bool("antilag") && context.AmdGpu;
+		if (S.Bool("lowlatency") || antiLag) arguments.Add("-LowLatency");
 		if (S.Bool("hdr")) arguments.Add("-Hdr");
 		// The cheats file of this title, when it has one: the emulator applies the mods left enabled in it.
 		if (S.Bool("cheats")) {
-			var patch = (game ?? GameInfo.Read(S.Str("game"), context.PrecompileTool, context.Root)).CheatFile(context.Root);
+			var patch = (game ?? GameInfo.Read(S.GamePath, context.PrecompileTool, context.Root)).CheatFile(context.Root);
 			if (patch != null) arguments.AddRange(new[] { "-Patch", Quote(patch) });
 		}
 		var dlss = Dlss;
@@ -179,7 +190,7 @@ sealed class Commands {
 		if (S.Bool("present_direct")) sets.Add("KYTY_PRESENT_DIRECT=1");
 		// Frames flip as soon as they are done, not on the 60 Hz vblanks (VRR displays, issue #221).
 		if (S.Bool("vrr_flips")) sets.Add("KYTY_VRR=1");
-		if (S.Bool("antilag")) sets.Add("KYTY_ANTI_LAG=1");
+		if (antiLag) sets.Add("KYTY_ANTI_LAG=1");
 		// The game's 3D view at most every 2nd vblank: a steady 30 fps at the same game speed (movies and menus keep 60).
 		if (S.Bool("fps30")) sets.Add("KYTY_FLIP_RATE=1");
 		// Memory kept in RAM against the MEMORY_MANAGEMENT blue screen (issue #50): a 6 GB working-set floor, no trims of its own.
@@ -239,7 +250,7 @@ sealed class Commands {
 			}
 		}
 		if (sets.Count != 0) arguments.AddRange(new[] { "-Set", string.Join(",", sets) });
-		var gamePath = S.Str("game");
+		var gamePath = S.GamePath;
 		if (gamePath.Length != 0) arguments.AddRange(new[] { "-Game", Quote(gamePath) });
 		// Their other options in place of the launcher's of the same name (run-windows.ps1 takes each once), else added.
 		foreach (var option in extra) {
@@ -305,7 +316,7 @@ sealed class Commands {
 	}
 
 	public Process StartPlay(bool direct = false) {
-		var game = GameInfo.Read(S.Str("game"), context.PrecompileTool, context.Root);
+		var game = GameInfo.Read(S.GamePath, context.PrecompileTool, context.Root);
 		KeyboardPrompts.Apply(game, S.Bool("keyboard_prompts"), S.Bool("keyboard_prompts") ? KeyboardLayout.Read(S) : null);
 		return Start(PlayArguments(game.Found ? game : null, direct), direct);
 	}
@@ -319,7 +330,7 @@ sealed class Commands {
 		if (!string.IsNullOrEmpty(option)) arguments.Add(option);
 		if (S.Bool("ecores") && context.EfficiencyMask != 0) arguments.AddRange(new[] { "-Affinity", context.EfficiencyMask.ToString(CultureInfo.InvariantCulture) });
 		AddGpu(arguments);
-		var gamePath = S.Str("game");
+		var gamePath = S.GamePath;
 		if (gamePath.Length != 0) arguments.AddRange(new[] { "-Game", Quote(gamePath) });
 		return PowerShell() + " " + string.Join(" ", arguments) + " & pause";
 	}
@@ -334,8 +345,11 @@ sealed class Commands {
 			WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal });
 	}
 
-	static string Quote(string text) {
-		return "\"" + text + "\"";
+	// (A backslash at its end is doubled: with the quotation mark after it, "D:\" would run on into the next argument.)
+	internal static string Quote(string text) {
+		var end = text.Length;
+		while (end > 0 && text[end - 1] == '\\') end--;
+		return "\"" + text + text.Substring(end) + "\"";
 	}
 
 	static string Number(int value) {

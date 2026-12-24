@@ -28,6 +28,7 @@ partial class MainWindow {
 		};
 		GotKeyboardFocus += (s, e) => ShowHints();
 		gamepad = new Gamepad((kind, press) => Dispatcher.BeginInvoke(new Action(() => PadPress(kind, press))));
+		gamepad.Start();
 		// (Read only while a window of the launcher is in front: the game has the controller to itself.)
 		Application.Current.Activated += (s, e) => gamepad.Active = true;
 		Application.Current.Deactivated += (s, e) => gamepad.Active = false;

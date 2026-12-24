@@ -38,7 +38,7 @@ sealed class LauncherContext {
 		}
 	}
 	// (Tests, --simulate: another PC than this one, by words: "rtx", "gtx", "amd", "streamline", "fsr3" (AMD's older DLL),
-	// "fsr4", "ecores", "lowram", "fewcores"; "" this PC. With --dry-run and --screenshot only.)
+	// "fsr4", "fsrpart" (some of AMD's files), "ecores", "lowram", "fewcores"; "" this PC. With --dry-run and --screenshot only.)
 	public static string Simulate = "";
 
 	// (Tests, tests/LauncherMode4Tests.cs: these settings, memory and performance cores, nothing else found.)
@@ -80,7 +80,7 @@ sealed class LauncherContext {
 				Memory = (ulong)(has("rtx") ? 12 : has("gtx") ? 11 : 16) << 30 } };
 			if (has("twogpus")) Gpus.Add(new GpuInfo { Name = "AMD Radeon(TM) Graphics", Memory = 1UL << 29 });
 			Streamline = has("streamline") ? "C:\\streamline" : null;
-			Fsr = new FsrFiles { Runtime = has("fsr4"), FrameGeneration = has("fsr4") || has("fsr3") };
+			Fsr = new FsrFiles { Runtime = has("fsr4"), FrameGeneration = has("fsr4") || has("fsr3"), Some = has("fsr4") || has("fsrpart") };
 			EfficiencyMask = has("ecores") ? 0xFF0000 : 0;
 			RamBytes = (ulong)(has("lowram") ? 16 : 32) << 30;
 			PerformanceCpus = has("fewcores") ? 8 : 16;
@@ -134,7 +134,8 @@ sealed class LauncherContext {
 
 	// The runtime's folder in `dir` (the folder itself or its bin\x64) when its sl.interposer.dll is signed by NVIDIA.
 	public static string FindStreamline(string dir) {
-		if (string.IsNullOrEmpty(dir)) return null;
+		dir = (dir ?? "").Replace("\"", "").Trim();
+		if (dir.Length == 0 || dir.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
 		foreach (var folder in new[] { dir, Path.Combine(dir, "bin", "x64") }) {
 			var file = Path.Combine(folder, "sl.interposer.dll");
 			if (File.Exists(file)) return Signature.SignedBy(file, "NVIDIA Corporation") ? folder : null;
@@ -171,8 +172,9 @@ sealed class LauncherContext {
 	}
 }
 
-// AMD's signed FSR DLLs in a folder. Runtime: FSR SDK 2's loader, which the emulator then takes for upscaling too (FSR 4 on
-// the Radeon cards AMD lists; not only with AMD's upscaler DLL beside it: docs/OPTISCALER.md's setup keeps that elsewhere).
+// AMD's signed FSR DLLs in a folder, by the emulator's own rule (frame-gen.cpp FsrLoadRuntime): FSR SDK 2's loader, and none
+// of its effects beside it signed by another. Runtime: with its upscaler, which the emulator then takes for upscaling (FSR 4
+// on the Radeon cards AMD lists); OptiScaler's setup keeps that DLL in a folder of its own (docs/OPTISCALER.md).
 // FrameGeneration: with its frame generation DLL (FSR 4 on RX 9000 cards, FSR 3.1 on others), or FidelityFX SDK 1.1.4's
 // amd_fidelityfx_vk.dll (FSR 3.1).
 sealed class FsrFiles {
@@ -181,14 +183,23 @@ sealed class FsrFiles {
 	static readonly string[] Sdk1 = { "amd_fidelityfx_vk.dll" };
 
 	public bool Runtime, FrameGeneration;
+	public bool Some;       // one of FSR SDK 2's three files at least
+	public bool OptiScaler; // (then AMD's upscaler must not be put beside the others)
+	public bool Complete { get { return Runtime && FrameGeneration; } }
 
 	public static FsrFiles None { get { return new FsrFiles(); } }
 
 	public static FsrFiles In(string folder) {
 		Func<string, bool> amd = name => Signed(Path.Combine(folder, name));
-		var loader = amd("amd_fidelityfx_loader_vk.dll");
-		var generation = loader && amd("amd_fidelityfx_framegeneration_vk.dll");
-		return new FsrFiles { Runtime = loader, FrameGeneration = generation || amd("amd_fidelityfx_vk.dll") };
+		Func<string, bool> there = name => File.Exists(Path.Combine(folder, name));
+		var optiScaler = there("OptiScaler.ini") || Directory.Exists(Path.Combine(folder, "OptiScaler"));
+		var some = Sdk2.Where(there).ToList();
+		var loads = there("amd_fidelityfx_loader_vk.dll") && some.All(amd);
+		return new FsrFiles {
+			Runtime = loads && (there("amd_fidelityfx_upscaler_vk.dll") || optiScaler),
+			FrameGeneration = loads && there("amd_fidelityfx_framegeneration_vk.dll") || amd("amd_fidelityfx_vk.dll"),
+			Some = some.Count != 0, OptiScaler = optiScaler,
+		};
 	}
 
 	static bool Signed(string file) {
@@ -198,7 +209,7 @@ sealed class FsrFiles {
 	// AMD's signed files in `dir` itself or inside the unpacked SDK (also one folder further in, as Windows unpacks a zip):
 	// all three of FSR SDK 2, else the one of FidelityFX SDK 1.1.4. Null: neither.
 	public static string[] Find(string dir) {
-		var folders = new List<string> { dir, Path.Combine(dir, "signedbin"), Path.Combine(dir, "Kits", "FidelityFX", "signedbin") };
+		var folders = new List<string> { dir, Path.Combine(dir, "signedbin"), Path.Combine(dir, "FidelityFX", "signedbin"), Path.Combine(dir, "Kits", "FidelityFX", "signedbin") };
 		try {
 			folders.AddRange(Directory.GetDirectories(dir).Take(64).Select(inner => Path.Combine(inner, "Kits", "FidelityFX", "signedbin")));
 		} catch (Exception) {
@@ -229,6 +240,7 @@ sealed class FsrFiles {
 				var target = Path.Combine(folder, Path.GetFileName(file));
 				var part = target + ".part";
 				copied.Add(part);
+				if (File.Exists(part)) File.SetAttributes(part, FileAttributes.Normal);
 				File.Copy(file, part, true);
 				File.SetAttributes(part, FileAttributes.Normal);
 				File.Move(part, target);
@@ -252,6 +264,34 @@ sealed class GpuInfo {
 	public string Name;
 	public ulong Memory; // bytes of its own video memory, 0 when unknown
 
+	[DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+	static extern int CM_Get_Device_ID_List_SizeW(out uint length, string filter, uint flags);
+
+	[DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+	static extern int CM_Get_Device_ID_ListW(string filter, [Out] char[] list, uint length, uint flags);
+
+	// The display adapters in the PC now, by their number under the class key; null when Windows does not say. (The class key
+	// keeps cards that were taken out: a GeForce RTX replaced by a Radeon would still count.)
+	static HashSet<string> Present() {
+		const string Class = "{4d36e968-e325-11ce-bfc1-08002be10318}";
+		const uint OfClassAndPresent = 0x200 | 0x100;
+		try {
+			uint length;
+			if (CM_Get_Device_ID_List_SizeW(out length, Class, OfClassAndPresent) != 0 || length < 2) return null;
+			var list = new char[length];
+			if (CM_Get_Device_ID_ListW(Class, list, length, OfClassAndPresent) != 0) return null;
+			var numbers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var id in new string(list).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries))
+				using (var device = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id)) {
+					var driver = device == null ? null : device.GetValue("Driver") as string; // ("{class}\0001")
+					if (driver != null) numbers.Add(driver.Substring(driver.LastIndexOf('\\') + 1));
+				}
+			return numbers.Count == 0 ? null : numbers;
+		} catch (Exception) {
+			return null;
+		}
+	}
+
 	// The display adapters Windows lists (their driver's description and dedicated memory), largest memory first.
 	public static List<GpuInfo> All() {
 		var list = new List<GpuInfo>();
@@ -259,7 +299,9 @@ sealed class GpuInfo {
 		try {
 			using (var display = Registry.LocalMachine.OpenSubKey(ClassKey)) {
 				if (display == null) return list;
+				var present = Present();
 				foreach (var name in display.GetSubKeyNames()) {
+					if (present != null && !present.Contains(name)) continue;
 					try {
 						using (var adapter = display.OpenSubKey(name)) {
 							var desc = adapter == null ? null : adapter.GetValue("DriverDesc") as string;
