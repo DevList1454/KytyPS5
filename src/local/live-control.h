@@ -39,6 +39,7 @@
 #include "live-switch.h"
 #include "slow-log.h"
 #include "time-census.h"
+#include "wait-log.h"
 
 #include "SDL.h"
 
@@ -141,7 +142,7 @@ inline void Flip() {
 		                                     C::PipelineSyncUnnamedUs, C::PipelineSyncWaiting, C::PipelineSyncWaitingUs,
 		                                     C::PipelineSyncUnasked, C::PipelineSyncUnaskedUs, C::PipelineUnaskedRecord,
 		                                     C::PipelineUnaskedForm, C::PipelineUnaskedRoom, C::PipelineUnaskedChoice,
-		                                     C::PipelineUnaskedStore, C::PipelineUnaskedTwin};
+		                                     C::PipelineUnaskedStore, C::PipelineUnaskedTwin, C::VideoMemoryWaitUs};
 		static constexpr const char* waits[] = {"gpu_wait", "readback_wait", "download_wait", "compile", "record_wait"};
 		static std::chrono::steady_clock::time_point     last {};
 		static int64_t                                   last_idle = 0;
@@ -902,6 +903,7 @@ inline void Start() {
 	LiveCounters::g_single_writer = true;
 	(void)LocalPlatform::CurrentThreadStack(&g_stack_low, &g_stack_high);
 	g_render_known.store(true);
+	WaitLog::Watch(g_render_thread, g_stack_low, g_stack_high, g_render_idle_since);
 #if defined(_WIN32)
 	if (const char* stall = std::getenv("KYTY_STALL_DUMP_MS"); stall != nullptr && std::atoi(stall) > 0)
 		std::thread(StallWatch, int64_t {std::atoi(stall)} * 1'000'000).detach();

@@ -32,6 +32,7 @@
 #include "frame-gen.h"
 #include "live-counters.h"
 #include "local-platform.h"
+#include "wait-log.h"
 
 #include <cstdio>
 
@@ -67,6 +68,9 @@ bool GraphicContext::CreateAllocator() {
 	VmaVulkanFunctions functions {};
 	functions.vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
 	functions.vkGetDeviceProcAddr   = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+	// (KYTY_WAIT_LOG: null without it, and VMA takes the driver's own, as above.)
+	functions.vkAllocateMemory = WaitLog::Allocate(VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory, physical_device_memory_properties);
+	functions.vkFreeMemory     = WaitLog::Free(VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory);
 
 	VmaAllocatorCreateInfo info {};
 	info.instance         = instance;

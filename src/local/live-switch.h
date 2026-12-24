@@ -88,7 +88,7 @@ inline bool Set(const char* name, int64_t value) {
 // verify value, 2, is their variable's or a `set`'s. plan_ahead's and pipeline_ahead's lists are made as the pipeline cache is
 // (BaseAsked), hidden_ahead's helper and the game's hook at the start: set on later in a run that began without them, they find
 // nothing. What flat_volumes has the shader prefetch list is decided at the start too (VolumeForms), and all of shader_reserve and
-// prefetch_flat_later.
+// prefetch_flat_later; so is wait_log.
 // prefetch_forms and prefetch_pieces are here for the record: the pipeline cache reads their variables once, at the start,
 // and no `set` or FollowWeave reaches them after.
 struct BaseValue {
@@ -106,7 +106,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"fault_note_log", 1},    {"bda_span_cap", 4096},     {"args_backing", 1},
     {"hidden_ahead", 1},      {"plan_ahead", 1},          {"pipeline_ahead", 1},
     {"levels_current", 1},    {"flat_volumes", 1},        {"shader_reserve", 120},
-    {"prefetch_flat_later", 1},
+    {"prefetch_flat_later", 1}, {"wait_log", 1},
     {"shared_page_reads", 1},
 };
 

@@ -491,6 +491,8 @@ list(APPEND kyty_emulator_src
 	"${KYTY_SOURCE_DIR}/local/ahead-table.cpp"
 	"${KYTY_SOURCE_DIR}/local/section-lists.h"
 	"${KYTY_SOURCE_DIR}/local/section-lists.cpp"
+	"${KYTY_SOURCE_DIR}/local/wait-log.h"
+	"${KYTY_SOURCE_DIR}/local/wait-log.cpp"
 	"${KYTY_SOURCE_DIR}/local/screenshot.h"
 	"${KYTY_SOURCE_DIR}/local/screenshot.cpp"
 	"${KYTY_SOURCE_DIR}/local/anti-lag.h"
