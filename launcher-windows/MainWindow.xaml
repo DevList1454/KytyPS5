@@ -23,10 +23,11 @@
                     <ColumnDefinition />
                 </Grid.ColumnDefinitions>
                 <DockPanel Grid.RowSpan="2" Margin="0,24">
-                    <StackPanel DockPanel.Dock="Top" Margin="24,0,16,16">
-                        <TextBlock x:Name="AppName" FontFamily="{StaticResource SerifFont}" FontSize="23" Foreground="White" />
-                        <TextBlock x:Name="AppBy" Foreground="{StaticResource TextBrush}" />
-                        <TextBlock x:Name="AppVersion" Foreground="{StaticResource TextDimBrush}" />
+                    <!-- The name over who makes it and the version: one block, its two lines equally wide and level with the page's title
+                         and the line under that. (Georgia's own figures hang below the line: the 5 of PS5 stands on it.) -->
+                    <StackPanel DockPanel.Dock="Top" Margin="24,2,12,18">
+                        <TextBlock x:Name="AppName" FontFamily="{StaticResource SerifFont}" FontSize="30" Foreground="White" Typography.NumeralStyle="Lining" />
+                        <TextBlock Margin="0,3,0,0" Foreground="{StaticResource TextDimBrush}"><Run x:Name="AppBy" Foreground="{StaticResource TextBrush}" /><Run Text="&#x2009;&#xB7;&#x2009;" Foreground="{StaticResource GoldBrush}" FontWeight="Bold" /><Run x:Name="AppVersion" /></TextBlock>
                     </StackPanel>
                     <ListBox x:Name="Nav" Style="{StaticResource NavList}" VerticalAlignment="Top" />
                 </DockPanel>
