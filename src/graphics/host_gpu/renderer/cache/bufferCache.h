@@ -585,7 +585,7 @@ private:
 	// {}: none), else CreateBuffer's.
 	[[nodiscard]] BufferId NewBuffer(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] BufferId AheadTake(HiddenAhead& ahead, uint64_t vaddr, uint64_t size);
-	[[nodiscard]] bool     AheadWanted(uint64_t begin, uint64_t end);
+	[[nodiscard]] bool     AheadWaits(uint64_t begin, uint64_t end);
 	uint64_t               m_ahead_tick = 0, m_ahead_ns = 0; // the frame of its last question, and its time in it
 	bool                   m_ahead_took = false;
 
