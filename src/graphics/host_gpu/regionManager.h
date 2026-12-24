@@ -106,7 +106,8 @@ public:
 
 	// The waiter's CPU given away for the lock past the short spin, the `spins`th time (from 512 on), and the wait told once the
 	// lock looks free (KYTY_WAIT_LOG); for a thread with nothing in its hand: until it looks free, `spins` going on from 512 through
-	// all rounds of one wait. Both in askingLock.cpp.
+	// all rounds of one wait (told as one: what it waited for between them lies in it, and it goes under the last round's lock).
+	// Both in askingLock.cpp.
 	[[gnu::noinline]] void AskOn(uint32_t spins) const noexcept;
 	void                   GiveWay(uint32_t& spins) const noexcept;
 	static void YieldCpu() noexcept {

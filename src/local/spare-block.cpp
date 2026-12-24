@@ -128,7 +128,8 @@ VkDeviceMemory TakeOut(uint32_t type) {
 	}
 }
 
-// The spare back to the driver, whoever asks: true where there was one, given back by another while this one waited for it too.
+// The spare back to the driver, whoever asks: true where there was one; also where another gave it back while this one waited, or took
+// it, or its fetch was refused (then the caller asks the driver once for nothing).
 bool GiveBack(const char* why) {
 	if (g_state.load(std::memory_order_acquire) == None) return false;
 	const auto memory = TakeOut(UINT32_MAX);
