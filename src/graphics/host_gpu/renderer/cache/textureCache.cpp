@@ -1149,7 +1149,6 @@ void TextureCache::NoteGuestAlias(const ImageInfo& requested, Image& kept) {
 // read from the guest's bytes).
 void TextureCache::FreeGuestAliases(ImageId written) {
 	const auto                address = m_slot_images[written].info.data.address;
-	if ((m_alias_places & AliasPlace(address)) == 0) return;
 	ImagePageTable::PageRange pages {};
 	if (!ImagePageTable::TryGetPageRange(address, 1, pages)) return;
 	ImageIds others;
@@ -4445,7 +4444,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format, bool may_fai
 				inserted.MarkBufferModified();
 			}
 		}
-		if (m_guest_aliases != 0 && desc.type != BindingType::Texture) {
+		if ((m_alias_places & AliasPlace(m_slot_images[result].info.data.address)) != 0 && desc.type != BindingType::Texture) {
 			FreeGuestAliases(result);
 		}
 		auto& image = m_slot_images[result];

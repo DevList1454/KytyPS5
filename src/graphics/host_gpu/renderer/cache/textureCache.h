@@ -538,7 +538,7 @@ private:
 	// layers of one: another layer pitch), both only sampled: images of their own side by side (GuestTexture), where an
 	// image for one freed the other's (a draw sampling both re-uploaded GBs per pass, 10-11). Their count: a write
 	// binding at an address with some frees the others there (FreeGuestAliases), which would go stale. (`m_alias_places`: a bit
-	// for each such address, by its 64 KiB: one word says of nearly every write binding that there is none.)
+	// for each such address, by its 64 KiB: one word says of nearly every write binding, without a call, that there is none.)
 	uint64_t                  m_guest_aliases = 0, m_alias_places = 0;
 	[[nodiscard]] static uint64_t AliasPlace(uint64_t address) { return uint64_t {1} << (address >> 16u & 63u); }
 	bool                      m_alias_insert  = false;
