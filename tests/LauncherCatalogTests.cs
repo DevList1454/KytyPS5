@@ -10,7 +10,7 @@ using System.IO;
 using System.Linq;
 
 namespace KytyLauncher {
-static class LauncherCatalogTests {
+static partial class LauncherCatalogTests {
 	static int checks;
 	static string root;
 
@@ -175,6 +175,14 @@ static class LauncherCatalogTests {
 		Directory.CreateDirectory(Path.Combine(folder, names[1] + ".part"));
 		var problem = context.UseFsrFolder(sdk);
 		Check(problem != null && problem != Strings.T("dialog.fsrBad") && there() == names[1] + ".part" && !context.Fsr.Runtime, "a copy that failed leaves " + there());
+		// (With one of them there before: that one stays.)
+		File.Copy(FsrFiles.Find(sdk)[0], Path.Combine(folder, names[2]));
+		Check(context.UseFsrFolder(sdk) != null && there() == names[1] + ".part " + names[2], "a copy that failed takes away what was there before: " + there());
+		// FidelityFX SDK 1.1.4's one file, by its name (its contents are any of AMD's here).
+		context = package();
+		File.Copy(FsrFiles.Find(sdk)[0], Path.Combine(folder, "amd_fidelityfx_vk.dll"));
+		files = FsrFiles.In(folder);
+		Check(files.FrameGeneration && !files.Runtime && !files.Some, "SDK 1.1.4's file is not found");
 		Directory.Delete(folder, true);
 	}
 
@@ -213,6 +221,7 @@ static class LauncherCatalogTests {
 			var rtx = Pc("rtx,streamline,fsr4");
 			new Catalog(rtx, new Commands(rtx)).Find("upscaler").Set("fsr3");
 			Check(rtx.Settings.Str("fsr_version") == "" && (string)Shows(rtx, "upscaler") == "fsr3", "FSR on an RTX PC");
+			AsWritten();
 			Commands1();
 			FsrFolder(args.Length != 0 ? args[0] : null);
 
@@ -262,7 +271,7 @@ static class LauncherCatalogTests {
 			// Every text has its Chinese and Russian, its own unless it is a name or a number.
 			var missing = Strings.Untranslated().ToList();
 			Check(missing.Count == 0, "not translated: " + string.Join(", ", missing));
-			Console.WriteLine("Launcher catalog tests passed (" + checks + " checks).");
+			Console.WriteLine("Launcher catalog tests passed (" + checks + " checks" + (args.Length != 0 ? "" : "; without AMD's files: -Fsr") + ").");
 			return 0;
 		} catch (Exception error) {
 			Console.WriteLine("FAIL: " + error.Message);

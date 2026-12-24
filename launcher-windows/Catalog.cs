@@ -52,12 +52,12 @@ sealed class Item {
 
 	// A value as the note and the list of changes name it.
 	public string Word(object value) {
-		if (value is bool) return Strings.T((bool)value ? "on" : "off");
 		if (Kind == Kind.Slider) return Unit((int)value);
 		if (Options != null) {
 			var option = Options().FirstOrDefault(o => Equals(o.Value, value));
 			if (option != null) return option.Label;
 		}
+		if (value is bool) return Strings.T((bool)value ? "on" : "off");
 		var text = Convert.ToString(value, CultureInfo.InvariantCulture);
 		return text.Length == 0 ? Strings.T("empty") : text;
 	}
@@ -415,8 +415,8 @@ sealed class Catalog {
 			gpu.More = true;
 			gpu.Options = () => {
 				var list = new List<Option> { new Option(T("gpu.auto"), "") };
-				list.AddRange(context.Gpus.Select(card => new Option(card.Name, card.Name)));
-				if (!list.Any(o => (string)o.Value == S.Str("gpu"))) list.Add(new Option(S.Str("gpu"), S.Str("gpu")));
+				list.AddRange(context.Gpus.Select(card => new Option(GpuInfo.ShortName(card.Name), card.Name)));
+				if (!list.Any(o => (string)o.Value == S.Str("gpu"))) list.Add(new Option(GpuInfo.ShortName(S.Str("gpu")), S.Str("gpu")));
 				return list;
 			};
 			gpu.Get = () => S.Str("gpu");

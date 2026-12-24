@@ -9,6 +9,9 @@ namespace KytyLauncher {
 // The Explorer-style folder dialog (IFileOpenDialog with FOS_PICKFOLDERS) instead of the old folder tree.
 static class FolderPicker {
 	public static string Pick(Window owner, string title, string initial) {
+#if LAUNCHER_TESTS
+		if (Outside.Watched) return Outside.Pick(title);
+#endif
 		IFileOpenDialog dialog = null;
 		try {
 			dialog = (IFileOpenDialog)new FileOpenDialogClass();

@@ -124,7 +124,7 @@ sealed class Gamepad {
 		return on;
 	}
 
-	static class XInput {
+	internal static class XInput {
 		[StructLayout(LayoutKind.Sequential)]
 		struct State {
 			public uint Packet;
@@ -154,8 +154,12 @@ sealed class Gamepad {
 			} catch (Exception) {
 				return -1; // (a Windows without XInput)
 			}
-			var on = Sticks(state.LeftX / 32768.0, -state.LeftY / 32768.0, -state.RightY / 32768.0);
-			foreach (var button in Buttons) if ((state.Buttons & button.Key) != 0) on |= button.Value;
+			return Sticks(state.LeftX / 32768.0, -state.LeftY / 32768.0, -state.RightY / 32768.0) | Held(state.Buttons);
+		}
+
+		public static int Held(int buttons) {
+			var on = 0;
+			foreach (var button in Buttons) if ((buttons & button.Key) != 0) on |= button.Value;
 			return on;
 		}
 	}

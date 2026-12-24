@@ -26,6 +26,12 @@ sealed class Notice : Window {
 	}
 
 	public static void Show(Window owner, string text) {
+#if LAUNCHER_TESTS
+		if (Outside.Watched) {
+			Outside.Note("notice " + text);
+			return;
+		}
+#endif
 		new Notice(text) { Owner = owner }.ShowDialog();
 	}
 }

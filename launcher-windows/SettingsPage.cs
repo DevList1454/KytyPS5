@@ -116,7 +116,7 @@ partial class MainWindow {
 
 	void FitSettings() {
 		if (sheetGrid == null) return;
-		var noteWidth = Math.Floor(Math.Max(216, Math.Min(290, 0.16 * width + 34)));
+		var noteWidth = Math.Floor(Math.Max(Math.Min(228, 0.207 * width), Math.Min(290, 0.16 * width + 34))); // (at most about a fifth of the window)
 		var listWidth = Math.Floor(Math.Min(ListMost, width - MenuWidth - LeftRoom - Inset - RightRoom - BarRoom - NoteGap - noteWidth));
 		foreach (var grid in new[] { sheetGrid, barGrid }) {
 			grid.ColumnDefinitions[0].Width = new GridLength(listWidth + 2 * Inset);
@@ -419,7 +419,7 @@ partial class MainWindow {
 					text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
 					return text.DesiredSize.Width;
 				});
-				box.Width = Math.Max(250, Math.Min(330, Math.Ceiling(longest) + 50));
+				box.Width = Math.Max(250, Math.Min(380, Math.Ceiling(longest) + 50));
 			}
 			box.SelectedIndex = options.FindIndex(o => Equals(o.Value, item.Get()));
 			box.ToolTip = null;

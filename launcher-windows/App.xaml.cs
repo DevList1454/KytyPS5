@@ -36,6 +36,7 @@ public partial class App : Application {
 		}
 		if (dryRun == null && screenshots == null) LauncherContext.Simulate = "";
 #if LAUNCHER_TESTS
+		Outside.FromEnvironment();
 		if (e.Args.Length > 1 && e.Args[0] == "--test") {
 			Shutdown(LauncherWindowTests.Run(e.Args));
 			return;

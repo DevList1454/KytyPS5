@@ -341,6 +341,9 @@ sealed class Commands {
 
 	// (--play: the console minimized, so that the game's window is the one in front.)
 	public Process Start(string cmdArguments, bool minimized = false) {
+#if LAUNCHER_TESTS
+		if (Outside.Watched) return Outside.Start(cmdArguments);
+#endif
 		return Process.Start(new ProcessStartInfo(Cmd(), cmdArguments) { UseShellExecute = true, WorkingDirectory = context.Root,
 			WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal });
 	}

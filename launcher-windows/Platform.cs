@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace KytyLauncher {
@@ -133,12 +134,12 @@ sealed class LauncherContext {
 	}
 
 	// The runtime's folder in `dir` (the folder itself or its bin\x64) when its sl.interposer.dll is signed by NVIDIA.
-	public static string FindStreamline(string dir) {
+	public static string FindStreamline(string dir, string maker = "NVIDIA Corporation") {
 		dir = (dir ?? "").Replace("\"", "").Trim();
 		if (dir.Length == 0 || dir.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
 		foreach (var folder in new[] { dir, Path.Combine(dir, "bin", "x64") }) {
 			var file = Path.Combine(folder, "sl.interposer.dll");
-			if (File.Exists(file)) return Signature.SignedBy(file, "NVIDIA Corporation") ? folder : null;
+			if (File.Exists(file)) return Signature.SignedBy(file, maker) ? folder : null;
 		}
 		return null;
 	}
@@ -290,6 +291,11 @@ sealed class GpuInfo {
 		} catch (Exception) {
 			return null;
 		}
+	}
+
+	// "RTX 4070 Ti SUPER", "RX 9070 XT": a card's name without its maker's.
+	public static string ShortName(string name) {
+		return Regex.Replace(name, @"^(NVIDIA GeForce|NVIDIA|AMD Radeon|AMD|Intel\(R\)|Intel)\s+(?=\S)", "");
 	}
 
 	// The display adapters Windows lists (their driver's description and dedicated memory), largest memory first.

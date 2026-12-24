@@ -357,6 +357,12 @@ partial class MainWindow : Window {
 	}
 
 	static void Open(string address) {
+#if LAUNCHER_TESTS
+		if (Outside.Watched) {
+			Outside.Note("open " + address);
+			return;
+		}
+#endif
 		try {
 			Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
 		} catch (Exception) {
@@ -373,6 +379,12 @@ partial class MainWindow : Window {
 	}
 
 	static void OpenFolder(string folder) {
+#if LAUNCHER_TESTS
+		if (Outside.Watched) {
+			Outside.Note("folder " + folder);
+			return;
+		}
+#endif
 		try {
 			Process.Start(new ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = true });
 		} catch (Exception) {
@@ -382,6 +394,12 @@ partial class MainWindow : Window {
 	void OpenReadme() {
 		var file = context.Readme();
 		if (file == null) return;
+#if LAUNCHER_TESTS
+		if (Outside.Watched) {
+			Outside.Note("readme " + file);
+			return;
+		}
+#endif
 		try {
 			Process.Start(new ProcessStartInfo("notepad.exe", "\"" + file + "\"") { UseShellExecute = true });
 		} catch (Exception) {

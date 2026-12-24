@@ -14,12 +14,42 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
 namespace KytyLauncher {
+
+// What would leave the window - a program started, a page or a folder opened, a dialog - is noted here in its place.
+static class Outside {
+	public static bool Watched;
+	public static readonly List<string> Noted = new List<string>();
+	public static string Folder;  // the folder "chosen" in the next dialog
+	static string file;           // (KYTY_LAUNCHER_NOTES: --play's notes, for Test-LauncherWindow.ps1)
+
+	public static void FromEnvironment() {
+		file = Environment.GetEnvironmentVariable("KYTY_LAUNCHER_NOTES");
+		Watched = !string.IsNullOrEmpty(file);
+	}
+
+	public static void Note(string text) {
+		Noted.Add(text);
+		if (!string.IsNullOrEmpty(file)) File.AppendAllText(file, text + "\r\n");
+	}
+
+	public static string Pick(string title) {
+		Note("pick " + title);
+		return Folder;
+	}
+
+	// (A program that ends at once, for those who wait for it.)
+	public static System.Diagnostics.Process Start(string arguments) {
+		Note("start " + arguments);
+		return System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Commands.Cmd(), "/c exit 0") { UseShellExecute = false, CreateNoWindow = true });
+	}
+}
 
 static class LauncherWindowTests {
 	static readonly StringBuilder Report = new StringBuilder();
@@ -35,6 +65,8 @@ static class LauncherWindowTests {
 	}
 
 	public static int Run(string[] args) {
+		// (The program must not end with a test's own window: its exit code is the result.)
+		Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 		try {
 			switch (args[1]) {
 				case "layout": Layout(args[3].Split('+'), args.Skip(4).ToArray()); break;
@@ -55,10 +87,23 @@ static class LauncherWindowTests {
 	static readonly Size[] Sizes = { new Size(900, 560), new Size(960, 460), new Size(1100, 690), new Size(1100, 1000), new Size(1280, 690), new Size(1280, 800), new Size(1366, 700),
 		new Size(1600, 860), new Size(1920, 1000), new Size(2560, 1360), new Size(3440, 1360), new Size(1080, 1400), new Size(3840, 1000) };
 
+	// A game's folder with a title, a version and nothing else in it.
+	static string Game(string root) {
+		var folder = Path.Combine(root, "game-of-the-tests");
+		Directory.CreateDirectory(Path.Combine(folder, "sce_sys"));
+		foreach (var file in new[] { "eboot.bin|", "sce_sys\\param.json|{\"titleId\": \"PPSA01341\", \"contentVersion\": \"01.007.000\", \"localizedParameters\": {\"defaultLanguage\": \"en-US\", \"en-US\": {\"titleName\": \"Demon's Souls\"}}}" }) {
+			var path = Path.Combine(folder, file.Split('|')[0]);
+			if (!File.Exists(path)) try { File.WriteAllText(path, file.Substring(file.IndexOf('|') + 1)); } catch (IOException) { } // (another test makes it at the same moment)
+		}
+		return folder;
+	}
+
 	static MainWindow Window(string pc, string language) {
 		LauncherContext.Simulate = pc;
 		var context = new LauncherContext();
 		context.Settings.ReadOnly = true;
+		if (pc.Contains("twogpus")) context.Gpus[0].Name = pc.StartsWith("rtx") ? "NVIDIA RTX 5000 Ada Generation Laptop GPU" : "AMD Radeon RX 7900 XTX Phantom Gaming"; // (as long as they get)
+		if (context.Settings.GamePath.Length == 0) context.Settings.Set("game", Game(context.Root));
 		if (pc.Contains("nogame")) context.Settings.Set("game", "");
 		if (pc.Contains("untitled")) {
 			var folder = Directory.CreateDirectory(Path.Combine(context.Root, "untitled", "PPSA01341-app0")).FullName;
@@ -73,11 +118,11 @@ static class LauncherWindowTests {
 		foreach (var pc in pcs)
 			foreach (var language in languages) {
 				var window = Window(pc, language);
-				foreach (var view in window.TestViews())
+				foreach (var view in window.TestViews(pc.Contains("twogpus"))) // (their pages have every setting there is)
 					foreach (var size in Sizes) {
 						window.LayOut(size);
 						views++;
-						Look(window, pc + " " + language + " " + view + " " + size.Width + "x" + size.Height);
+						Look(window, pc + " " + language + " " + view + " " + size.Width + "x" + size.Height, pc.StartsWith("rtx"));
 					}
 			}
 	}
@@ -108,7 +153,7 @@ static class LauncherWindowTests {
 	}
 
 	// Every text and control: inside the window (the scrolling page: inside its width), not over another, not cut.
-	static void Look(MainWindow window, string where) {
+	static void Look(MainWindow window, string where, bool rtx) {
 		var root = (FrameworkElement)window.FindName("Root");
 		var bar = (FrameworkElement)window.FindName("Bar");
 		var all = new List<FrameworkElement>();
@@ -133,6 +178,16 @@ static class LauncherWindowTests {
 			else if (block.DesiredSize.Width > asked + 1.5 || block.DesiredSize.Height > element.ActualHeight + 1.5)
 				Problem(where + ": needs " + block.DesiredSize + " has " + asked.ToString("0") + "," + element.ActualHeight.ToString("0") + ": " + text);
 			if (text.Trim().Length != 0) drawn.Add(new Drawn { Text = text, Place = place, Element = element });
+			if (!rtx && (text.Contains("DLSS") || text.Contains("Streamline"))) Problem(where + ": named without an NVIDIA RTX card: " + text);
+		}
+		// (No control over a text that is not its own.)
+		foreach (var control in all.Where(e => !(e is TextBlock) && !(e is RepeatButton) && !(e.TemplatedParent is ComboBox))) {
+			var place = control.TransformToAncestor(root).TransformBounds(new Rect(control.RenderSize));
+			foreach (var text in drawn) {
+				if (control.IsAncestorOf(text.Element) || text.Element.IsAncestorOf(control) || window.TestInSheet(text.Element) != window.TestInSheet(control)) continue;
+				var both = Rect.Intersect(place, text.Place);
+				if (!both.IsEmpty && both.Width > 1.5 && both.Height > 3) Problem(where + ": " + Name(control) + " over: " + text.Text);
+			}
 		}
 		for (int i = 0; i < drawn.Count; i++)
 			for (int j = i + 1; j < drawn.Count; j++) {
@@ -156,16 +211,28 @@ static class LauncherWindowTests {
 	static void File1() {
 		LauncherContext.Simulate = "";
 		var path = Path.Combine(new LauncherContext().Root, "launcher-settings.json");
-		var before = File.Exists(path) ? File.ReadAllBytes(path) : null;
-		var window = new MainWindow(new LauncherContext()) { Left = -20000, Top = 0, WindowStartupLocation = WindowStartupLocation.Manual, ShowActivated = false, ShowInTaskbar = false };
-		window.Show();
-		foreach (var view in window.TestViews()) {
-			window.UpdateLayout();
-			views++;
+		var mine = File.Exists(path) ? File.ReadAllBytes(path) : null;
+		// Values no page has, others whose files or card are away, keys of a newer launcher, a file of long ago, one that is
+		// broken, an empty one, none.
+		foreach (var text in new[] { null, "",
+			"{\"upscaler\": \"dlss\", \"framegen\": 3, \"render\": 1234, \"render_dlss\": 999, \"resolution\": \"1234x567\", \"ratio\": \"4:3\", \"quality\": \"LOW\", \"language\": 99, \"hud\": true, \"gpu\": \"A card that is gone\","
+				+ " \"output\": \"8k\", \"pad_vibration\": 999, \"fsr\": true, \"antilag\": true, \"mode4\": true, \"weave\": true, \"fps30\": true, \"fps120\": true, \"skip_intro\": 1, \"game\": \"\\\"C:\\\\nowhere\\\"\","
+				+ " \"keyboard_binding_Cross\": \"J\", \"of_tomorrow\": [1, {\"a\": null}]}",
+			"{\"output\": \"4k\", \"hud\": true}", "{\"redzone\": fal" }) {
+			if (text == null) File.Delete(path); else File.WriteAllText(path, text);
+			var before = File.Exists(path) ? File.ReadAllBytes(path) : null;
+			var window = Aside(new LauncherContext());
+			foreach (var id in window.TestPages()) {
+				window.UpdateLayout();
+				Pass(5);
+				views++;
+			}
+			Pass(450); // (longer than a change waits to be written)
+			window.Close();
+			var after = File.Exists(path) ? File.ReadAllBytes(path) : null;
+			if (before == null ? after != null : after == null || !before.SequenceEqual(after)) Problem("looking: a file changed: " + (text ?? "none") + " is now " + (after == null ? "none" : File.ReadAllText(path)));
 		}
-		window.Close();
-		var after = File.Exists(path) ? File.ReadAllBytes(path) : null;
-		if (before == null ? after != null : after == null || !before.SequenceEqual(after)) Problem("launcher-settings.json changed");
+		if (mine != null) File.WriteAllBytes(path, mine); else File.Delete(path);
 	}
 
 	// Waits as a program does, its timers and other threads' work going on.
@@ -185,7 +252,6 @@ static class LauncherWindowTests {
 	}
 
 	static void Ways() {
-		Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown; // (one window after another)
 		LauncherContext.Simulate = "";
 		Strings.Language = UiLanguage.English;
 		var folder = Path.Combine(new LauncherContext().Root, "ways");
@@ -230,6 +296,43 @@ static class LauncherWindowTests {
 			window.Close();
 			check("a change is lost" + (closing ? " as the window closes" : ""), new Settings(file).Bool("vsync"));
 		}
+		// What each row's button does outside the window, and Play.
+		Outside.Watched = true;
+		Outside.Folder = Path.Combine(folder, "game"); // (neither NVIDIA's nor AMD's)
+		File.WriteAllText(Path.Combine(folder, "README.md"), "");
+		var asked = with(new object[] { "game", Path.Combine(folder, "game"), "reopen_launcher", true });
+		var buttons = Aside(asked);
+		var done = buttons.TestRowButtons();
+		foreach (var line in new[] {
+			"FSR SDK folder: Download|open https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0",
+			"FSR SDK folder: Choose folder…|pick The unpacked AMD FSR SDK + notice " + Strings.T("dialog.fsrBad"),
+			"Key bindings: Edit…|act.keys", "Cheats: Choose…|notice Choose the game first",
+			"Files: Logs|folder " + Path.Combine(folder, "logs"), "Files: README|readme " + Path.Combine(folder, "README.md"), "Files: Emulator folder|folder " + folder }) {
+			string did;
+			var name = line.Split('|')[0];
+			check(name + " does: " + (done.TryGetValue(name, out did) ? did : "is not there; there are " + string.Join(", ", done.Keys)), did == line.Substring(name.Length + 1));
+		}
+		foreach (var line in new[] { "act.precompile| & pause\"", "act.hints| -ExportHints " }) {
+			Outside.Noted.Clear();
+			buttons.TestAct(line.Split('|')[0]);
+			var started = string.Join(" + ", Outside.Noted);
+			check(line + " starts: " + started, started.StartsWith("start /s /c ") && started.Contains("precompile-windows.ps1") && started.Contains(line.Split('|')[1]) && started.Contains("-ExportHints") == line.StartsWith("act.hints"));
+		}
+		Outside.Noted.Clear();
+		buttons.TestChoose("display", "vsync", true);
+		buttons.TestPress("play");
+		var play = string.Join(" + ", Outside.Noted);
+		check("Play starts: " + play, play.StartsWith("start /v:on /s /c ") && play.Contains("run-windows.ps1") && play.Contains(" -Prompt ") && play.Contains("-PresentMode Fifo") && play.EndsWith("pause\""));
+		check("the last change is not in the file as the game starts", new Settings(file).Bool("vsync"));
+		check("the window stays before the game", !buttons.IsVisible);
+		Pass(1500);
+		check("the window does not come back after the game", buttons.IsVisible);
+		buttons.TestChoose("launcher", "reopen", false);
+		buttons.TestPress("play");
+		Pass(200);
+		check("the window stays, though it is not to come back", !Application.Current.Windows.Cast<Window>().Contains(buttons));
+		Outside.Watched = false;
+
 		foreach (var pc in new[] { "amd", "rtx" }) {
 			var window = Window(pc, "en");
 			foreach (var problem in window.TestResets()) Problem("ways: " + pc + ": " + problem);
@@ -252,7 +355,9 @@ static class LauncherWindowTests {
 				window.Width = size.Width;
 				window.Height = size.Height;
 				window.UpdateLayout();
-				foreach (var problem in window.TestController().Concat(window.TestMouse()).Concat(window.TestDirections(ref views))) Problem(pc + " " + size.Width + "x" + size.Height + ": " + problem);
+				var seen = 0;
+				foreach (var problem in window.InFront(window.TestButtons).Concat(window.TestDialogs()).Concat(window.InFront(window.TestMouse)).Concat(window.InFront(() => window.TestDirections(out seen)))) Problem(pc + " " + size.Width + "x" + size.Height + ": " + problem);
+				views += seen;
 			}
 			window.Close();
 		}
@@ -262,7 +367,7 @@ static class LauncherWindowTests {
 partial class MainWindow {
 	// Each page, with "Show more" open and closed, the note short and long, a controller's button row shown and not, and the
 	// changed settings, one after another; its name as it is shown.
-	internal IEnumerable<string> TestViews() {
+	internal IEnumerable<string> TestViews(bool everyNote) {
 		foreach (var state in new[] { StoreState.Current, StoreState.Checking, StoreState.None, StoreState.Outdated, StoreState.OutdatedAll, StoreState.Unknown }) {
 			Go("play");
 			SetStore(state);
@@ -300,13 +405,24 @@ partial class MainWindow {
 		foreach (var item in catalog.Items.Where(i => i.Default != null && i.Id != "uilang").ToList()) {
 			if (item.Kind == Kind.Switch) item.Set(!(bool)item.Default());
 			else if (item.Kind == Kind.Slider) item.Set(item.Max == (int)item.Default() ? item.Min : item.Max);
-			else if (item.Kind == Kind.Text) item.Set("-RenderHeight 900 -Set KYTY_DLSS_PRESET=E");
-			else item.Set(item.Options().Last(o => o.Blocked == null).Value);
+			else if (item.Kind == Kind.Text) item.Set("-RenderHeight 900 -Set KYTY_WEAVE=0");
+			else item.Set(item.Options().Where(o => o.Blocked == null && !Equals(o.Value, item.Default())).OrderBy(o => o.Label.Length).Select(o => o.Value).DefaultIfEmpty(item.Default()).Last());
 		}
 		foreach (var id in new[] { "changed", "display", "graphics", "emulation", "play" }) {
 			Go(id);
 			yield return id + " all changed";
 		}
+		// (The notes are longest with everything in them: the rest open, and the way back to the default.)
+		noteOpen = true;
+		foreach (var info in catalog.Pages) {
+			opened.Add(info.Id);
+			foreach (var item in info.Items.Where(i => everyNote)) {
+				currentRow[info.Id] = item.Id;
+				Go(info.Id);
+				yield return info.Id + ": the note on " + item.Id;
+			}
+		}
+		noteOpen = false;
 		Go("audio");
 		Reset(catalog.Items.Where(i => i.Changed && i.Id != "uilang").ToList(), () => T("reset.allDone"));
 		yield return "after reset all";
@@ -320,6 +436,88 @@ partial class MainWindow {
 		undo = null;
 		saveTimer.Stop();
 		catalog.HeightsFromSettings();
+	}
+
+	// Every page looked at as a player does: with "Show more", with every row lit, its note short and long.
+	internal IEnumerable<string> TestPages() {
+		foreach (var id in PageOrder.Concat(new[] { "changed", "play" }).ToList()) {
+			Go(id);
+			yield return id;
+			if (id == "play") continue;
+			opened.Add(id);
+			BuildSettings(false);
+			foreach (var row in rows.ToList()) {
+				SetCurrent(row.Item.Id);
+				ToggleNote();
+				yield return id + " " + row.Item.Id;
+			}
+		}
+	}
+
+	// Every button of every row pressed, as a mouse would, and what each has done outside the window.
+	internal Dictionary<string, string> TestRowButtons() {
+		var done = new Dictionary<string, string>();
+		foreach (var info in catalog.Pages) {
+			opened.Add(info.Id);
+			Go(info.Id);
+			UpdateLayout();
+			foreach (var id in rows.Select(r => r.Item.Id).ToList())
+				for (int i = 0; ; i++) {
+					var buttons = Seen(rows.First(r => r.Item.Id == id).Frame).OfType<Button>().ToList();
+					if (i >= buttons.Count) break;
+					var name = AutomationProperties.GetName(buttons[i]);
+					// (These open a dialog of the launcher's own, or fill the clipboard.)
+					if ((string)buttons[i].Tag == "act.keys" || (string)buttons[i].Tag == "act.copy") {
+						done[name] = (string)buttons[i].Tag;
+						continue;
+					}
+					Outside.Noted.Clear();
+					buttons[i].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+					UpdateLayout();
+					done[name] = string.Join(" + ", Outside.Noted);
+				}
+		}
+		return done;
+	}
+
+	internal void TestAct(string tag) {
+		Go("emulation");
+		UpdateLayout();
+		if (Tagged(PageHost, tag) == null) {
+			opened.Add("advanced");
+			Go("advanced");
+		}
+		TestPress(tag);
+	}
+
+	internal void TestPress(string tag) {
+		UpdateLayout();
+		var button = (Tagged(PageHost, tag) ?? Tagged(Bar, tag)) as Button;
+		if (button == null) throw new Exception("no button " + tag + " on " + page);
+		button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+	}
+
+	// The controls a player sees in `root`, found by what they are and not by what the launcher counts among them. (The
+	// note is reached by Tab and by buttons of its own.)
+	List<Control> Seen(DependencyObject root) {
+		var found = new List<Control>();
+		Action<DependencyObject> look = null;
+		look = at => {
+			var element = at as UIElement;
+			if (element != null && element.Visibility != Visibility.Visible || at == note) return;
+			if (at is Button || at is ToggleButton || at is Slider || at is TextBox || at is ComboBox) {
+				if (((Control)at).IsEnabled) found.Add((Control)at);
+				return;
+			}
+			for (int i = 0; i < VisualTreeHelper.GetChildrenCount(at); i++) look(VisualTreeHelper.GetChild(at, i));
+		};
+		look(root);
+		return found;
+	}
+
+	// Of a choice's buttons one stands for all: left and right move among them.
+	static object Together(Control control) {
+		return control is RadioButton ? (object)VisualTreeHelper.GetParent(control) : control;
 	}
 
 	internal bool TestPlays() { return page == "play" && bigPlay != null && bigPlay.IsVisible; }
@@ -367,6 +565,14 @@ partial class MainWindow {
 			S.Set("streamline", "");
 			ChangeLanguage();
 		}
+		S.Set("vsync", true);
+		S.Set("quality", "low");
+		Go("graphics");
+		LayOut(new Size(1280, 800));
+		check(resetPage.IsVisible || resetPage.Visibility == Visibility.Visible, "no \"Reset this page\" on a changed page");
+		resetPage.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+		check(S.Str("quality") == "standard" && S.Bool("vsync"), "\"Reset this page\": quality " + S.Str("quality") + ", another page's vsync " + S.Bool("vsync"));
+		S.Set("vsync", false);
 		Go("graphics");
 		LayOut(new Size(1280, 800));
 		var led = context.RtxGpu ? "streamline" : "fsrdir";
@@ -424,22 +630,59 @@ partial class MainWindow {
 		if (noteScroll.ScrollableHeight > 0 && height > 600) yield return "the note needs to scroll by " + noteScroll.ScrollableHeight;
 	}
 
-	// The controller's test again where another window came to the front meanwhile: the launcher then rightly takes no button.
-	internal List<string> TestController() {
+	// A test again where another window came to the front meanwhile: the launcher then rightly takes no button.
+	internal List<string> InFront(Func<List<string>> test) {
 		for (int run = 0; run < 5; run++) {
 			var gone = false;
 			EventHandler left = (s, e) => gone = true;
 			Activate();
 			Deactivated += left;
-			var wrong = TestButtons();
+			var wrong = test();
 			Deactivated -= left;
 			if (!gone && IsActive) return wrong;
 		}
 		return new List<string> { "the window does not stay in front: run it again" };
 	}
 
+	// B closes a dialog, whichever it is, and nothing is written by that.
+	internal List<string> TestDialogs() {
+		var wrong = new List<string>();
+		Action<bool, string> check = (right, what) => { if (!right) wrong.Add("dialogs: " + what); };
+		var cheats = System.IO.Path.Combine(context.Root, "cheats-of-the-tests.json");
+		File.WriteAllText(cheats, "{\"mods\": [{\"name\": \"One\", \"enabled\": false}]}");
+		var written = File.ReadAllText(cheats);
+		foreach (var dialog in new Dictionary<string, Action> { { "a notice", () => Notice.Show(this, "Text") }, { "the cheats", () => CheatsWindow.Edit(this, cheats) },
+			{ "the key bindings", () => new KeyboardControlsWindow(S) { Owner = this }.ShowDialog() } }) {
+			// (B goes to the window in front: pressed once the dialog is that, which another program can delay.)
+			var pressed = false;
+			var waited = 0;
+			var how = "";
+			var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+			timer.Tick += (s, e) => {
+				var open = OwnedWindows.Cast<Window>().FirstOrDefault();
+				if (open == null) return;
+				if (!pressed && open.IsActive) {
+					pressed = true;
+					waited = 0;
+					PadPress("ps", "back");
+				} else if (++waited > (pressed ? 10 : 50)) {
+					how = pressed ? "B does not close " + dialog.Key : dialog.Key + " does not come to the front: run it again";
+					open.Close();
+				} else if (!pressed) open.Activate();
+			};
+			timer.Start();
+			dialog.Value();
+			timer.Stop();
+			check(how == "", how);
+		}
+		check(File.ReadAllText(cheats) == written, "closing the cheats writes the file");
+		File.Delete(cheats);
+		Activate();
+		return wrong;
+	}
+
 	// A controller's buttons: a list opened, moved in, chosen from and left; a switch; the reset; the pages; its button row.
-	List<string> TestButtons() {
+	internal List<string> TestButtons() {
 		var wrong = new List<string>();
 		Action<bool, string> check = (right, what) => { if (!right) wrong.Add("controller: " + what); };
 		var kept = S.Copy();
@@ -469,6 +712,64 @@ partial class MainWindow {
 		check((string)item.Get() == "1920x1080", "left on a list gives " + item.Get());
 		pad("reset");
 		check(!item.Changed, "X does not reset");
+		foreach (var info in catalog.Pages) {
+			opened.Add(info.Id);
+			Go(info.Id);
+			foreach (var one in info.Items.Where(i => i.Set != null && i.Blocked() == null && i.Id != "uilang" && i.Kind != Kind.Text).ToList()) {
+				var before = S.Copy();
+				var steps = one.Options != null ? one.Options().Where(o => o.Blocked == null).Select(o => o.Value).ToList() : one.Kind == Kind.Switch ? new List<object> { false, true }
+					: new List<object> { one.Min, one.Min + one.Step, one.Min + 2 * one.Step };
+				one.Set(steps[0]);
+				RefreshSettings();
+				FocusRow(one.Id);
+				if (one.Kind == Kind.Switch && one.Buttons != null) FocusOn(Stops(rows.First(r => r.Item == one).Frame).OfType<CheckBox>().First());
+				var sideways = !(one.Kind == Kind.Switch && one.Buttons != null); // (the cheats: left and right lead to the button beside)
+				var way = new List<object>();
+				for (int i = 1; i < steps.Count; i++) { PadPress("ps", sideways ? "right" : "ok"); way.Add(one.Get()); }
+				check(way.SequenceEqual(steps.Skip(1)), one.Id + ": right gives " + string.Join(" ", way));
+				way.Clear();
+				for (int i = 1; i < steps.Count; i++) { PadPress("ps", sideways ? "left" : "ok"); way.Add(one.Get()); }
+				check(way.SequenceEqual(Enumerable.Reverse(steps).Skip(1)), one.Id + ": left gives " + string.Join(" ", way));
+				if (one.Kind == Kind.Switch) {
+					PadPress("ps", "ok");
+					check((bool)one.Get(), one.Id + ": A does not turn it on");
+					PadPress("ps", "ok");
+					check(!(bool)one.Get(), one.Id + ": A does not turn it off");
+				}
+				S.Restore(before);
+				catalog.HeightsFromSettings();
+				RefreshSettings();
+			}
+		}
+		// The keyboard's own keys, as they come from it.
+		Action<Key> key = pressed => {
+			var target = Keyboard.FocusedElement as UIElement ?? this;
+			target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(this), 0, pressed) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+			UpdateLayout();
+		};
+		Func<string> on = () => { var there = RowOf(rows, Keyboard.FocusedElement as DependencyObject); return there == null ? "none" : there.Item.Id; };
+		Go("display");
+		S.Set("hud", 0);
+		RefreshSettings();
+		FocusRow("hud");
+		foreach (var step in new[] { "Right 1", "Right 2", "Left 1", "Delete 0", "Enter 1", "Space 2" }) {
+			key((Key)Enum.Parse(typeof(Key), step.Split(' ')[0]));
+			check(S.Int("hud") == int.Parse(step.Split(' ')[1]), "the key " + step + " gives " + S.Int("hud"));
+		}
+		key(Key.Up);
+		check(on() == "lowlatency", "the key Up leads to " + on());
+		key(Key.Down);
+		check(on() == "hud", "the key Down leads to " + on());
+		key(Key.PageDown);
+		check(page == "graphics", "Page Down leads to " + page);
+		key(Key.PageUp);
+		check(page == "display", "Page Up leads to " + page);
+		key(Key.Back);
+		check(Within(Keyboard.FocusedElement as DependencyObject, Nav), "Backspace does not lead to the menu");
+		Enter();
+		key(Key.Escape);
+		check(Within(Keyboard.FocusedElement as DependencyObject, Nav), "Esc does not lead to the menu");
+		Go("display");
 		FocusRow("vsync");
 		pad("ok");
 		check(S.Bool("vsync"), "A does not turn a switch on");
@@ -506,6 +807,9 @@ partial class MainWindow {
 		Action look = () => {
 			if (seen.Count == 0 || seen[seen.Count - 1] != lit()) seen.Add(lit());
 			var row = rows.FirstOrDefault(r => r.Item.Id == lit());
+			UpdateLayout();
+			var shown = string.Join("+", rows.Where(r => ((((Border)r.Frame.Template.FindName("Bd", r.Frame)).Background as SolidColorBrush)?.Color.A ?? 0) > 8).Select(r => r.Item.Id));
+			check(shown == lit(), "drawn lit: " + shown + ", meant: " + lit());
 			check(row != null && ((TextBlock)note.Children[0]).Text == row.Item.Name(), "lit " + lit() + ", the note about " + ((TextBlock)note.Children[0]).Text);
 		};
 		Action<Point, Point, double> go = (from, to, speed) => {
@@ -577,7 +881,8 @@ partial class MainWindow {
 	}
 
 	// Down through every line of every page and along each, by the directions a controller gives.
-	internal List<string> TestDirections(ref int views) {
+	internal List<string> TestDirections(out int views) {
+		views = 0;
 		var wrong = new List<string>();
 		foreach (var open in new[] { false, true })
 			foreach (var id in PageOrder.Concat(new[] { "changed" }).ToList()) {
@@ -585,7 +890,8 @@ partial class MainWindow {
 				if (open) foreach (var p in catalog.Pages) opened.Add(p.Id);
 				Go(id);
 				UpdateLayout();
-				var wanted = lines.SelectMany(Stops).Where(c => !(c is RadioButton)).Concat(lines.SelectMany(Stops).Where(c => c is RadioButton)).ToList();
+				var wanted = Seen(id == "play" ? (DependencyObject)PlayHost : PageHost).Concat(id == "play" ? new List<Control>() : Seen(Bar)).ToList();
+				if (wanted.Count < (id == "changed" ? 1 : 3)) wrong.Add(id + ": only " + wanted.Count + " controls seen");
 				var reached = new HashSet<Control>();
 				FocusOn(lines.SelectMany(Stops).First());
 				for (int step = 0; step < 80; step++) {
@@ -618,7 +924,8 @@ partial class MainWindow {
 					Press("down");
 					if (Keyboard.FocusedElement == before) break;
 				}
-				wrong.AddRange(wanted.Where(c => !reached.Contains(c)).Select(c => id + ": not reached: " + c.GetType().Name + " " + c.Tag));
+				var groups = new HashSet<object>(reached.Select(Together));
+				wrong.AddRange(wanted.Where(c => !groups.Contains(Together(c))).Select(c => id + ": not reached: " + c.GetType().Name + " " + c.Tag));
 				Press("back");
 				if (!Within(Keyboard.FocusedElement as DependencyObject, id == "changed" ? (DependencyObject)Root : Nav)) wrong.Add(id + ": B does not lead to the menu");
 			}

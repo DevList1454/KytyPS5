@@ -327,9 +327,9 @@ static partial class Strings {
 		"ecores.m", "Leaves the performance cores free while the shaders are precompiled. The game itself is not affected.", "预编译时让性能核保持空闲。不影响游戏本身。", "Производительные ядра остаются свободными на время прекомпиляции. На саму игру не влияет.",
 		"translation", "Parallel translation", "并行转译", "Параллельная трансляция",
 		"translation.s", "Shares the drawing work between processor cores.", "把绘制工作分给多个处理器核心。", "Делит работу по отрисовке между ядрами процессора.",
-		"translation.v", "Faster where the processor limits the frame rate.", "处理器限制帧率时更快。", "Быстрее там, где частоту кадров ограничивает процессор.",
-		"translation.mem", "Weave uses about {0} MB more than Off, Mode 4 about {1} GB.", "编织比关闭多占用约 {0} MB，模式 4 约 {1} GB。", "Weave занимает примерно на {0} МБ больше, чем «Выкл.», режим 4 — на {1} ГБ.",
-		"translation.m", "Weave is the default. If something looks wrong, choose Off.", "默认为编织。如果画面出错，请选“关”。", "По умолчанию Weave. Если что-то выглядит неправильно, выберите «Выкл.».",
+		"translation.v", "Faster where the processor limits the frame rate.", "处理器限制帧率时更快。", "Быстрее, если частоту кадров ограничивает процессор.",
+		"translation.mem", "Weave uses about {0} MB more than Off, Mode 4 about {1} GB.", "编织比关闭多占用约 {0} MB，模式 4 约 {1} GB。", "Weave: примерно +{0} МБ, режим 4: +{1} ГБ.",
+		"translation.m", "If something looks wrong, choose Off.", "如果画面出错，请选“关”。", "Если что-то выглядит неправильно, выберите «Выкл.».",
 		"reserve", "Reserve a processor core", "独占一个处理器核心", "Выделить ядро процессора",
 		"reserve.s", "Steadier frame times with other programs open.", "开着其他程序时帧时间更稳定。", "Ровнее кадры, когда открыты другие программы.",
 		"reserve.m", "Keeps other programs off the core that draws the game. Windows asks for permission at each start, but not in a start from Steam or a shortcut, where the core is not reserved. A small window stays minimized while the game runs. Nothing is installed.", "让其他程序不占用绘制游戏的核心。每次启动时 Windows 都会请求许可；从 Steam 或快捷方式启动时不会请求，也不会独占核心。游戏运行期间会有一个最小化的小窗口。不会安装任何东西。", "Не пускает другие программы на ядро, которое рисует игру. Windows спрашивает разрешение при каждом запуске, но не при запуске из Steam или ярлыка: тогда ядро не выделяется. Во время игры остаётся небольшое свёрнутое окно. Ничего не устанавливается.",
@@ -401,6 +401,17 @@ static partial class Strings {
 		foreach (var row in Rows)
 			for (int i = 1; i < 4; i++)
 				if (Table[row.Value + i].Trim().Length == 0) yield return row.Key;
+	}
+
+	// (Tests: every text in the three languages.)
+	public static IEnumerable<KeyValuePair<string, string[]>> EveryText() {
+		foreach (var row in Rows) yield return new KeyValuePair<string, string[]>(row.Key, new[] { Table[row.Value + 1], Table[row.Value + 2], Table[row.Value + 3] });
+		foreach (var row in English) {
+			string chinese, russian;
+			if (!Chinese.TryGetValue(row.Key, out chinese)) chinese = row.Value;
+			if (!Russian.TryGetValue(row.Key, out russian)) russian = row.Value;
+			yield return new KeyValuePair<string, string[]>(row.Key, new[] { row.Value, chinese, russian });
+		}
 	}
 
 	static string FromTable(string key) {

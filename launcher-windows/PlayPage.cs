@@ -169,7 +169,7 @@ partial class MainWindow {
 	FrameworkElement GpuCheck() {
 		var card = context.Gpus.FirstOrDefault(g => g.Name == S.Str("gpu")) ?? context.Gpus.FirstOrDefault();
 		if (card == null) return Check(Mark.Warn, T("check.gpu"), T("check.gpu.none"));
-		var name = Regex.Replace(card.Name, @"^(NVIDIA GeForce|NVIDIA|AMD Radeon|AMD|Intel\(R\)|Intel)\s+(?=\S)", "");
+		var name = GpuInfo.ShortName(card.Name);
 		return Check(Mark.Good, T("check.gpu"), card.Memory >= 1UL << 30 ? F("check.gpu.ok", name, Math.Round(card.Memory / 1073741824.0)) : name);
 	}
 
