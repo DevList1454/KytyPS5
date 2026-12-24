@@ -110,7 +110,7 @@ void SpinPause() {
 // woken, or a tick passes): the GPU thread runs above the normal priority, and with the core placement off
 // (KYTY_RENDER_CORE=off, or KYTY_RENDER_CPUS set) the thread it waits for may be on its CPU, which a spin would keep it
 // off. The report: a line once the wait has lasted a second, and again at each doubling, so a wait that never ends (a
-// freeze) says so where it is. The clock is read once every 256 pauses and after each sleep, never in a shorter wait.
+// freeze) says so where it is. The clock is read once every 256 pauses and round each sleep, never in a shorter wait.
 class Stall {
 public:
 	static constexpr int64_t SpinNs = 50'000;

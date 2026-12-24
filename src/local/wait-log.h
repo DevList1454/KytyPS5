@@ -7,13 +7,13 @@
 // video memory (ten times, 3.9 to 7.0 ms), and a weave worker waited for at a safepoint (2.3 ms), which stands while Windows has
 // taken its processor away: up to 3.3 ms in the middle of its work, in a recording. One of 10.8 ms, 0.6 s after the hall, is still
 // without a cause: no block came in that frame (KytyPS5 v3 S412).
-// - 1 and more: both of those are told, a line each from 2 ms on, and a slow frame's line has the GPU thread's time in them
+// - 1 and more: both of those are told, a line for each call or sleep of 2 ms and more, and a slow frame's line has the GPU thread's time in them
 //   (video_memory_wait_us, weave_hold_wait_us; elapsed time, the calls' own work with it). The clock is read where a block is taken or
 //   given back, some hundred times a session, and where that thread goes to sleep at a safepoint, past its 50 us of spinning.
 // - 2 and more (Windows; for a bench, not for play): a thread of its own looks at the GPU thread's run time once a millisecond.
 //   Where that stood still for so many ms, and the thread wasn't waiting for the game, its stack is taken, once a look, and the line
-//   says where it stood, one place after another, and how long in all: a lock of whatever kind, the driver, the disk. Taking a stack
-//   holds the thread for some microseconds.
+//   says where it stood, one place after another, and how long in all, to a millisecond or two: a lock of whatever kind, the driver,
+//   the disk. Taking a stack holds the thread for some microseconds.
 
 #include <atomic>
 #include <cstdint>
@@ -26,7 +26,7 @@ namespace WaitLog {
 [[nodiscard]] PFN_vkFreeMemory     Free(PFN_vkFreeMemory real);
 #endif
 
-// The GPU thread slept `ns` for the weave's workers (weave.cpp, Stall): `what`, where.
+// The GPU thread slept `ns` for the weave's threads (weave.cpp, Stall): `what`, where: "at a safepoint", for a worker in a draw.
 void Weave(int64_t ns, const char* what) noexcept;
 
 // The GPU thread, once it is known (live-control.h, Start): its handle, its stack, whether it waits for the game now (gpu-idle.h).

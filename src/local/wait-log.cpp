@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <x86intrin.h>
 
@@ -136,20 +137,23 @@ void Look(Watched watched, double told_ms) {
 	std::vector<Place> places; // (of the standing now)
 	uint32_t           more = 0;
 	places.reserve(MostPlaces);
-	Stack    stack {};
-	bool     was_idle = false; // (at the last look: what lies before this one may be the game's silence still)
-	uint64_t cycles = LocalPlatform::ThreadCycles(watched.thread), tsc = __rdtsc(); // (at the last look)
-	uint64_t ran_cycles = cycles, ran_tsc = tsc;                                   // (at the last one it had run by)
-	auto     ran = Clock::now();
+	Stack stack {};
+	// A look: the thread's run time and the clocks then.
+	struct At {
+		uint64_t          cycles = 0, tsc = 0;
+		Clock::time_point time;
+	};
+	const auto look = [&watched] { return At {LocalPlatform::ThreadCycles(watched.thread), __rdtsc(), Clock::now()}; };
+	const auto since = [](const At& from, const At& to) { return std::chrono::duration<double, std::milli>(to.time - from.time).count(); };
+	bool was_idle = false;           // (at the last look: what lies before this one may be the game's silence still)
+	At   last = look(), from = last; // (the last look; the one a standing now is counted from: the last before it, some of it work)
 	for (;;) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-		const uint64_t now_cycles = LocalPlatform::ThreadCycles(watched.thread), now_tsc = __rdtsc();
-		const auto     now  = Clock::now();
-		const bool     idle = watched.idle->load(std::memory_order_relaxed);
+		const At   before = std::exchange(last, look());
+		const bool idle   = watched.idle->load(std::memory_order_relaxed);
 		// (Less than a twentieth of the time since the last look: it stood, but for a moment at most.)
-		const bool stood = (now_cycles - cycles) * 20 < now_tsc - tsc;
-		cycles = now_cycles, tsc = now_tsc;
-		const double ms = std::chrono::duration<double, std::milli>(now - ran).count();
+		const bool   stood = (last.cycles - before.cycles) * 20 < last.tsc - before.tsc;
+		const double ms    = since(from, last);
 		if (stood && !idle && !was_idle) {
 			if (ms < told_ms / 2) continue; // (from half on: two looks may lie 2 ms apart. Told only if it lasts)
 			stack.fill(0);
@@ -160,21 +164,22 @@ void Look(Watched watched, double told_ms) {
 			continue;
 		}
 		if (!places.empty()) {
-			// What of the time since it was last seen to run it wasn't on a processor.
-			const double off = ms * (1.0 - static_cast<double>(now_cycles - ran_cycles) / static_cast<double>(now_tsc - ran_tsc));
+			// What of the time from the look before it to the one after it wasn't on a processor. (The game's silence after it: not the last.)
+			const At&    end   = idle ? before : last;
+			const double whole = since(from, end), off = whole * (1.0 - static_cast<double>(end.cycles - from.cycles) / static_cast<double>(end.tsc - from.tsc));
 			if (off >= told_ms && lines.Room()) {
 				std::string said;
 				for (const auto& place: places) said += (said.empty() ? "" : "; then, looks " + std::to_string(place.looks) + ", at") + Said(place);
 				if (more != 0) said += "; then " + std::to_string(more) + " looks more elsewhere";
 				std::printf("[tsc %llu] GPU thread wait %.1f ms, by %.1f ms of looking, %zu place%s, looks %u, at%s, unix_ms=%lld\n",
-				            static_cast<unsigned long long>(now_tsc), off, ms, places.size(), places.size() == 1 ? "" : "s", places.front().looks,
+				            static_cast<unsigned long long>(end.tsc), off, whole, places.size(), places.size() == 1 ? "" : "s", places.front().looks,
 				            said.c_str(), static_cast<long long>(UnixMs()));
 				std::fflush(stdout);
 			}
 			places.clear(), more = 0;
 		}
+		from     = idle || was_idle ? last : before;
 		was_idle = idle;
-		ran = now, ran_cycles = now_cycles, ran_tsc = now_tsc;
 	}
 }
 #endif
@@ -198,7 +203,7 @@ void Weave(int64_t ns, const char* what) noexcept {
 	if (Mode() < 1) return;
 	LiveCounters::Add(LiveCounters::WeaveHoldWaitUs, static_cast<uint64_t>(ns) / 1000u);
 	if (static_cast<double>(ns) < Told * 1e6 || !g_weave_lines.Room()) return;
-	std::printf("[tsc %llu] Weave wait %.1f ms on the GPU thread, %s: a worker in a draw, unix_ms=%lld\n",
+	std::printf("[tsc %llu] Weave wait %.1f ms on the GPU thread, %s, unix_ms=%lld\n",
 	            static_cast<unsigned long long>(__rdtsc()), static_cast<double>(ns) / 1e6, what, static_cast<long long>(UnixMs()));
 	std::fflush(stdout);
 }
