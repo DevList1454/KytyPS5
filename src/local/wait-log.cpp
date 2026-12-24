@@ -177,9 +177,9 @@ void Look(Watched watched, double told_ms) {
 				std::string said;
 				for (const auto& place: places) said += (said.empty() ? "" : "; then, looks " + std::to_string(place.looks) + ", at") + Said(place);
 				if (more != 0) said += "; then " + std::to_string(more) + " looks more elsewhere";
-				std::printf("[tsc %llu] GPU thread wait %.1f ms, by %.1f ms of looking, %zu place%s, looks %u, at%s, unix_ms=%lld\n",
+				std::printf("[tsc %llu] GPU thread wait %.1f ms, by %.1f ms of looking, %zu place%s, looks %u, at%s%s, unix_ms=%lld\n",
 				            static_cast<unsigned long long>(end.tsc), off(own), since(own, end), places.size(), places.size() == 1 ? "" : "s", places.front().looks,
-				            said.c_str(), static_cast<long long>(UnixMs()));
+				            said.c_str(), own.tsc != from.tsc ? "; its start may be in the line before" : "", static_cast<long long>(UnixMs()));
 				std::fflush(stdout);
 			}
 			places.clear(), more = 0;

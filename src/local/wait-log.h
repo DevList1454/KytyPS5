@@ -14,7 +14,9 @@
 //   Where that stood still for so many ms, and the thread wasn't waiting for the game, its stack is taken, once a look, and the line
 //   says where it stood, one place after another, and how long in all, to a millisecond: a lock of whatever kind, the driver,
 //   the disk. Of a wait of 2 or 3 ms the place may be wrong (one in twenty at the desk): the thread was at work again when it was
-//   looked at. Taking a stack holds the thread for some microseconds.
+//   looked at. Of two waits one right after the other the look they share is told with the first: the second may read as less than so
+//   many ms. Next to the game's silence up to a look on each side isn't counted: a wait of 3 ms, or of 4 between two silences, may be
+//   missed there. Taking a stack holds the thread for some microseconds.
 
 #include <atomic>
 #include <cstdint>
