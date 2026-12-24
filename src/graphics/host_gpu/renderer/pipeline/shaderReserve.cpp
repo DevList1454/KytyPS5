@@ -411,14 +411,14 @@ void WorldLoads() noexcept {
 	g_events.notify_all();
 }
 
-void Made(Clock::time_point begun) noexcept {
-	if (!g_running.load(std::memory_order_relaxed)) return;
-	const double ms   = Ms(Clock::now() - begun);
-	const auto   made = g_made.fetch_add(1, std::memory_order_relaxed) + 1;
+void Made(Clock::time_point begun, bool made) noexcept {
+	if (!made || !g_running.load(std::memory_order_relaxed)) return;
+	const double ms    = Ms(Clock::now() - begun);
+	const auto   count = g_made.fetch_add(1, std::memory_order_relaxed) + 1;
 	if (ms > LongMs && g_long.fetch_add(1, std::memory_order_relaxed) < 64) {
-		std::printf("Shader memory: a stored pipeline took the driver %.1f ms (the %uth, thread %u)\n", ms, made, LocalPlatform::ThreadId());
+		std::printf("Shader memory: a stored pipeline took the driver %.1f ms (the %uth, thread %u)\n", ms, count, LocalPlatform::ThreadId());
 		std::fflush(stdout);
-	} else if (made % 100 != 0) {
+	} else if (count % 100 != 0) {
 		return;
 	}
 	g_events.fetch_add(1, std::memory_order_release);

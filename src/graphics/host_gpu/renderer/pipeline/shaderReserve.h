@@ -40,8 +40,9 @@ void Stop();
 void WorldLoads() noexcept;
 
 // The driver made a pipeline of stored binaries, begun at `begun` (any thread): next to no work, so one that takes long waited. The log
-// says so (the first 64), and the driver's memory each hundred pipelines: whether a block came in play, and what fills them.
-void Made(std::chrono::steady_clock::time_point begun) noexcept;
+// says so (the first 64), and the driver's memory each hundred pipelines: whether a block came in play, and what fills them. (`made`
+// false: it made none.)
+void Made(std::chrono::steady_clock::time_point begun, bool made = true) noexcept;
 
 } // namespace Libs::Graphics::ShaderReserve
 
