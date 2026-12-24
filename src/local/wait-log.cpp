@@ -48,7 +48,7 @@ struct Lines {
 		return line < most;
 	}
 };
-Lines g_memory_lines {"video memory", 200}, g_weave_lines {"the weave's workers", 200};
+Lines g_memory_lines {"video memory", 200}, g_weave_lines {"the weave's threads", 200};
 
 // A call for video memory over, begun at `begin`: counted where the GPU thread made it, told where it took long.
 void Note(Clock::time_point begin, const char* what) {
@@ -163,7 +163,8 @@ void Look(Watched watched, double told_ms) {
 			else more++;
 			continue;
 		}
-		if (!places.empty()) {
+		const bool closed = !places.empty();
+		if (closed) {
 			// What of the time from the look before it to the one after it wasn't on a processor. (The game's silence after it: not the last.)
 			const At&    end   = idle ? before : last;
 			const double whole = since(from, end), off = whole * (1.0 - static_cast<double>(end.cycles - from.cycles) / static_cast<double>(end.tsc - from.tsc));
@@ -178,7 +179,7 @@ void Look(Watched watched, double told_ms) {
 			}
 			places.clear(), more = 0;
 		}
-		from     = idle || was_idle ? last : before;
+		from     = idle || was_idle || closed ? last : before; // (a standing just told has the time since the look before)
 		was_idle = idle;
 	}
 }
