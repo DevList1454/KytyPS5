@@ -1522,8 +1522,9 @@ struct PipelineCache::ProgramCache {
 			// (KYTY_PREFETCH_PIECES) What its program's groups share (null at 0), which holds the key. Of a recorded input's
 			// group (`piece`): the form it makes (FormDigest) and the push data start it was recorded at.
 			bool     piece       = false;
-			// (KYTY_PREFETCH_FLAT_LATER) A recorded flat form that comes after all others, not counted with the recorded ones. `waits`: what
-			// follows play passes it over (Nearest): no more once it is known that play asks for it still.
+			// (KYTY_PREFETCH_FLAT_LATER) A recorded flat form that comes last of all (NextFlat: behind the recorded ones, once play did ask
+			// for one), not counted with the recorded ones. `waits`: what follows play passes it over (Nearest): no more once it is known
+			// that play asks for it still.
 			bool              later = false;
 			std::atomic<bool> waits {false};
 			uint32_t          passed_at = UINT32_MAX; // (under follow_mutex: the least distance it was passed over at)
@@ -1819,7 +1820,7 @@ struct PipelineCache::ProgramCache {
 		void ReportAll() {
 			ReportRecorded(true);
 			if (flat_later != 0)
-				PipelineCacheLog("Shader prefetch: {} recorded flat forms come after all others, {} of them made at once, {} by the game so far",
+				PipelineCacheLog("Shader prefetch: {} recorded flat forms come after all other recorded ones, {} of them made at once, {} by the game so far",
 				                 flat_later, flat_at_once.load(std::memory_order_relaxed), flat_by_game.load(std::memory_order_relaxed));
 		}
 		void NoteRecorded(std::atomic<size_t>& kind, bool worker) {
@@ -2811,6 +2812,8 @@ struct PipelineCache::ProgramCache {
 				PipelineCacheLog("Shader prefetch: no inputs for this GPU and driver in {} (precompile-windows.ps1 "
 				                 "writes them){}", Common::PathToString(path), recorded.empty() ? "" : ": the recording's only");
 				if (recorded.empty()) {
+					decltype(warm_shown)().swap(warm_shown);
+					VolumeForms::Volumes().swap(warm_volumes);
 					ReleaseDiskIndex();
 					prefetch_end.store(2, std::memory_order_release);
 					return;
@@ -2938,7 +2941,7 @@ struct PipelineCache::ProgramCache {
 				                 "make the same forms), {} groups of guesses, {} programs never recorded, {} workers ({} for the guesses)",
 				                 programs_listed, p.recorded_inputs, p.same_forms, p.guess_groups, p.never_recorded, threads, p.gentle_threads);
 				if (p.flat_later != 0)
-					PipelineCacheLog("Shader prefetch: {} recorded flat forms to come after all others (KYTY_PREFETCH_FLAT_LATER=1)",
+					PipelineCacheLog("Shader prefetch: {} recorded flat forms to come after all other recorded ones (KYTY_PREFETCH_FLAT_LATER=1)",
 					                 p.flat_later);
 				p.started = std::chrono::steady_clock::now();
 				if (p.recorded_done.load(std::memory_order_relaxed) == p.recorded_inputs && p.recorded_inputs != 0) p.ReportAll();
@@ -5382,7 +5385,7 @@ struct PipelineCache::ProgramCache {
 		    threads, background ? ", beside the game" : "",
 		    cache != nullptr ? fmt::format(", {} from the shader cache", from_cache) : std::string(), left);
 		if (flat.left != 0)
-			PipelineCacheLog("Shader warmup: {} recorded flat forms left to come after all others (KYTY_PREFETCH_FLAT_LATER=1)", flat.left);
+			PipelineCacheLog("Shader warmup: {} recorded flat forms left to come after all other recorded ones (KYTY_PREFETCH_FLAT_LATER=1)", flat.left);
 		warm_volumes = std::move(flat.recording.volumes);
 		if (cache != nullptr) {
 			SaveDiskCache(*cache, true);
@@ -6152,7 +6155,7 @@ void PipelineCache::ReportSession() {
 			                 prefetch->recorded_refused.load(), prefetch->waits.load(),
 			                 static_cast<double>(prefetch->wait_us.load()) / 1000.0, m_program_cache->builds_dropped);
 		if (prefetch->flat_later != 0)
-			PipelineCacheLog("Shader prefetch: of {} recorded flat forms to come after all others {} were made at once and {} translated by "
+			PipelineCacheLog("Shader prefetch: of {} recorded flat forms to come after all other recorded ones {} were made at once and {} translated by "
 			                 "the game{}",
 			                 prefetch->flat_later, prefetch->flat_at_once.load(), prefetch->flat_by_game.load(),
 			                 prefetch->flat_asked.load() ? ", which had the rest made behind the recorded ones" : "");

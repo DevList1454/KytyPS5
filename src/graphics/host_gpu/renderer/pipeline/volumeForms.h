@@ -9,11 +9,14 @@
 //
 // KYTY_PREFETCH_FLAT_LATER (prefetch_flat_later, 1 with the weave; with KYTY_PREFETCH_PIECES): but behind all others, the guesses too,
 // since play asks for it no more: of the 199 programs two new players had recorded flat at m02_01's hall, the next one met every one with its
-// volume form and none flat. 1,868 of the release's, an eighth of the preparation's work (KytyPS5 v3 S412). Two kinds keep their place:
+// volume form and none flat. 1,868 of the release's, an eighth of the preparation's work (KytyPS5 v3 S412). Three kinds keep their place:
 // - The rule shows only a program that reads the volume by samples at level zero one: 7 forms of 7 programs that load texels are asked for
 //   still. No record says so, the program's translation does: the worker that makes it (its volume form comes first) makes such a
 //   program's flat forms at once (pipelineCache.cpp, MakeFlatAtOnce).
 // - Where no recording ever shows a volume, 313 forms of 197 programs, the game may have a flat texture there for good.
+// - What this PC's play did ask for flat in an earlier session, for the rule had refused the texture: noted beside its recording
+//   (<recording>.flat; pipelineCache.cpp, NoteFlatAsked).
+// Once play asks for one that waits, the others come right behind the recorded ones, and those near play at once.
 
 #include <cstdint>
 #include <span>
@@ -30,7 +33,7 @@ using Words = std::vector<uint32_t>; // a record (LocalShaderWarmup::Visit)
 
 // Whether the prefetch lists them: read once, as the emulator starts.
 [[nodiscard]] bool Listed();
-// Whether it makes the flat ones last of all: read once too.
+// Whether it makes the flat ones play asks for no more last of all: read once too.
 [[nodiscard]] bool FlatLater();
 
 // Each record of `recorded` that is a flat form where its program is known with a volume, as `inputs` or another record has it (what
