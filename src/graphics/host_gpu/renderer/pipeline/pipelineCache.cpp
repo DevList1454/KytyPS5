@@ -1694,26 +1694,33 @@ struct PipelineCache::ProgramCache {
 			}
 		}
 		// (KYTY_PREFETCH_FLAT_LATER) Whether what follows play passes `group` over. None once play did ask for one its program's plan
-		// said it wouldn't (AskFlat): where the game binds larger flat textures, or a sampler with a border, those near it are made
-		// ahead as they were before.
+		// said it wouldn't (Claim, NoteFlatAsked): where the game binds larger flat textures, or a sampler with a border, those near it
+		// are made ahead as they were before.
 		bool Waits(const Group& group) const {
 			return group.waits.load(std::memory_order_relaxed) && !flat_asked.load(std::memory_order_relaxed);
 		}
 		std::atomic<bool>   flat_asked {false};
 		size_t              flat_later = 0; // (how many: the list's last)
-		std::atomic<size_t> flat_at_once {0}, flat_by_game {0};
+		std::atomic<size_t> flat_at_once {0}, flat_by_game {0}, flat_next {0};
+		// A worker's next once play did ask for one: those that waited, behind the recorded ones, before the guesses. Null: not now.
+		Group* NextFlat() {
+			if (!flat_asked.load(std::memory_order_relaxed) || next.load(std::memory_order_relaxed) < recorded_groups) return nullptr;
+			for (auto n = flat_next.fetch_add(1, std::memory_order_relaxed); n < flat_later; n = flat_next.fetch_add(1, std::memory_order_relaxed))
+				if (auto* const group = groups[groups.size() - flat_later + n].get(); group->state.load(std::memory_order_relaxed) == Pending)
+					return group;
+			return nullptr;
+		}
 		// Once a program: its plan is known, in which of its images it is shown a small flat texture as a volume
 		// (ResourcePlan::flat_volumes, `shown`). True: play asks for its flat forms still.
 		static bool Told(Program& program, uint64_t shown) {
 			return program.flat != 0 && !program.judged.exchange(true, std::memory_order_relaxed) && (program.flat & ~shown) != 0;
 		}
-		// The flat forms of `program`, or of all (null), asked for: the next after what follows play, before the list's order.
-		void AskFlat(const Program* program) {
+		// The flat forms of `program` asked for: the next after what follows play, before the list's order.
+		void AskFlat(const Program& program) {
 			{
 				std::lock_guard lock(follow_mutex);
-				for (size_t n = groups.size() - flat_later; n < groups.size(); ++n) {
-					auto* const group = groups[n].get();
-					if ((program != nullptr && group->program != program) || group->state.load(std::memory_order_relaxed) != Pending) continue;
+				for (auto* const group: program.groups) {
+					if (!group->later || group->state.load(std::memory_order_relaxed) != Pending) continue;
 					group->waits.store(false, std::memory_order_relaxed);
 					claimed_groups.push_back(group);
 				}
@@ -1814,8 +1821,8 @@ struct PipelineCache::ProgramCache {
 			auto& program = *piece.program;
 			if (piece.later) flat_by_game.fetch_add(1, std::memory_order_relaxed);
 			else NoteRecorded(recorded_by_game, false);
-			if (Told(program, shown)) AskFlat(&program);
-			else if (piece.later && (program.flat & ~shown) == 0 && !flat_asked.exchange(true, std::memory_order_relaxed)) AskFlat(nullptr);
+			if (Told(program, shown)) AskFlat(program);
+			else if (piece.later && (program.flat & ~shown) == 0) flat_asked.store(true, std::memory_order_relaxed);
 			return true;
 		}
 		// The recorded input's group of `program` that makes `form` at push data start `cursor`; else one that makes it at
@@ -2961,6 +2968,7 @@ struct PipelineCache::ProgramCache {
 			if (met == nullptr) {
 				if (worker >= p.gentle_threads && p.next.load(std::memory_order_relaxed) >= p.recorded_groups) break;
 				met = WaitForMemory(p); // (one that came up in the wait first)
+				if (met == nullptr) met = p.NextFlat();
 			}
 			if (met != nullptr) {
 				if (RunGroup(p, *met)) p.followed.fetch_add(1, std::memory_order_relaxed);
@@ -6058,7 +6066,7 @@ void PipelineCache::ReportSession() {
 			PipelineCacheLog("Shader prefetch: of {} recorded flat forms to come after all others {} were made at once and {} translated by "
 			                 "the game{}",
 			                 prefetch->flat_later, prefetch->flat_at_once.load(), prefetch->flat_by_game.load(),
-			                 prefetch->flat_asked.load() ? ", which had the rest made next" : "");
+			                 prefetch->flat_asked.load() ? ", which had the rest made behind the recorded ones" : "");
 	}
 	PipelineCacheLog("Pipelines compiled unoptimized first: {}, replaced by their optimized build: {}",
 	                 m_unoptimized_builds, m_replaced_pipelines.size());
