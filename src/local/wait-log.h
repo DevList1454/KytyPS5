@@ -12,8 +12,9 @@
 //   given back, some hundred times a session, and where that thread goes to sleep at a safepoint, past its 50 us of spinning.
 // - 2 and more (Windows; for a bench, not for play): a thread of its own looks at the GPU thread's run time once a millisecond.
 //   Where that stood still for so many ms, and the thread wasn't waiting for the game, its stack is taken, once a look, and the line
-//   says where it stood, one place after another, and how long in all, to a millisecond or two: a lock of whatever kind, the driver,
-//   the disk. Taking a stack holds the thread for some microseconds.
+//   says where it stood, one place after another, and how long in all, to a millisecond: a lock of whatever kind, the driver,
+//   the disk. Of a wait of 2 or 3 ms the place may be wrong (one in twenty at the desk): the thread was at work again when it was
+//   looked at. Taking a stack holds the thread for some microseconds.
 
 #include <atomic>
 #include <cstdint>

@@ -2,6 +2,7 @@
 
 #include "wait-log.h"
 
+#include "common/threads.h"
 #include "live-census.h"
 #include "live-counters.h"
 #include "live-switch.h"
@@ -145,17 +146,18 @@ void Look(Watched watched, double told_ms) {
 	};
 	const auto look = [&watched] { return At {LocalPlatform::ThreadCycles(watched.thread), __rdtsc(), Clock::now()}; };
 	const auto since = [](const At& from, const At& to) { return std::chrono::duration<double, std::milli>(to.time - from.time).count(); };
-	bool was_idle = false;           // (at the last look: what lies before this one may be the game's silence still)
-	At   last = look(), from = last; // (the last look; the one a standing now is counted from: the last before it, some of it work)
+	bool was_idle = false;                       // (at the last look: what lies before this one may be the game's silence still)
+	At   last = look(), from = last, own = last; // (the last look; the one a standing now is counted from: the last before it, some of it
+	                                             // work; and told from: the same, but behind a look that a line has told already)
 	for (;;) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		Common::Thread::SleepMicro(500); // (a look a millisecond; sleep_for's 1 ms makes it two, and a wait of 3 ms may fill none of those)
 		const At   before = std::exchange(last, look());
 		const bool idle   = watched.idle->load(std::memory_order_relaxed);
 		// (Less than a twentieth of the time since the last look: it stood, but for a moment at most.)
 		const bool   stood = (last.cycles - before.cycles) * 20 < last.tsc - before.tsc;
 		const double ms    = since(from, last);
 		if (stood && !idle && !was_idle) {
-			if (ms < told_ms / 2) continue; // (from half on: two looks may lie 2 ms apart. Told only if it lasts)
+			if (ms < told_ms / 2) continue; // (from half on. Told only if it lasts)
 			stack.fill(0);
 			if (!LocalPlatform::SampleThread(watched.thread, watched.stack_low, watched.stack_high, stack.data(), stack.size())) continue;
 			if (!places.empty() && places.back().stack == stack) places.back().looks++;
@@ -163,23 +165,27 @@ void Look(Watched watched, double told_ms) {
 			else more++;
 			continue;
 		}
-		const bool closed = !places.empty();
-		if (closed) {
+		bool told = false;
+		if (!places.empty()) {
 			// What of the time from the look before it to the one after it wasn't on a processor. (The game's silence after it: not the last.)
-			const At&    end   = idle ? before : last;
-			const double whole = since(from, end), off = whole * (1.0 - static_cast<double>(end.cycles - from.cycles) / static_cast<double>(end.tsc - from.tsc));
-			if (off >= told_ms && lines.Room()) {
+			const At&    end = idle ? before : last;
+			const auto   off = [&](const At& begin) {
+				return since(begin, end) * (1.0 - static_cast<double>(end.cycles - begin.cycles) / static_cast<double>(end.tsc - begin.tsc));
+			};
+			if (off(from) >= told_ms && lines.Room()) {
+				told = true;
 				std::string said;
 				for (const auto& place: places) said += (said.empty() ? "" : "; then, looks " + std::to_string(place.looks) + ", at") + Said(place);
 				if (more != 0) said += "; then " + std::to_string(more) + " looks more elsewhere";
 				std::printf("[tsc %llu] GPU thread wait %.1f ms, by %.1f ms of looking, %zu place%s, looks %u, at%s, unix_ms=%lld\n",
-				            static_cast<unsigned long long>(end.tsc), off, whole, places.size(), places.size() == 1 ? "" : "s", places.front().looks,
+				            static_cast<unsigned long long>(end.tsc), off(own), since(own, end), places.size(), places.size() == 1 ? "" : "s", places.front().looks,
 				            said.c_str(), static_cast<long long>(UnixMs()));
 				std::fflush(stdout);
 			}
 			places.clear(), more = 0;
 		}
-		from     = idle || was_idle || closed ? last : before; // (a standing just told has the time since the look before)
+		from     = idle || was_idle ? last : before;
+		own      = told ? last : from;
 		was_idle = idle;
 	}
 }
