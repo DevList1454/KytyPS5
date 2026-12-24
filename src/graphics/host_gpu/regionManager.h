@@ -105,9 +105,10 @@ public:
 	}
 
 	// The waiter's CPU given away for the lock past the short spin, the `spins`th time (from 512 on), and the wait told once the
-	// lock looks free (KYTY_WAIT_LOG); for a thread with nothing in its hand: until it looks free. Both in askingLock.cpp.
+	// lock looks free (KYTY_WAIT_LOG); for a thread with nothing in its hand: until it looks free, `spins` going on from 512 through
+	// all rounds of one wait. Both in askingLock.cpp.
 	[[gnu::noinline]] void AskOn(uint32_t spins) const noexcept;
-	void                   GiveWay() const noexcept;
+	void                   GiveWay(uint32_t& spins) const noexcept;
 	static void YieldCpu() noexcept {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 		SwitchToThread();
@@ -158,7 +159,7 @@ public:
 	TextureCacheLock() noexcept { s_exclusive = &m_exclusive; }
 	// (KYTY_WAIT_LOG: whether an asking lock is the texture cache's, by its address alone.)
 	[[nodiscard]] static bool Is(const TrackingSpinLock* lock) noexcept { return lock == s_exclusive; }
-	void                      GiveWay() const noexcept { m_exclusive.GiveWay(); }
+	void                      GiveWay(uint32_t& spins) const noexcept { m_exclusive.GiveWay(spins); }
 	void lock() noexcept {
 		// (Before the flag: a shared holder's nested take would wait on a writer that waits for it.)
 		if (m_shared.load(std::memory_order_relaxed) && t_shared_depth != 0) [[unlikely]]

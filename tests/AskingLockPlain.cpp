@@ -8,7 +8,7 @@ namespace Libs::Graphics {
 void TrackingSpinLock::AskOn(uint32_t /*spins*/) const noexcept {
 	YieldCpu();
 }
-void TrackingSpinLock::GiveWay() const noexcept {
+void TrackingSpinLock::GiveWay(uint32_t& /*spins*/) const noexcept {
 	do YieldCpu();
 	while (Held());
 }

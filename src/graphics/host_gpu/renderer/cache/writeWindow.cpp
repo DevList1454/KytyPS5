@@ -16,7 +16,8 @@
 // Windows takes off by itself, and the sleeping ones further in (the downloads' mutex, the address space's, a page region's lock).
 // The functions below are the twins of GpuResourceManager's and BufferCache's TryInvalidateCpuWriteWindow and of MemoryTracker's:
 // a change there belongs here too. They stand aside where the originals keep the texture cache's lock to the end
-// (KYTY_WRITE_WINDOW_HANDOFF=0) or it has readers (its shared mode, under KYTY_SPECULATE=4: they could turn every try away).
+// (KYTY_WRITE_WINDOW_HANDOFF=0) or it may have readers (its shared mode, on for good once
+// KYTY_SPECULATE=4 has run in the session: they could turn every try away).
 // (A unit of its own: nothing the PGO profile covers is in it.)
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
 #include "graphics/host_gpu/renderer/cache/gpuResourceManager.h"
@@ -93,8 +94,8 @@ bool BufferCache::WindowsLetGo() const noexcept {
 	return kyty_local_write_window_handoff_mode.load(std::memory_order_relaxed) != 0 && !m_texture_cache.m_lock.SharedMode();
 }
 
-void BufferCache::GiveWayToImages() const noexcept {
-	m_texture_cache.m_lock.GiveWay();
+void BufferCache::GiveWayToImages(uint32_t& spins) const noexcept {
+	m_texture_cache.m_lock.GiveWay(spins);
 }
 
 WindowAnswer GpuResourceManager::WriteWindowSoon(uint64_t fault, uint64_t window_begin, uint64_t window_size, const TrackingSpinLock*& held) {
@@ -123,14 +124,15 @@ WindowAnswer GpuResourceManager::WriteWindowSoon(uint64_t fault, uint64_t window
 bool GpuResourceManager::WriteWindow(uint64_t fault, uint64_t window_begin, uint64_t window_size) {
 	static auto& on = LiveSwitch::FindBase("empty_handed");
 	if (on.load(std::memory_order_relaxed) != 0 && m_buffer_cache.WindowsLetGo()) {
+		uint32_t spins = 512; // (of all rounds together: one wait to the log)
 		for (uint32_t round = 0; round < Rounds; ++round) {
 			const TrackingSpinLock* held   = nullptr; // (the region's lock that stayed held; null: the texture cache's)
 			const auto              answer = WriteWindowSoon(fault, window_begin, window_size, held);
 			if (answer != WindowAnswer::Held) return answer == WindowAnswer::Yes;
 			LiveCounters::Add(LiveCounters::WindowLetGo);
 			// (Nothing in hand: the processor given away until the lock looks free, once at the least.)
-			if (held != nullptr) held->GiveWay();
-			else m_buffer_cache.GiveWayToImages();
+			if (held != nullptr) held->GiveWay(spins);
+			else m_buffer_cache.GiveWayToImages(spins);
 		}
 		LiveCounters::Add(LiveCounters::WindowLetGoOut);
 	}

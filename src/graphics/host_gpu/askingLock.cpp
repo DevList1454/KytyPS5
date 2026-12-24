@@ -48,8 +48,7 @@ void TrackingSpinLock::AskOn(uint32_t spins) const noexcept {
 	if (!m_lock.test(std::memory_order_relaxed)) wait.Free(now, TextureCacheLock::Is(this) ? "the texture cache's lock" : "a memory region's lock");
 }
 
-void TrackingSpinLock::GiveWay() const noexcept {
-	uint32_t spins = 512;
+void TrackingSpinLock::GiveWay(uint32_t& spins) const noexcept {
 	do AskOn(spins++);
 	while (Held());
 }
