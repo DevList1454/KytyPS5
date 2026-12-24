@@ -441,6 +441,9 @@ public:
 		uint64_t written_bytes = 0, refused_bytes = 0, older_bytes = 0;
 	};
 	[[nodiscard]] FreedReadbackCounts TakeFreedReadbackCounts() { return std::exchange(m_freed_counts, {}); }
+	// The game mapped, or unmapped, [vaddr, vaddr + size) in one call (GpuResourceManager; KYTY_BUFFER_PIECES).
+	void PieceMapped(uint64_t vaddr, uint64_t size);
+	void PieceUnmapped(uint64_t vaddr, uint64_t size);
 	// The mapped parts of registered buffers in [begin, end), adjacent ones merged.
 	// The mapped parts of guest [vaddr, vaddr + size) (GpuResourceManager::MappedRanges), added to `out`.
 	void MappedRanges(uint64_t vaddr, uint64_t size, RangeSet& out) const;
@@ -515,6 +518,22 @@ private:
 	[[nodiscard]] OverlapResult ResolveOverlaps(uint64_t vaddr, uint64_t size);
 	void JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumulate_stream_score);
 	[[nodiscard]] BufferId CreateBuffer(uint64_t vaddr, uint64_t size);
+	// KYTY_BUFFER_PIECES (bufferPieces.cpp): the pieces of guest memory the game mapped in one call, by address, and the card's
+	// memory of those whose buffers are bound into one. The GPU thread's.
+	struct Piece {
+		uint64_t                    size = 0;
+		std::weak_ptr<BufferMemory> memory; // (held by its buffers)
+	};
+	std::map<uint64_t, Piece> m_pieces;
+	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets
+	// (ResolveOverlaps) stays inside, else it would leave the piece's memory for a neighbour's first bytes. No piece: 0, UINT64_MAX.
+	[[nodiscard]] std::pair<uint64_t, uint64_t> PieceEdges(uint64_t vaddr, uint64_t size) const;
+	// The memory a new buffer over [begin, begin + size) is bound into; null: it gets its own.
+	[[nodiscard]] std::shared_ptr<BufferMemory> PieceMemory(uint64_t begin, uint64_t size);
+	// Such a buffer made, before anything uses it: what the open command buffer did with its bytes through others comes first.
+	void PieceTakeOver(Buffer& buffer, const OverlapResult& overlap);
+	// The old buffer `overlap` joined into `buffer` where it lies (JoinOverlap); at 2 both compared.
+	void PieceJoin(const Buffer& buffer, const Buffer& overlap);
 
 public:
 	// spec_buffer_ahead (under KYTY_SPECULATE=4 only; a V# range left pending is posted too): a speculation's thread

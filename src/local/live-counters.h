@@ -672,6 +672,16 @@ enum Id : uint32_t {
 	SpareBlockUsed,      // ... handed to the GPU thread when it needed one
 	SpareBlockMissed,    // ... and blocks it fetched itself: none was ready
 	SpareBlockWaitUs,    // the GPU thread's time until it had the ones handed over (one still under way), microseconds
+	PieceMemories,       // KYTY_BUFFER_PIECES: pieces of the game's memory given one memory of the card's
+	PieceMemoryBytes,    // ... their bytes
+	PieceMemoryUs,       // ... the GPU thread's time to make them, microseconds
+	PieceRefused,        // ... pieces not given one: no room on the card
+	PieceBuffers,        // buffers bound into such a memory: none of their own asked for
+	PieceJoins,          // ... old ones joined into them where they lay
+	PieceJoinBytes,      // ... the bytes not copied for it
+	PieceTakenOver,      // ... made over bytes the open command buffer used through another: a barrier first
+	PieceCompared,       // KYTY_BUFFER_PIECES=2: joins whose bytes were read through the old buffer and the new
+	PieceMismatch,       // ... and differed (must read 0)
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -713,6 +723,8 @@ inline constexpr const char* Names[Count] = {
     "levels_current_compared", "levels_current_mismatch", "flat_volume_shown", "flat_volume_kept", "flat_volume_copies",
     "video_memory_wait_us", "weave_hold_wait_us", "window_let_go", "window_let_go_out", "lock_wait_us", "freed_block_us", "spare_block_made", "spare_block_used", "spare_block_missed",
     "spare_block_wait_us",
+    "piece_memories", "piece_memory_bytes", "piece_memory_us", "piece_refused", "piece_buffers", "piece_joins", "piece_join_bytes",
+    "piece_taken_over", "piece_compared", "piece_mismatch",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 

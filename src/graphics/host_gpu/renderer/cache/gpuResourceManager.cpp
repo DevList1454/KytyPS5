@@ -249,6 +249,7 @@ void GpuResourceManager::MapMemory(uint64_t vaddr, uint64_t size) {
 
 void GpuResourceManager::MapOnGpuThread(uint64_t vaddr, uint64_t size) {
 	m_texture_cache.MapMemory(vaddr, size);
+	m_buffer_cache.PieceMapped(vaddr, size); // (KYTY_BUFFER_PIECES)
 	{
 		const WaitLog::Taken lock(m_mapped_ranges_mutex, "the table of mapped memory");
 		m_mapped_ranges.Add(vaddr, size);
@@ -359,6 +360,7 @@ void GpuResourceManager::UnmapOnGpuThread(uint64_t vaddr, uint64_t size, bool re
 		m_buffer_cache.SplitUnmappedBuffers(vaddr, size);
 	}
 	m_texture_cache.UnmapMemory(vaddr, size);
+	m_buffer_cache.PieceUnmapped(vaddr, size); // (KYTY_BUFFER_PIECES)
 	const WaitLog::Taken lock(m_mapped_ranges_mutex, "the table of mapped memory");
 	m_mapped_ranges.Subtract(vaddr, size);
 	const auto epoch = ++m_mapping_epoch;

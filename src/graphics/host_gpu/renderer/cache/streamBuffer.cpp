@@ -5,6 +5,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "device-fault.h"
+#include "live-counters.h"
 
 #include <atomic>
 #include <chrono>
@@ -388,7 +389,83 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t c
 	DeviceFault::NoteCreated(m_device_address, size, cpu_address);
 }
 
+static vk::BufferCreateInfo GameBufferInfo(const GraphicContext& graphics, vk::BufferUsageFlags flags, uint64_t size, uint32_t (&families)[2]) {
+	vk::BufferCreateInfo info {};
+	info.size  = size;
+	info.usage = flags;
+	if (graphics.readback_family != static_cast<uint32_t>(-1)) {
+		families[0]                = graphics.queue_family;
+		families[1]                = graphics.readback_family;
+		info.sharingMode           = vk::SharingMode::eConcurrent;
+		info.queueFamilyIndexCount = 2;
+		info.pQueueFamilyIndices   = families;
+	}
+	return info;
+}
+
+static vk::DeviceAddress AddressOf(const GraphicContext& graphics, vk::Buffer buffer) {
+	vk::BufferDeviceAddressInfo info {};
+	info.buffer = buffer;
+	return graphics.device.getBufferAddress(info);
+}
+
+std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint64_t cpu_address, vk::BufferUsageFlags flags, uint64_t size) {
+	EXIT_IF(graphics.allocator == nullptr || size == 0);
+	uint32_t   families[2] {};
+	const auto info = static_cast<VkBufferCreateInfo>(GameBufferInfo(graphics, flags, size, families));
+	// (In the allocator's own pools, never the compacted one: a pass there moves one buffer's memory, this is many's. Not marked as
+	// one buffer's own for the driver, which would let no other be bound: CAN_ALIAS.)
+	VmaAllocationCreateInfo allocation {};
+	allocation.flags         = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
+	allocation.usage         = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	allocation.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+	std::shared_ptr<BufferMemory> memory(new BufferMemory(graphics, cpu_address, size));
+	if (vmaCreateBuffer(graphics.allocator, &info, &allocation, &memory->m_whole, &memory->m_allocation, nullptr) != VK_SUCCESS) {
+		memory->m_whole      = VK_NULL_HANDLE;
+		memory->m_allocation = nullptr;
+		return nullptr;
+	}
+	memory->m_address = AddressOf(graphics, memory->m_whole);
+	EXIT_IF(memory->m_address == 0);
+	DeviceFault::NoteCreated(memory->m_address, size, cpu_address); // (once for all buffers in it)
+	return memory;
+}
+
+BufferMemory::~BufferMemory() {
+	if (m_whole == VK_NULL_HANDLE) return;
+	DeviceFault::NoteDestroyed(m_address);
+	if (kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) != 0) Reclaimer().Push(m_graphics.allocator, m_whole, m_allocation);
+	else vmaDestroyBuffer(m_graphics.allocator, m_whole, m_allocation);
+}
+
+Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t cpu_address, vk::BufferUsageFlags flags,
+               uint64_t size, std::shared_ptr<BufferMemory> memory)
+    : m_graphics(&graphics), m_scheduler(&scheduler), m_usage(MemoryUsage::DeviceLocal), m_cpu_address(cpu_address),
+      m_size(size), m_memory(std::move(memory)) {
+	EXIT_IF(m_memory == nullptr || size == 0 || !m_memory->Holds(cpu_address, size));
+	uint32_t       families[2] {};
+	const auto     info          = static_cast<VkBufferCreateInfo>(GameBufferInfo(graphics, flags, size, families));
+	const auto     native_device = static_cast<VkDevice>(graphics.device);
+	const uint64_t offset        = cpu_address - m_memory->CpuAddress();
+	VkBuffer       buffer        = VK_NULL_HANDLE;
+	EXIT_NOT_IMPLEMENTED(VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateBuffer(native_device, &info, nullptr, &buffer) != VK_SUCCESS);
+	VkMemoryRequirements needs {};
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferMemoryRequirements(native_device, buffer, &needs);
+	EXIT_NOT_IMPLEMENTED(needs.alignment > (uint64_t {16} << 10u) || (offset & (needs.alignment - 1)) != 0 || needs.size > m_memory->Size() - offset);
+	EXIT_NOT_IMPLEMENTED(vmaBindBufferMemory2(graphics.allocator, m_memory->m_allocation, offset, buffer, nullptr) != VK_SUCCESS);
+	m_buffer         = buffer;
+	m_device_address = AddressOf(graphics, m_buffer);
+	EXIT_IF(m_device_address == 0);
+	LiveCounters::Add(LiveCounters::PieceBuffers);
+}
+
 Buffer::~Buffer() {
+	if (m_memory != nullptr) {
+		// (Its memory stays until the last buffer in it goes: m_memory, after this.)
+		if (kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) != 0) Reclaimer().Push(m_graphics->allocator, m_buffer, nullptr);
+		else vmaDestroyBuffer(m_graphics->allocator, m_buffer, nullptr);
+		return;
+	}
 	DeviceFault::NoteDestroyed(m_device_address);
 	if (m_buffer != nullptr) {
 		if (kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) != 0) {

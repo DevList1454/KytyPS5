@@ -1882,6 +1882,7 @@ void BufferCache::DeleteBuffer(BufferId id) {
 	}
 	std::erase(m_spilled, id);
 	Unregister(id);
+	if (buffer->Memory() != nullptr) buffer->Memory()->LetGo(m_scheduler.CommandSerial(), buffer->CpuAddress(), buffer->Size());
 	// KYTY_READBACK_QUEUE: a copy on the transfer queue may still read it after the graphics timeline
 	// passes (it waits on that timeline only for the bytes' last writer). Freed then, its memory was
 	// in use again on GPUs short of VRAM (frequent GC): VK_ERROR_DEVICE_LOST.
@@ -3746,7 +3747,8 @@ BufferCache::OverlapResult BufferCache::ResolveOverlaps(uint64_t vaddr, uint64_t
 	static auto& guest_edge   = LiveSwitch::Find("leap_guest_edge", 0);
 	bool         edges_known  = false;
 	bool         edge_clamped = false; // (a leap the edge shortened: one left with no bytes is no stream leap, below)
-	uint64_t     edge_left = 0, edge_right = UINT64_MAX;
+	// (KYTY_BUFFER_PIECES: the edges of the piece the game mapped in one call that holds the request, else none.)
+	auto [edge_left, edge_right] = PieceEdges(vaddr, size);
 	const auto   guest_edges = [&] {
 		if (std::exchange(edges_known, true) || guest_edge.load(std::memory_order_relaxed) == 0) return;
 		if (!LibKernel::Memory::GuestPlacementsKept()) {
@@ -3889,8 +3891,11 @@ void BufferCache::JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumul
 	}
 	new_buffer.bda_read |= overlap.bda_read;
 	new_buffer.table_kept |= overlap.table_kept;
-	new_buffer.CopyFrom(m_scheduler.Current(), overlap, 0,
-	                    overlap.CpuAddress() - new_buffer.CpuAddress(), overlap.Size());
+	if (new_buffer.Memory() != nullptr && new_buffer.Memory() == overlap.Memory()) // (KYTY_BUFFER_PIECES: its bytes lie there already)
+		PieceJoin(new_buffer, overlap);
+	else
+		new_buffer.CopyFrom(m_scheduler.Current(), overlap, 0,
+		                    overlap.CpuAddress() - new_buffer.CpuAddress(), overlap.Size());
 	// The new owner holds these bytes only once the copy ran.
 	NoteGpuWrite(overlap.CpuAddress(), overlap.Size());
 	DeleteBuffer(overlap_id);
@@ -3903,10 +3908,15 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 	size               = end - vaddr;
 	const auto overlap = ResolveOverlaps(vaddr, size);
 
-	const auto id = m_slot_buffers.insert(
-	    m_graphics, m_scheduler, MemoryUsage::DeviceLocal, overlap.begin,
-	    AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress, overlap.end - overlap.begin);
-	const auto& buffer = m_slot_buffers[id];
+	constexpr auto flags  = AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress;
+	auto           memory = PieceMemory(overlap.begin, overlap.end - overlap.begin); // (KYTY_BUFFER_PIECES)
+	const auto     id     = memory != nullptr
+	                            ? m_slot_buffers.insert(m_graphics, m_scheduler, overlap.begin, flags,
+	                                                    overlap.end - overlap.begin, std::move(memory))
+	                            : m_slot_buffers.insert(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, overlap.begin,
+	                                                    flags, overlap.end - overlap.begin);
+	auto& buffer = m_slot_buffers[id];
+	if (buffer.Memory() != nullptr) PieceTakeOver(buffer, overlap);
 	SetVulkanObjectNameF(m_graphics.device, buffer.Handle(),
 	                     "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", overlap.begin,
 	                     overlap.end - overlap.begin);

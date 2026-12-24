@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -37,6 +38,49 @@ inline constexpr vk::BufferUsageFlags ReadFlags =
 inline constexpr vk::BufferUsageFlags AllFlags =
     ReadFlags | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer;
 
+// KYTY_BUFFER_PIECES (buffer-pieces.h): the card's memory for a piece of guest memory the game mapped in one call. The game buffers
+// over the piece are bound into it, each at its own place; it goes with the last of them, once the GPU is done (~Buffer). The GPU
+// thread's, but for ~BufferMemory, on whichever thread destroys that last one.
+class BufferMemory {
+public:
+	// Null where the card has no room for it (then a buffer gets memory of its own, as without this).
+	[[nodiscard]] static std::shared_ptr<BufferMemory> Make(GraphicContext& graphics, uint64_t cpu_address, vk::BufferUsageFlags flags,
+	                                                        uint64_t size);
+	~BufferMemory();
+	KYTY_CLASS_NO_COPY(BufferMemory);
+
+	[[nodiscard]] uint64_t CpuAddress() const noexcept { return m_cpu_address; }
+	[[nodiscard]] uint64_t Size() const noexcept { return m_size; }
+	[[nodiscard]] bool     Holds(uint64_t address, uint64_t size) const noexcept {
+		return address >= m_cpu_address && size <= m_size && address - m_cpu_address <= m_size - size;
+	}
+
+	// The buffers bound here and let go (BufferCache::DeleteBuffer) in the command buffer `serial` (CommandScheduler::CommandSerial): its
+	// commands may still use the bytes [address, address + size), over which another buffer may be made before it ends.
+	void LetGo(uint64_t serial, uint64_t address, uint64_t size) {
+		if (serial != m_let_go_serial) m_let_go.clear(), m_let_go_serial = serial;
+		m_let_go.emplace_back(address, size);
+	}
+	[[nodiscard]] bool LetGoIn(uint64_t serial, uint64_t address, uint64_t size) const noexcept {
+		if (serial != m_let_go_serial) return false;
+		for (const auto& [begin, bytes]: m_let_go)
+			if (begin < address + size && address < begin + bytes) return true;
+		return false;
+	}
+
+private:
+	friend class Buffer;
+	BufferMemory(GraphicContext& graphics, uint64_t cpu_address, uint64_t size): m_graphics(graphics), m_cpu_address(cpu_address), m_size(size) {}
+
+	GraphicContext&   m_graphics;
+	uint64_t          m_cpu_address = 0, m_size = 0;
+	VkBuffer          m_whole      = VK_NULL_HANDLE; // (over all of it: what the allocator made it for, and the device fault report's)
+	VmaAllocation     m_allocation = nullptr;
+	vk::DeviceAddress m_address    = 0;
+	uint64_t          m_let_go_serial = 0;
+	std::vector<std::pair<uint64_t, uint64_t>> m_let_go;
+};
+
 class Buffer {
 public:
 	Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsage usage,
@@ -48,10 +92,15 @@ public:
 	// (KYTY_HIDDEN_AHEAD): `buffer`, `allocation` and `address` are its own from here on.
 	Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t cpu_address, uint64_t size, VkBuffer buffer,
 	       VmaAllocation allocation, VkDeviceAddress address);
+	// A game buffer bound into `memory`, at the place of its guest addresses there (KYTY_BUFFER_PIECES; the piece holds them).
+	Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t cpu_address, vk::BufferUsageFlags flags,
+	       uint64_t size, std::shared_ptr<BufferMemory> memory);
 	~Buffer();
 	KYTY_CLASS_NO_COPY(Buffer);
 
+	// (Null too for one bound into a piece's memory: that is nobody's alone.)
 	[[nodiscard]] VmaAllocation Allocation() const noexcept { return m_allocation; }
+	[[nodiscard]] BufferMemory* Memory() const noexcept { return m_memory.get(); }
 	// Defragmentation: the allocation it is destroyed without (a moved buffer's memory, which the pass frees), and the
 	// one it takes (the moved allocation, now at its memory).
 	void                        ReleaseAllocation() noexcept { m_allocation = nullptr; }
@@ -131,6 +180,7 @@ private:
 	bool                          m_coherent = false;
 	bool                          m_in_system_memory = false;
 	std::span<uint8_t>            m_mapped;
+	std::shared_ptr<BufferMemory> m_memory;
 };
 
 class StreamBuffer final: public Buffer {

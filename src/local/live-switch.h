@@ -84,8 +84,8 @@ inline bool Set(const char* name, int64_t value) {
 // with the weave and 0 without it, whoever makes it first (FindBase: its owner, a second reader, the weave's start
 // lines); FollowWeave sets those made already once the start gates have decided, and again after a start that failed.
 // Set in the environment, the value set holds either way. weave_secondaries is 0 here: off with the weave too, turned
-// on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's, light_ahead's, hidden_ahead's, pipeline_ahead's and shared_page_reads'
-// verify value, 2, is their variable's or a `set`'s. plan_ahead's and pipeline_ahead's lists are made as the pipeline cache is
+// on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's, light_ahead's, hidden_ahead's, pipeline_ahead's,
+// buffer_pieces' and shared_page_reads' verify value, 2, is their variable's or a `set`'s. plan_ahead's and pipeline_ahead's lists are made as the pipeline cache is
 // (BaseAsked), hidden_ahead's helper and the game's hook at the start: set on later in a run that began without them, they find
 // nothing. What flat_volumes has the shader prefetch list is decided at the start too (VolumeForms), and all of shader_reserve and
 // prefetch_flat_later; so is wait_log. spare_block's thread is made at the start: set on later in a run that began without it, it does nothing.
@@ -107,7 +107,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"hidden_ahead", 1},      {"plan_ahead", 1},          {"pipeline_ahead", 1},
     {"levels_current", 1},    {"flat_volumes", 1},        {"shader_reserve", 120},
     {"prefetch_flat_later", 1}, {"wait_log", 1},          {"empty_handed", 1},
-    {"page_patience", 200},   {"spare_block", 1},
+    {"page_patience", 200},   {"spare_block", 1},         {"buffer_pieces", 1},
     {"shared_page_reads", 1},
 };
 
