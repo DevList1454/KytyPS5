@@ -2795,7 +2795,8 @@ struct PipelineCache::ProgramCache {
 			std::vector<uint64_t> flat; // (KYTY_PREFETCH_FLAT_LATER: the flat ones, which come later)
 			if (VolumeForms::Listed()) {
 				const auto read = recorded.size();
-				own = VolumeForms::PutBefore(p.inputs.records, recorded, own, VolumeForms::FlatLater() ? &flat : nullptr);
+				own = VolumeForms::PutBefore(p.inputs.records, recorded, own, VolumeForms::FlatLater() ? &flat : nullptr, &warm_volumes);
+				VolumeForms::Volumes().swap(warm_volumes);
 				PipelineCacheLog("Shader prefetch: {} volume forms put before the recorded flat ones", recorded.size() - read);
 			}
 			const std::unordered_set<ProgramKey, ProgramKeyHash> skip(warm.begin(), warm.end());
@@ -4724,7 +4725,7 @@ struct PipelineCache::ProgramCache {
 	class WarmWorkers {
 	public:
 		WarmWorkers(vk::Device device, std::span<const std::span<const uint32_t>> records, uint32_t threads,
-		            bool background, DiskCache* cache, std::span<const uint8_t> later)
+		            bool background, DiskCache* cache, std::span<const uint64_t> later)
 		    : device(device), records(records), jobs(records.size()), ready(records.size()), background(background),
 		      cache(cache), later(later) {
 			for (uint32_t t = 0; t < threads; ++t) pool.emplace_back([this] { Run(); });
@@ -4775,7 +4776,7 @@ struct PipelineCache::ProgramCache {
 		std::vector<std::atomic<uint8_t>>          ready;
 		bool                                       background = false;
 		DiskCache*                                 cache      = nullptr;
-		std::span<const uint8_t>                   later; // (KYTY_PREFETCH_FLAT_LATER: those left where the cache hasn't them)
+		std::span<const uint64_t>                  later; // (KYTY_PREFETCH_FLAT_LATER: those not 0 are left where the cache hasn't them)
 		std::atomic<size_t>                        taken {0};
 		std::atomic<size_t>                        consumed {0};
 		std::atomic<bool>                          stop {false};
@@ -5215,23 +5216,22 @@ struct PipelineCache::ProgramCache {
 		const uint32_t threads = WarmupThreads(background);
 		// (The shader cache, where RunWarmup opened it.)
 		DiskCache* const cache = disk.file != 0 ? &disk : nullptr;
-		std::optional<WarmWorkers> workers;
 		// (KYTY_PREFETCH_FLAT_LATER, where the prefetch takes over what is left.)
-		const bool leaves = background && VolumeForms::FlatLater() && ShaderPrefetchEnabled() && PrefetchPieces();
-		const auto later  = leaves ? VolumeForms::Later(warm_records) : std::vector<uint8_t>();
-		size_t     to_come = 0;
-		if (threads > 1 || background) workers.emplace(device, warm_records, threads, background, cache, later);
-		for (size_t n = 0; n < count; ++n) {
+		LeftFlat                   flat {*this, background && VolumeForms::FlatLater() && ShaderPrefetchEnabled() && PrefetchPieces()};
+		std::optional<WarmWorkers> workers;
+		if (threads > 1 || background) workers.emplace(device, warm_records, threads, background, cache, flat.recording.flat);
+		for (size_t n = 0; n < count || !flat.wanted.empty();) {
 			if (stop.load(std::memory_order_relaxed) || std::chrono::steady_clock::now() >= translate_deadline) {
 				left = count - n;
 				break;
 			}
 			if (!background) StartupProgress::Report("Preparing shaders", n, count);
 			warm_done.store(n, std::memory_order_relaxed);
-			const size_t index = WarmOrder(n, count, background);
-			const auto   job   = workers ? workers->Take(index) : PrepareWarmJob(device, warm_records[index], cache);
+			const bool   again = !flat.wanted.empty();
+			const size_t index = again ? flat.Next() : WarmOrder(n++, count, background);
+			const auto   job   = workers && !again ? workers->Take(index) : PrepareWarmJob(device, warm_records[index], cache);
 			if (!job) {
-				to_come += index < later.size() && later[index] != 0;
+				if (!again) flat.Leave(index);
 				continue;
 			}
 			auto&          record = job->record;
@@ -5242,7 +5242,7 @@ struct PipelineCache::ProgramCache {
 			auto                  options   = LocalShaderWarmup::Options(record, user_data);
 			ProgramKey            key {record.stage, record.hash, record.user_data_count,
 			                           static_cast<uint32_t>(record.code.size()), record.static_key};
-			if (!later.empty()) NoteShown(key, job->plan);
+			if (flat.on) flat.Learn(key, job->plan);
 			Common::LockGuard lock(mutex);
 			auto entry = programs.find(key);
 			if (entry != programs.end() && entry->second.source_digest != digest) {
@@ -5290,8 +5290,9 @@ struct PipelineCache::ProgramCache {
 		    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count(),
 		    threads, background ? ", beside the game" : "",
 		    cache != nullptr ? fmt::format(", {} from the shader cache", from_cache) : std::string(), left);
-		if (to_come != 0)
-			PipelineCacheLog("Shader warmup: {} recorded flat forms left to come after the recorded inputs (KYTY_PREFETCH_FLAT_LATER=1)", to_come);
+		if (flat.left != 0)
+			PipelineCacheLog("Shader warmup: {} recorded flat forms left to come after all others (KYTY_PREFETCH_FLAT_LATER=1)", flat.left);
+		warm_volumes = std::move(flat.recording.volumes);
 		if (cache != nullptr) {
 			SaveDiskCache(*cache, true);
 			std::lock_guard lock(cache->mutex);
@@ -5305,15 +5306,56 @@ struct PipelineCache::ProgramCache {
 	std::vector<std::vector<uint32_t>>     warm_recipes;
 	std::vector<ProgramKey>                warm_keys;
 	std::vector<uint64_t>                  warm_held; // the RecordDigests, sorted, of the records it translated (StartPrefetch)
-	// (KYTY_PREFETCH_FLAT_LATER) The compute programs with volumes the warmup translated, and in which of those a small flat texture is
-	// shown them as a volume (ResourcePlan::flat_volumes): KeepUntold's, the prefetch's loader's, which starts after the warmup.
+	// (KYTY_PREFETCH_FLAT_LATER) For the prefetch's loader, which starts after the warmup: the compute programs with volumes the warmup
+	// translated, and in which of those a small flat texture is shown them as a volume (ResourcePlan::flat_volumes: KeepUntold's); the
+	// volumes the recording shows (VolumeForms::PutBefore's).
 	std::unordered_map<ProgramKey, uint64_t, ProgramKeyHash> warm_shown;
-	void NoteShown(const ProgramKey& key, const ShaderRecompiler::IR::ResourcePlan& plan) {
-		if (key.stage != ShaderType::Compute) return;
-		bool volumes = false;
-		for (const auto& image: plan.info.images) volumes |= image.dimension == ShaderRecompiler::Decoder::ImageDimension::Dim3D;
-		if (volumes) warm_shown.try_emplace(key, plan.flat_volumes);
-	}
+	VolumeForms::Volumes                                     warm_volumes;
+	// (KYTY_PREFETCH_FLAT_LATER, TranslateWarmup's) The recording's flat forms the workers left. Those of a program whose translation
+	// says that play asks for them still are wanted at once: as soon as both are known, whichever of them came first.
+	struct LeftFlat {
+		LeftFlat(ProgramCache& cache, bool on): on(on), cache(cache) {
+			if (on) recording = VolumeForms::OfRecording(cache.warm_records);
+		}
+		bool                                                                on = false;
+		VolumeForms::Recording                                              recording;
+		std::vector<size_t>                                                 wanted;
+		size_t                                                              left = 0;
+		size_t Next() {
+			const auto index = wanted.back();
+			wanted.pop_back();
+			return index;
+		}
+		// The workers made nothing of this one.
+		void Leave(size_t index) {
+			if (!on || recording.flat[index] == 0) return; // (an invalid record)
+			LocalShaderWarmup::Record record;
+			LocalShaderWarmup::Reader reader {cache.warm_records[index]};
+			if (!LocalShaderWarmup::Visit(reader, record)) return;
+			left++;
+			const auto key = WarmKey(record);
+			if (const auto shown = cache.warm_shown.find(key); shown == cache.warm_shown.end()) unknown[key].push_back(index);
+			else Want(index, shown->second);
+		}
+		// A program's plan, of one that was translated.
+		void Learn(const ProgramKey& key, const ShaderRecompiler::IR::ResourcePlan& plan) {
+			if (key.stage != ShaderType::Compute) return;
+			bool volumes = false;
+			for (const auto& image: plan.info.images) volumes |= image.dimension == ShaderRecompiler::Decoder::ImageDimension::Dim3D;
+			if (!volumes || !cache.warm_shown.try_emplace(key, plan.flat_volumes).second) return;
+			if (const auto those = unknown.find(key); those != unknown.end())
+				for (const auto index: those->second) Want(index, plan.flat_volumes);
+		}
+
+	private:
+		void Want(size_t index, uint64_t shown) {
+			if ((recording.flat[index] & ~shown) == 0) return;
+			wanted.push_back(index);
+			left--;
+		}
+		ProgramCache&                                                       cache;
+		std::unordered_map<ProgramKey, std::vector<size_t>, ProgramKeyHash> unknown; // (left, their programs not translated yet)
+	};
 	// A warmup beside the game, for the HUD (PipelineCache::GetPrefetchProgress): its phase (0: none, 1: shaders, 2:
 	// pipelines) and progress.
 	std::atomic<uint32_t> warm_phase {0};

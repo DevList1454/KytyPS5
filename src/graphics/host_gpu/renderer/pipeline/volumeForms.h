@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
@@ -36,12 +37,20 @@ using Words = std::vector<uint32_t>; // a record (LocalShaderWarmup::Visit)
 // the record alone doesn't say), gets that form's record put before it, unless one stands before it already. The first `own` records
 // are this PC's; returns how many are then. `flat`: for each record then, the images it has flat and that form has as volumes, a bit
 // each, where some record of play has every one of them as a volume; else 0.
-uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, uint32_t own, std::vector<uint64_t>* flat = nullptr);
+// (`here`: the volumes this PC's play shows, OfRecording's, whose records the warmup holds: known, and played.)
+using Volumes = std::unordered_map<uint64_t, uint64_t>; // by program (its code): images, a bit each
+uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, uint32_t own, std::vector<uint64_t>* flat = nullptr,
+                   const Volumes* here = nullptr);
 
-// (KYTY_PREFETCH_FLAT_LATER) Of a PC's own recording (the warmup's), a byte a record: 1 for each form that is flat where the recording
-// shows its program with a volume too. The warmup beside the game leaves those to the prefetch where the shader cache hasn't them, at
-// the first start of a new build: 1,636 of a recording's 16,191 were translated before the game's own next ones.
-[[nodiscard]] std::vector<uint8_t> Later(std::span<const std::span<const uint32_t>> records);
+// (KYTY_PREFETCH_FLAT_LATER) A PC's own recording, the warmup's: for each record the images it has flat where the recording shows its
+// program with a volume too, a bit each; and those volumes. The warmup beside the game leaves such forms to the prefetch where the
+// shader cache hasn't them, at the first start of a new build: 1,636 of a recording's 16,191 were translated before the game's own next
+// ones. (Not those play asks for still, as the program's translation tells it.)
+struct Recording {
+	std::vector<uint64_t> flat;
+	Volumes               volumes;
+};
+[[nodiscard]] Recording OfRecording(std::span<const std::span<const uint32_t>> records);
 
 // The volume form's record of one the warmup translated (`info`: the translation's), or none: not a flat form of a program that takes
 // one shown as a volume.

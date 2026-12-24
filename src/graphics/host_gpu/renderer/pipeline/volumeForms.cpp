@@ -66,11 +66,14 @@ bool FlatLater() {
 	return later;
 }
 
-uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, uint32_t own, std::vector<uint64_t>* flat) {
-	struct Volumes {
+uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, uint32_t own, std::vector<uint64_t>* flat,
+                   const Volumes* here) {
+	struct Shown {
 		uint64_t known = 0, played = 0; // (the images some record of the program has as volumes; some record of play)
 	};
-	std::unordered_map<uint64_t, Volumes> volumes; // (by program)
+	std::unordered_map<uint64_t, Shown> volumes; // (by program)
+	if (here != nullptr)
+		for (const auto& [program, mask]: *here) volumes[program] = {mask, mask};
 	for (const bool played: {false, true})
 		for (const auto& words: played ? std::span<const Words>(recorded) : inputs) {
 			LocalShaderWarmup::Record record;
@@ -109,22 +112,22 @@ uint32_t PutBefore(std::span<const Words> inputs, std::vector<Words>& recorded, 
 	return own_listed;
 }
 
-std::vector<uint8_t> Later(std::span<const std::span<const uint32_t>> records) {
-	struct Seen {
-		uint64_t program = 0, flat = 0;
-	};
-	std::vector<Seen>                      seen(records.size());
-	std::unordered_map<uint64_t, uint64_t> played; // (by program: the images some record of it has as volumes)
+Recording OfRecording(std::span<const std::span<const uint32_t>> records) {
+	Recording             recording;
+	std::vector<uint64_t> programs(records.size());
+	recording.flat.resize(records.size());
 	for (size_t index = 0; index < records.size(); index++) {
 		LocalShaderWarmup::Record record;
 		if (!Read(records[index], record)) continue;
-		seen[index] = {ProgramOf(record), Images(record, ImageDimension::Dim2D)};
-		if (const auto mask = Images(record, ImageDimension::Dim3D); mask != 0) played[seen[index].program] |= mask;
+		programs[index]       = ProgramOf(record);
+		recording.flat[index] = Images(record, ImageDimension::Dim2D);
+		if (const auto mask = Images(record, ImageDimension::Dim3D); mask != 0) recording.volumes[programs[index]] |= mask;
 	}
-	std::vector<uint8_t> later(records.size());
-	for (size_t index = 0; index < records.size(); index++)
-		if (const auto known = played.find(seen[index].program); known != played.end()) later[index] = (seen[index].flat & known->second) != 0;
-	return later;
+	for (size_t index = 0; index < records.size(); index++) {
+		const auto known = recording.volumes.find(programs[index]);
+		recording.flat[index] &= known != recording.volumes.end() ? known->second : 0;
+	}
+	return recording;
 }
 
 Words Of(std::span<const uint32_t> words, const ShaderRecompiler::IR::ShaderInfo& info) {
