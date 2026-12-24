@@ -4438,6 +4438,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format, bool may_fai
 			if (!result) return {};
 			auto& inserted       = m_slot_images[result];
 			inserted.guest_alias = m_alias_insert;
+			m_alias_places |= AliasPlace(desc.info.data.address) * m_alias_insert; // (no branch: the function keeps its PGO profile)
 			m_alias_insert       = false;
 			if (m_buffer_cache.HasGpuDirtyBytes(inserted.info.data.address,
 			                                    inserted.info.data.size)) {

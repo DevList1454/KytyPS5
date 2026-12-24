@@ -1185,7 +1185,7 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 vk::ImageCreateInfo ImageOps::TextureCreateInfo(GraphicContext& graphics, const ImageInfo& info) {
 	vk::ImageCreateInfo create {};
 	create.flags         = ImageCreateFlags(graphics, info);
-	create.imageType     = HostImageType(info.type);
+	create.imageType     = HostImageType(CardType(info));
 	create.extent        = info.extent;
 	create.mipLevels     = info.resources.levels;
 	create.arrayLayers   = info.IsVolume() ? 1u : info.resources.layers;

@@ -660,7 +660,7 @@ enum Id : uint32_t {
 	LevelsCurrentMismatch, // ... dirty by the image's own ranges (must read 0)
 	FlatVolumeShown,     // KYTY_FLAT_VOLUMES: 2D textures shown as volumes to a program that declares one (a lookup's each)
 	FlatVolumeKept,      // ... 2D textures there left as they are: their size, format or memory
-	FlatVolumeCopies,    // ... copies made
+	FlatVolumeCopies,    // ... copies met for the first time (one made again counts again)
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left

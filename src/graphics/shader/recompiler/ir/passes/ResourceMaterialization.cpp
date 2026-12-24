@@ -2060,17 +2060,6 @@ static bool ThirdAxisHolds(const ResourcePlan& program, const ResourceSnapshot& 
 	return true;
 }
 
-// Whether the program stores through a T# of `image`'s memory.
-static bool StoredBeside(const ResourcePlan& program, const ResourceSnapshot& resources, const DescriptorValue& image) {
-	for (size_t other = 0; other < program.info.images.size() && other < resources.images.size(); other++) {
-		const auto& value = resources.images[other];
-		if (program.info.images[other].resource_class != ImageResourceClass::Sampled && value.dwords[0] == image.dwords[0] &&
-		    ((value.dwords[1] ^ image.dwords[1]) & 0xffu) == 0u)
-			return true;
-	}
-	return false;
-}
-
 // KYTY_FLAT_VOLUMES: the 2D textures bound where the program declares a volume that `runtime` shows as volumes: their T#s changed
 // to a volume's of one slice, and marked. (Its own function, called always: MaterializeResources keeps its PGO profile.)
 static void ShowFlatVolumes(const ResourcePlan& program, const SrtRuntime& runtime, ResourceSnapshot& resources) {
@@ -2080,8 +2069,8 @@ static void ShowFlatVolumes(const ResourcePlan& program, const SrtRuntime& runti
 		if (index >= resources.images.size()) return;
 		auto& image = resources.images[index];
 		if (static_cast<Prospero::ImageType>(image.dwords[3] >> 28u) != Prospero::ImageType::kColor2D ||
-		    NullImageDescriptor(image) || !ThirdAxisHolds(program, resources, index) || StoredBeside(program, resources, image) ||
-		    !runtime.flat_texture(image)) // (last: it takes the texture cache's lock, and counts what is shown)
+		    NullImageDescriptor(image) || !ThirdAxisHolds(program, resources, index) ||
+		    !runtime.flat_texture(program, resources, index)) // (last: it takes the texture cache's lock, and counts what is shown)
 			continue;
 		image.dwords[3] = (image.dwords[3] & 0x0fffffffu) | static_cast<uint32_t>(Prospero::ImageType::kColor3D) << 28u;
 		image.dwords[7] = FlatVolumeMark;

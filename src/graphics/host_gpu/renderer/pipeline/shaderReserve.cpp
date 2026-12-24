@@ -28,7 +28,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr uint32_t FillerMiB = 2;    // what the driver takes for one (shader-reserve.comp: 1 MiB of constants)
-constexpr uint32_t WorldMiB  = 64;   // the room looked after at each change of world: the first block that is felt
+constexpr uint32_t WorldMiB  = 64;   // the room looked after at each change of world, of what the start took: the first block that is felt
 constexpr uint64_t LeastRoom = 1024; // MiB of the video memory's budget unused: with less nothing is taken before it is needed
 constexpr uint64_t LeastRam  = 1024; // MiB of the PC's memory free: the fillers take some 1 MiB each while they live
 constexpr double   LongMs    = 5.0;  // (a stored pipeline takes 0.1-0.4 ms)
@@ -302,7 +302,7 @@ private:
 		     g_events.wait(seen, std::memory_order_acquire), seen = g_events.load(std::memory_order_acquire)) {
 			if (const auto now = g_worlds.load(std::memory_order_relaxed); now != worlds) {
 				worlds = now;
-				if (m_whole) Fill(WorldMiB / FillerMiB, false, "as a world loads"); // (nothing is compiled there: it would take a second)
+				if (m_whole) Fill(std::min(m_start, WorldMiB / FillerMiB), false, "as a world loads"); // (nothing is compiled there: it would take a second)
 			}
 			if (const auto now = g_made.load(std::memory_order_relaxed) / 100; now != hundreds) {
 				hundreds = now;
@@ -393,7 +393,7 @@ void Start(GraphicContext& graphics, const std::filesystem::path& file, const st
 		return;
 	}
 	std::printf("Shader reserve: on, %lld MiB at the start, %u as a world loads (KYTY_SHADER_RESERVE=0: off)\n", static_cast<long long>(mib),
-	            WorldMiB);
+	            std::min(static_cast<uint32_t>(mib), WorldMiB));
 	std::fflush(stdout);
 	g_stop.store(false, std::memory_order_relaxed);
 	g_reserve = new Reserve(graphics, static_cast<uint32_t>(mib), file, signature);

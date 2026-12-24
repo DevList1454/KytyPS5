@@ -62,7 +62,7 @@ const char* ShapeRefusal(GraphicContext& graphics, const ShaderTextureResource& 
 		return "its format";
 	const auto surface = TextureGetSurfaceFormatInfo(format);
 	if (surface.conversion_format != Prospero::BufferFormat::kInvalid ||
-	    !ImageOps::Supported(graphics, {.type = Prospero::ImageType::kFlatVolume, .pixel_format = surface.vk_format}))
+	    !ImageOps::Supported(graphics, {.pixel_format = surface.vk_format, .type = Prospero::ImageType::kFlatVolume}))
 		return "its format";
 	TileTextureElementLayout element {};
 	TileSurfaceLayout        layout {};
@@ -76,6 +76,27 @@ const char* ShapeRefusal(GraphicContext& graphics, const ShaderTextureResource& 
 		return "its place in memory";
 	size = bytes.size;
 	return nullptr;
+}
+
+// Whether an image `texture` names, which the program stores through, may reach into [address, address + size): of what has no layout
+// here, wherever it begins before the end. (Asked only while a small texture stands in a volume's place.)
+bool StoreReaches(const ShaderTextureResource& texture, uint64_t address, uint64_t size) {
+	const uint64_t base = texture.Base40();
+	if (texture.IsNull() || base >= address + size) return false;
+	const uint32_t width = static_cast<uint32_t>(texture.Width5()) + 1u, height = static_cast<uint32_t>(texture.Height5()) + 1u;
+	const uint32_t deep = static_cast<uint32_t>(texture.Depth()) + 1u, levels = static_cast<uint32_t>(texture.MaxMip()) + 1u;
+	const bool     volume = texture.Type() == Prospero::ImageType::kColor3D;
+	const auto     tile   = texture.TileMode();
+	TileTextureElementLayout element {};
+	TileSurfaceLayout        layout {};
+	TileSizeAlign            bytes {};
+	if (tile == Prospero::TileMode::kDepth || !TileGetTextureElementLayout(texture.Format(), element) ||
+	    (tile != Prospero::TileMode::kLinear &&
+	     !TileGetTiledTextureLayout({texture.Format(), tile, volume ? TileSurfaceDimension::Dim3D : TileSurfaceDimension::Dim2D, width, height,
+	                                 volume ? deep : 1u, levels, 1u}, layout)) ||
+	    !TileGetTextureTotalSize(texture.Format(), width, height, deep, levels, tile, volume, bytes))
+		return true;
+	return base + bytes.size > address;
 }
 
 // (The first few of each kind, with the T#: what the game binds there.)
@@ -106,7 +127,9 @@ bool TextureCache::TakeFlatVolumeMark(ShaderTextureResource& texture) {
 	return true;
 }
 
-bool TextureCache::ShowsFlatVolume(const ShaderRecompiler::IR::DescriptorValue& image) {
+bool TextureCache::ShowsFlatVolume(const ShaderRecompiler::IR::ResourcePlan& program,
+                                   const ShaderRecompiler::IR::ResourceSnapshot& resources, uint32_t index) {
+	const auto& image = resources.images[index];
 	auto* const cache = s_flat_volumes;
 	// (Mode 4's speculations look textures up off the GPU thread, read only: they know no copies.)
 	if (cache == nullptr || kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4) return false;
@@ -129,27 +152,38 @@ bool TextureCache::ShowsFlatVolume(const ShaderRecompiler::IR::DescriptorValue& 
 		std::copy_n(image.dwords.begin(), known->words.size(), known->words.begin());
 		Report(texture, nullptr);
 	}
-	const bool shown = cache->FlatVolumeHolds(*known);
+	// (Nor where the program itself stores into its memory, or into a larger texture this one is a part of.)
+	const auto& images = program.info.images;
+	bool        shown  = true;
+	for (size_t other = 0; shown && other < std::min(images.size(), resources.images.size()); other++) {
+		if (images[other].resource_class == ShaderRecompiler::IR::ImageResourceClass::Sampled) continue;
+		std::memcpy(texture.fields, resources.images[other].dwords.data(), sizeof(texture.fields));
+		shown = !StoreReaches(texture, known->address, known->size);
+	}
+	shown = shown && cache->FlatVolumeHolds(*known);
 	LiveCounters::Add(shown ? LiveCounters::FlatVolumeShown : LiveCounters::FlatVolumeKept);
 	return shown;
 }
 
-// Whether nothing but textures the game made, all of this address, stands over the memory: no image the GPU wrote, no target's, no
+// Whether nothing but textures the game made, of exactly this memory, stands over it: no image the GPU wrote, no target's, no
 // storage's. (m_lock is held.) Asked again when an image came or went anywhere, or while there is no copy: with one, a target or a
-// storage image at its address frees it (FreeGuestAliases), which moves the epoch. (One of another address, a larger texture this one is
-// a level or a layer of, wouldn't: the texture stays flat then, a view of the larger.)
+// storage image at its address frees it (FreeGuestAliases), which moves the epoch. (Not so what the GPU writes into a larger texture
+// this one is a level or a layer of: the texture stays flat then, a view of the larger.)
 bool TextureCache::FlatVolumeHolds(FlatVolume& entry) {
 	const auto epoch = m_resolution_epoch.load(std::memory_order_relaxed);
-	if (entry.epoch == epoch && entry.copy)
-		if (const auto* const copy = m_slot_images.try_get(entry.copy); copy != nullptr && GuestTexture(*copy)) return true;
+	if (entry.epoch == epoch && entry.copy) {
+		const auto* const copy = m_slot_images.try_get(entry.copy);
+		const auto* const flat = entry.flat ? m_slot_images.try_get(entry.flat) : copy;
+		if (copy != nullptr && flat != nullptr && GuestTexture(*copy) && GuestTexture(*flat)) return true;
+	}
 	const auto was   = entry.copy;
 	bool       holds = true;
 	entry.flat = entry.copy = {};
 	for (const auto id: FindImagesInRegion(entry.address, entry.size, false)) {
 		const auto& image = m_slot_images[id];
-		holds             = holds && GuestTexture(image) && image.info.data.address == entry.address;
-		if (image.info.data.address == entry.address && image.info.data.size == entry.size)
-			(image.info.type == Prospero::ImageType::kFlatVolume ? entry.copy : entry.flat) = id;
+		const bool  same  = image.info.data.address == entry.address && image.info.data.size == entry.size;
+		holds             = holds && same && GuestTexture(image);
+		if (same) (image.info.type == Prospero::ImageType::kFlatVolume ? entry.copy : entry.flat) = id;
 	}
 	entry.epoch = epoch;
 	if (entry.copy && !holds) { // (one made again beside a target, by a set that held the one before: it would go stale unseen)

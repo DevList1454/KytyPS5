@@ -26,6 +26,11 @@
 #include <mutex>
 #include <vector>
 
+namespace Libs::Graphics::ShaderRecompiler::IR {
+struct ResourcePlan;
+struct ResourceSnapshot;
+} // namespace Libs::Graphics::ShaderRecompiler::IR
+
 namespace Libs::Graphics {
 
 struct GraphicContext;
@@ -49,7 +54,8 @@ public:
 	// KYTY_FLAT_VOLUMES (flatVolumes.cpp). FlatVolumes: what a materialization asks whether a 2D texture bound where a volume is
 	// declared is shown as one (SrtRuntime::flat_texture); null: off. TakeFlatVolumeMark: whether a T# is one shown so; it is then
 	// the 2D texture's again. FlatVolumeType: the type of the image it is given.
-	using FlatTexture = bool (*)(const ShaderRecompiler::IR::DescriptorValue& image);
+	using FlatTexture = bool (*)(const ShaderRecompiler::IR::ResourcePlan& program, const ShaderRecompiler::IR::ResourceSnapshot& resources,
+	                             uint32_t index);
 	[[nodiscard]] static FlatTexture         FlatVolumes();
 	[[nodiscard]] static bool                TakeFlatVolumeMark(ShaderTextureResource& texture);
 	[[nodiscard]] static Prospero::ImageType FlatVolumeType(Prospero::ImageType type, bool flat_volume) {
@@ -550,7 +556,8 @@ private:
 	std::array<FlatVolume, 16>  m_flat_volumes;
 	uint32_t                    m_flat_volume_next = 0;
 	static inline TextureCache* s_flat_volumes     = nullptr; // (the cache asked)
-	static bool                 ShowsFlatVolume(const ShaderRecompiler::IR::DescriptorValue& image);
+	static bool                 ShowsFlatVolume(const ShaderRecompiler::IR::ResourcePlan& program,
+	                                            const ShaderRecompiler::IR::ResourceSnapshot& resources, uint32_t index);
 	[[nodiscard]] bool          FlatVolumeHolds(FlatVolume& entry);
 	void                        KeepFlatVolumes();
 	[[nodiscard]] OverlapResult OverlapOf(const ImageInfo& requested, BindingType binding, ImageId cached_id, ImageId merged_id);
