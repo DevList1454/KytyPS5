@@ -96,6 +96,7 @@ using Stack = std::array<uint64_t, Words>;
 struct Watched {
 	uint64_t                 thread = 0, stack_low = 0, stack_high = 0;
 	const std::atomic<bool>* idle = nullptr;
+	const int64_t* idle_ns        = nullptr; // (that thread's own count: read whole, as it stands)
 	int64_t (*last_flip)()        = nullptr;
 };
 struct Place {
@@ -206,7 +207,8 @@ void Look(Watched watched, double told_ms) {
 	const auto look = [&watched] { return At {LocalPlatform::ThreadCycles(watched.thread), __rdtsc(), Clock::now()}; };
 	const auto since = [](const At& from, const At& to) { return std::chrono::duration<double, std::milli>(to.time - from.time).count(); };
 	LongFrame long_frame;
-	int64_t   frame = 0; // (the flip it began with)
+	int64_t   frame = 0, idle_then = 0; // (the flip it began with, and what the thread had waited for the game by then)
+	bool      over  = false;            // (a long frame ended since the last look)
 	At        looked;
 	bool was_idle = false;                       // (at the last look: what lies before this one may be the game's silence still)
 	At   last = look(), from = last, own = last; // (the last look; the one a standing now is counted from: the last before it, some of it
@@ -220,8 +222,10 @@ void Look(Watched watched, double told_ms) {
 		const double ms    = since(from, last);
 		// (A frame already long: where the thread is, at work or not.)
 		const int64_t flip = watched.last_flip != nullptr ? watched.last_flip() : 0;
-		if (flip != frame) long_frame.End(flip), frame = flip;
-		if (flip != 0 && !idle && static_cast<double>(last.time.time_since_epoch().count() - flip) >= LongFrame::From * 1e6 &&
+		const int64_t idled = watched.idle_ns != nullptr ? __atomic_load_n(watched.idle_ns, __ATOMIC_RELAXED) : 0;
+		if (over) long_frame.End(frame), over = false; // (a look later: the GPU thread's own line of that frame is printed piece by piece)
+		if (flip != frame) frame = flip, idle_then = idled, over = true;
+		if (flip != 0 && !idle && static_cast<double>(last.time.time_since_epoch().count() - flip - (idled - idle_then)) >= LongFrame::From * 1e6 &&
 		    since(looked, last) >= LongFrame::Every - 0.3) {
 			looked = last;
 			stack.fill(0);
@@ -314,15 +318,15 @@ void Taken::Wait(const char* what) {
 	Asked(ns, 0, what, 0);
 }
 
-void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle, int64_t (*last_flip)()) {
+void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle, const int64_t* idle_ns, int64_t (*last_flip)()) {
 	const int64_t mode = Mode();
 	if (mode < 2) return;
 #if defined(_WIN32)
-	const Watched watched {thread, stack_low, stack_high, &idle, last_flip};
+	const Watched watched {thread, stack_low, stack_high, &idle, idle_ns, last_flip};
 	std::thread(Look, watched, static_cast<double>(mode)).detach();
 	std::printf("Wait log: the GPU thread looked at once a millisecond, each wait of %lld ms and more told (KYTY_WAIT_LOG)\n", static_cast<long long>(mode));
 #else
-	(void)thread, (void)stack_low, (void)stack_high, (void)idle, (void)last_flip;
+	(void)thread, (void)stack_low, (void)stack_high, (void)idle, (void)idle_ns, (void)last_flip;
 	std::printf("Wait log: the GPU thread's waits aren't told on this system (KYTY_WAIT_LOG=%lld)\n", static_cast<long long>(mode));
 #endif
 	std::fflush(stdout);

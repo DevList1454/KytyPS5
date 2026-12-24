@@ -918,7 +918,7 @@ inline void Start() {
 	LiveCounters::g_single_writer = true;
 	(void)LocalPlatform::CurrentThreadStack(&g_stack_low, &g_stack_high);
 	g_render_known.store(true);
-	WaitLog::Watch(g_render_thread, g_stack_low, g_stack_high, GpuIdle::g_idle, LastFlipNs);
+	WaitLog::Watch(g_render_thread, g_stack_low, g_stack_high, GpuIdle::g_idle, &g_render_idle_ns, LastFlipNs);
 #if defined(_WIN32)
 	if (const char* stall = std::getenv("KYTY_STALL_DUMP_MS"); stall != nullptr && std::atoi(stall) > 0)
 		std::thread(StallWatch, int64_t {std::atoi(stall)} * 1'000'000).detach();

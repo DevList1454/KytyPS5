@@ -22,7 +22,7 @@
 //   looked at. Of two waits one right after the other the look they share is told with the first: the second may read as less than so
 //   many ms. Next to the game's silence up to a look on each side isn't counted: a wait of 3 ms, or of 4 between two silences, may be
 //   missed there. Taking a stack holds the thread for some microseconds.
-//   Once a frame is 20 ms old it looks at the thread at work too, every 2 ms, and tells at the frame's end where it was how
+//   Once a frame is 20 ms old, the game's silence in it not counted, it looks at the thread at work too, every 2 ms, and tells at the frame's end where it was how
 //   often: a line "GPU thread long frame", beside the frame's own. Such a frame is some 2 % longer for it.
 
 #include <atomic>
@@ -70,8 +70,8 @@ private:
 };
 
 // The GPU thread, once it is known (live-control.h, Start): its handle, its stack, whether it waits for the game now (gpu-idle.h),
-// and when the last flip was (LastFlipNs).
-void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle, int64_t (*last_flip)());
+// how long it waited for the game so far (g_render_idle_ns, its own), and when the last flip was (LastFlipNs).
+void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle, const int64_t* idle_ns, int64_t (*last_flip)());
 
 } // namespace WaitLog
 
