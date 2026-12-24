@@ -592,22 +592,30 @@ void FsrMessage(uint32_t type, const wchar_t* message) {
 	}
 }
 
-// AMD's runtime next to the emulator, only AMD's own (once): FSR SDK 2's loader, amd_fidelityfx_loader_vk.dll, which
-// takes the effects from amd_fidelityfx_upscaler_vk.dll and amd_fidelityfx_framegeneration_vk.dll beside it (FSR 4 on
-// the Radeon cards AMD lists for it, FSR 3.1 on the others), else FidelityFX SDK 1.1.4's amd_fidelityfx_vk.dll (FSR
-// 3.1). False: none.
+// AMD's runtime, only AMD's own (once): FSR SDK 2's loader, amd_fidelityfx_loader_vk.dll, which takes the effects from
+// amd_fidelityfx_upscaler_vk.dll and amd_fidelityfx_framegeneration_vk.dll beside it (FSR 4 on the Radeon cards AMD
+// lists for it, FSR 3.1 on the others), else FidelityFX SDK 1.1.4's amd_fidelityfx_vk.dll (FSR 3.1). Each is looked for
+// next to the emulator first, then in KYTY_FSR_DIR (the launcher's "FSR SDK folder", run-windows -FsrDir), so files a
+// player has put next to the emulator keep working whatever is chosen. False: none.
 bool FsrLoadRuntime() {
 	static const bool loaded = [] {
 		auto&   s = g_fsr_state;
 		wchar_t exe[MAX_PATH] {};
 		GetModuleFileNameW(nullptr, exe, MAX_PATH);
-		const auto      folder = std::filesystem::path(exe).parent_path();
-		std::error_code error;
+		const auto                         own = std::filesystem::path(exe).parent_path();
+		std::vector<std::filesystem::path> folders {own};
+		// (Wide: a folder's name in any language.)
+		if (const wchar_t* chosen = _wgetenv(L"KYTY_FSR_DIR"); chosen != nullptr && *chosen != L'\0') folders.emplace_back(chosen);
+		std::filesystem::path folder = own;
+		std::error_code       error;
 		const auto present = [&](const wchar_t* name) { return std::filesystem::exists(folder / name, error); };
 		const auto amd     = [&](const wchar_t* name) { return LocalPlatform::IsAmdSigned((folder / name).wstring()); };
 		HMODULE    module  = nullptr;
-		if (present(L"amd_fidelityfx_loader_vk.dll")) {
-			// (The loader loads the effects beside it by their names: each must be AMD's too.)
+		for (const auto& candidate: folders) {
+			if (module != nullptr) break;
+			folder = candidate;
+			if (!present(L"amd_fidelityfx_loader_vk.dll")) continue;
+			// (The loader loads the effects beside it, wherever that is, by their names: each must be AMD's too.)
 			bool ok = amd(L"amd_fidelityfx_loader_vk.dll");
 			for (const wchar_t* effect: {L"amd_fidelityfx_upscaler_vk.dll", L"amd_fidelityfx_framegeneration_vk.dll"}) {
 				if (present(effect) && !amd(effect)) ok = false;
@@ -619,7 +627,10 @@ bool FsrLoadRuntime() {
 				std::printf("FSR: amd_fidelityfx_loader_vk.dll or an effect DLL beside it is not signed by AMD, not loaded\n");
 			}
 		}
-		if (module == nullptr && present(L"amd_fidelityfx_vk.dll")) {
+		for (const auto& candidate: folders) {
+			if (module != nullptr) break;
+			folder = candidate;
+			if (!present(L"amd_fidelityfx_vk.dll")) continue;
 			if (amd(L"amd_fidelityfx_vk.dll")) {
 				module = LoadLibraryW((folder / L"amd_fidelityfx_vk.dll").c_str());
 			} else {
@@ -645,8 +656,9 @@ bool FsrLoadRuntime() {
 		debug.debugLevel  = std::getenv("KYTY_FRAMEGEN_VERBOSE") != nullptr ? FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE
 		                                                                    : FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_ERRORS;
 		(void)s.api.Configure(nullptr, &debug.header);
-		std::printf("FSR: AMD's runtime %s\n", s.sdk2 ? "amd_fidelityfx_loader_vk.dll (FSR SDK 2)"
-		                                              : "amd_fidelityfx_vk.dll (FidelityFX SDK 1.1.4)");
+		std::printf("FSR: AMD's runtime %s%s\n", s.sdk2 ? "amd_fidelityfx_loader_vk.dll (FSR SDK 2)"
+		                                                : "amd_fidelityfx_vk.dll (FidelityFX SDK 1.1.4)",
+		            folder != own ? " from KYTY_FSR_DIR" : "");
 		std::fflush(stdout);
 		return true;
 	}();
