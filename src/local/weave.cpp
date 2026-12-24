@@ -31,6 +31,7 @@
 #include "local-platform.h"
 #include "speculation-ram-gate.h"
 #include "spin-gate.h"
+#include "wait-log.h"
 #include "weave-parcel.h"
 #if defined(KYTY_LOCAL_VULKAN_RECORDING)
 #include "vulkan-recording.h"
@@ -127,7 +128,9 @@ public:
 				m_sleeping = true;
 			return;
 		}
+		const auto slept = NowNs();
 		sleep();
+		WaitLog::Weave(NowNs() - slept, m_what);
 		if (const auto waited_ms = static_cast<uint64_t>((NowNs() - m_start) / 1'000'000); waited_ms >= m_next_ms) {
 			m_next_ms *= 2;
 			line(static_cast<uint32_t>(waited_ms), m_what);

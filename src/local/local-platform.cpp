@@ -719,7 +719,12 @@ bool UnwindFrame(uint64_t image_base, const RUNTIME_FUNCTION* entry, CONTEXT* co
 }
 } // namespace
 
+// (The tables are every sampler's: a live `prof`, the stall dump, the scene guard, the wait log. One makes them anew, or walks a stack
+// by them, at a time: held from before the thread is suspended until it goes on.)
+static std::mutex g_sampling;
+
 void PrepareSampling() {
+	const std::lock_guard lock(g_sampling);
 	g_unwind_images.clear();
 	HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
 	if (snapshot == INVALID_HANDLE_VALUE) return;
@@ -743,7 +748,8 @@ void PrepareSampling() {
 }
 
 bool SampleThread(uint64_t handle, uint64_t stack_low, uint64_t stack_high, uint64_t* out, size_t words) {
-	auto* thread = reinterpret_cast<HANDLE>(handle);
+	auto*                 thread = reinterpret_cast<HANDLE>(handle);
+	const std::lock_guard lock(g_sampling);
 	if (thread == nullptr || words < 2 || SuspendThread(thread) == static_cast<DWORD>(-1)) return false;
 	CONTEXT context {};
 	context.ContextFlags = CONTEXT_FULL;

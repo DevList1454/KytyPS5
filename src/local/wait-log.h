@@ -2,16 +2,18 @@
 #define EMULATOR_SRC_LOCAL_WAIT_LOG_H_
 
 // KYTY_WAIT_LOG (wait_log, 1 with the weave, 0 without; read once, as the video memory's allocator is made): what the GPU thread stood
-// in where no counter of a slow frame's line tells. A new player's frame of 36 ms, 0.6 s after m02_01's hall, held 10.8 ms of waiting
-// that nothing named; of 115 walks through that hall 56 have such a frame. In the eight whose GPU thread was sampled, all ten waits of 3 ms
-// and more outside the counters were for Windows, handing out a block of video memory (KytyPS5 v3 S412).
-// - 1 and more: each of the allocator's calls for video memory that takes 2 ms and more is a line: how long, on whose thread, how much,
-//   a block of many buffers and images or one's own. A slow frame's line has the GPU thread's time in them (video_memory_wait_us).
-//   The clock is read where a block is taken or given back, some hundred times a session, and nowhere else.
-// - 2 and more (Windows; for a bench, not for play; not beside a live `prof`): a thread of its own looks at the GPU thread's run time
-//   once a millisecond. Where that stood still for so many ms, and the thread wasn't waiting for the game, it takes its stack, once,
-//   and says where it stood and how long: a lock of whatever kind, the driver, the disk. It holds the GPU thread only while that
-//   stands anyway.
+// in where no counter of a slow frame's line told. Of 115 walks through m02_01's hall 56 have a frame of 20 ms and more with 4 ms or
+// more of that kind. In the eight whose GPU thread was sampled two causes of 2 ms and more were seen: Windows handing out a block of
+// video memory (ten times, 3.9 to 7.0 ms), and a weave worker waited for at a safepoint (2.3 ms), which stands while Windows has
+// taken its processor away: up to 3.3 ms in the middle of its work, in a recording. One of 10.8 ms, 0.6 s after the hall, is still
+// without a cause: no block came in that frame (KytyPS5 v3 S412).
+// - 1 and more: both of those are told, a line each from 2 ms on, and a slow frame's line has the GPU thread's time in them
+//   (video_memory_wait_us, weave_hold_wait_us; elapsed time, the calls' own work with it). The clock is read where a block is taken or
+//   given back, some hundred times a session, and where that thread goes to sleep at a safepoint, past its 50 us of spinning.
+// - 2 and more (Windows; for a bench, not for play): a thread of its own looks at the GPU thread's run time once a millisecond.
+//   Where that stood still for so many ms, and the thread wasn't waiting for the game, its stack is taken, once a look, and the line
+//   says where it stood, one place after another, and how long in all: a lock of whatever kind, the driver, the disk. Taking a stack
+//   holds the thread for some microseconds.
 
 #include <atomic>
 #include <cstdint>
@@ -24,8 +26,11 @@ namespace WaitLog {
 [[nodiscard]] PFN_vkFreeMemory     Free(PFN_vkFreeMemory real);
 #endif
 
-// The GPU thread, once it is known (live-control.h, Start): its handle, its stack, since when it has been waiting for the game (0: it isn't).
-void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<int64_t>& idle_since);
+// The GPU thread slept `ns` for the weave's workers (weave.cpp, Stall): `what`, where.
+void Weave(int64_t ns, const char* what) noexcept;
+
+// The GPU thread, once it is known (live-control.h, Start): its handle, its stack, whether it waits for the game now (gpu-idle.h).
+void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle);
 
 } // namespace WaitLog
 

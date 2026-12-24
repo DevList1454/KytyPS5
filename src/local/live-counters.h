@@ -662,6 +662,7 @@ enum Id : uint32_t {
 	FlatVolumeKept,      // ... 2D textures there left as they are: their size, format or memory
 	FlatVolumeCopies,    // ... copies met for the first time (one made again counts again)
 	VideoMemoryWaitUs,   // KYTY_WAIT_LOG: the GPU thread's time in the driver's calls for video memory (a block taken or given back), microseconds
+	WeaveHoldWaitUs,     // ... asleep at a safepoint, for a weave worker to end its draw (weave.cpp, Stall), microseconds
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -701,7 +702,7 @@ inline constexpr const char* Names[Count] = {
     "pipeline_sync_unasked", "pipeline_sync_unasked_us", "pipeline_unasked_record", "pipeline_unasked_form",
     "pipeline_unasked_room", "pipeline_unasked_choice", "pipeline_unasked_store", "pipeline_unasked_twin", "pipeline_twins_missed",
     "levels_current_compared", "levels_current_mismatch", "flat_volume_shown", "flat_volume_kept", "flat_volume_copies",
-    "video_memory_wait_us",
+    "video_memory_wait_us", "weave_hold_wait_us",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 
