@@ -1,6 +1,7 @@
 // Demon's Souls makes one section manager for a world as it loads (01.007.000 eboot+0xf0abb0, its constructor); nothing static
 // names it. The constructor's end is hooked: the object's address is noted (SectionLists::g_manager), and the lists it leads to
-// are read from there without a further hook (src/local/section-lists.h). The game's thread stores one word, once a world.
+// are read from there without a further hook (src/local/section-lists.h). The game's thread stores one word, once a world, and
+// tells the driver's shader memory (shaderReserve.h).
 //
 // The classes of all that is read lie where this version of the game has them: the code that gives each class its vtable is
 // looked at, and one that differs (another version, a patched one) means no hook.
@@ -9,6 +10,7 @@
 #include "common/abi.h"
 #include "common/virtualMemory.h"
 #include "graphics/host_gpu/renderer/demonsSouls.h"
+#include "graphics/host_gpu/renderer/pipeline/shaderReserve.h"
 #include "kernel/memory.h"
 #include "loader/guestCode.h"
 #include "loader/runtimeLinker.h"
@@ -72,6 +74,7 @@ constexpr std::array<uint8_t, 26> VisitCode {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57,
 
 void KYTY_SYSV_ABI Made(uint64_t manager) {
 	SectionLists::g_manager.store(manager, std::memory_order_release);
+	Libs::Graphics::ShaderReserve::WorldLoads(); // (the screen is dark: the world's first section comes after this)
 }
 
 // Made(rbx) with every register, the flags and the guest's red zone kept.

@@ -257,6 +257,17 @@ bool GraphicContext::QueryLocalVideoMemory(uint64_t* usage, uint64_t* budget) co
 	return true;
 }
 
+uint64_t GraphicContext::DriverVideoMemory() const {
+	uint64_t video = 0, budget = 0, own = 0;
+	if (allocator == nullptr || !QueryLocalVideoMemory(&video, &budget)) return 0;
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+	for (uint32_t heap = 0; heap < physical_device_memory_properties.memoryHeapCount; heap++)
+		if (physical_device_memory_properties.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)
+			own += budgets[heap].statistics.blockBytes;
+	return video - std::min(video, own);
+}
+
 void GraphicContext::LogVideoMemory(const char* label) const {
 	uint64_t video = 0, budget = 0, shared = 0;
 	if (allocator == nullptr || !QueryLocalVideoMemory(&video, &budget) || !LocalPlatform::QuerySharedGpuMemory(&shared)) return;

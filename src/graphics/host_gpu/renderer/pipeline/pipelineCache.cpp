@@ -18,6 +18,7 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineCacheBlobs.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderAhead.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderReadObserver.h"
+#include "graphics/host_gpu/renderer/pipeline/shaderReserve.h"
 #include "graphics/host_gpu/renderer/pipeline/volumeForms.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
@@ -5908,6 +5909,7 @@ void PipelineCache::StopWarmup() {
 
 void PipelineCache::FinishCompileWorkers() {
 	StopWarmup();
+	ShaderReserve::Stop();
 	m_table_cache_saver = {}; // (stops and joins it)
 	ReportSession();
 	m_program_cache->named_plans.clear(); // (their programs are the prefetch's; the helper is gone by now, GpuResourceManager's)
@@ -6052,6 +6054,11 @@ PipelineCache::PipelineCache(GraphicContext& graphics)
 	InitializeDriverCache();
 	// Not in the static precompile: a shell that ran the game passes its KYTY_SHADER_WARMUP(_ONLY) on.
 #ifndef KYTY_STATIC_PRECOMPILE
+	{
+		auto fillers = m_driver_cache_path; // (beside the driver cache; none: kept in memory alone)
+		if (!fillers.empty()) fillers.replace_extension(".reserve.bin");
+		ShaderReserve::Start(m_graphics, fillers, StoreSignature(m_graphics, m_graphics.device));
+	}
 	PipelineCacheLog("Shader prefetch: forms {} (KYTY_PREFETCH_FORMS={})",
 	                 PrefetchForms() ? "as the static store holds them" : "portable where the game translates them",
 	                 PrefetchForms() ? 1 : 0);

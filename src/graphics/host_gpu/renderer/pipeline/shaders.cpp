@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCacheBlobs.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineKeyIds.h"
+#include "graphics/host_gpu/renderer/pipeline/shaderReserve.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
@@ -947,7 +948,11 @@ static bool MadeOfBinaries(PipelineCache::Pipeline& pipeline, Info bare, const P
 	from.pPipelineBinaries = reinterpret_cast<const vk::PipelineBinaryKHR*>(binaries.binaries.data());
 	from.pNext             = bare.pNext;
 	bare.pNext             = &from;
-	if (create(nullptr, bare) == vk::Result::eSuccess) return true;
+	const auto begun = std::chrono::steady_clock::now();
+	if (create(nullptr, bare) == vk::Result::eSuccess) {
+		ShaderReserve::Made(begun);
+		return true;
+	}
 	pipeline.pipeline = nullptr;
 	return false;
 }

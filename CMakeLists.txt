@@ -432,6 +432,23 @@ add_custom_command(
 )
 list(APPEND kyty_emulator_src "${sr_sharpen_header}")
 
+# The pipelines that have AMD's Windows driver take its shader memory while the screen is dark (shaderReserve.cpp). Not optimized: they
+# do nothing, which leaves nothing of them.
+set(shader_reserve_source "${KYTY_SOURCE_DIR}/local/shader-reserve.comp")
+set(shader_reserve_spv "${gpu_tiler_generated_dir}/shader_reserve.spv")
+set(shader_reserve_header "${gpu_tiler_generated_dir}/shader_reserve_spv.h")
+add_custom_command(
+	OUTPUT "${shader_reserve_header}"
+	COMMAND ${CMAKE_COMMAND} -E make_directory "${gpu_tiler_generated_dir}"
+	COMMAND "${KYTY_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3
+	        -o "${shader_reserve_spv}" "${shader_reserve_source}"
+	COMMAND ${CMAKE_COMMAND} -DINPUT=${shader_reserve_spv} -DOUTPUT=${shader_reserve_header}
+	        -DSYMBOL=SHADER_RESERVE_SPV -P "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
+	DEPENDS "${shader_reserve_source}" "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
+	VERBATIM
+)
+list(APPEND kyty_emulator_src "${shader_reserve_header}")
+
 set(gpu_blit_generated_dir "${PROJECT_BINARY_DIR}/gpu_blit_shaders")
 set(gpu_blit_shader_sources
 	"${gpu_tiler_shader_dir}/gpu_blit_fs_triangle.vert"

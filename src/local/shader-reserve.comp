@@ -1,0 +1,19 @@
+#version 450
+// A pipeline nobody runs, little work to compile and large on the card: 1 MiB of constants, which AMD's driver keeps beside its code, in
+// the memory it has for shaders (KYTY_SHADER_RESERVE, graphics/host_gpu/renderer/pipeline/shaderReserve.cpp). Each K is another one.
+layout(local_size_x = 1) in;
+layout(constant_id = 0) const float K = 1.0;
+layout(push_constant) uniform Place { uvec4 place; };
+shared vec4 result[2];
+#define V(n) vec4(n, (n * 3) % 17 + 2, (n * 5) % 23 + 3, (n * 7) % 29 + 4)
+#define V8(n) V(n), V(n + 1), V(n + 2), V(n + 3), V(n + 4), V(n + 5), V(n + 6), V(n + 7)
+const vec4 row[64] = vec4[64](V8(1), V8(9), V8(17), V8(25), V8(33), V8(41), V8(49), V8(57));
+#define R8 row, row, row, row, row, row, row, row
+#define R64 R8, R8, R8, R8, R8, R8, R8, R8
+#define R512 R64, R64, R64, R64, R64, R64, R64, R64
+const vec4 table[1024][64] = vec4[1024][64](R512, R512);
+void main() {
+	result[0] = table[place.x][place.y] * K;
+	barrier();
+	if (result[1].x > 1e30) result[0] = vec4(0);
+}

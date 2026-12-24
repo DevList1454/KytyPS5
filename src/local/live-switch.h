@@ -87,7 +87,7 @@ inline bool Set(const char* name, int64_t value) {
 // on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's, light_ahead's, hidden_ahead's, pipeline_ahead's and shared_page_reads'
 // verify value, 2, is their variable's or a `set`'s. plan_ahead's and pipeline_ahead's lists are made as the pipeline cache is
 // (BaseAsked), hidden_ahead's helper and the game's hook at the start: set on later in a run that began without them, they find
-// nothing. What flat_volumes has the shader prefetch list is decided at the start too (VolumeForms).
+// nothing. What flat_volumes has the shader prefetch list is decided at the start too (VolumeForms), and all of shader_reserve.
 // prefetch_forms and prefetch_pieces are here for the record: the pipeline cache reads their variables once, at the start,
 // and no `set` or FollowWeave reaches them after.
 struct BaseValue {
@@ -104,7 +104,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"table_needed_only", 1}, {"light_ahead", 1},         {"file_follow_loads", 1},
     {"fault_note_log", 1},    {"bda_span_cap", 4096},     {"args_backing", 1},
     {"hidden_ahead", 1},      {"plan_ahead", 1},          {"pipeline_ahead", 1},
-    {"levels_current", 1},    {"flat_volumes", 1},
+    {"levels_current", 1},    {"flat_volumes", 1},        {"shader_reserve", 120},
     {"shared_page_reads", 1},
 };
 
