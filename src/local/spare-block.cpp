@@ -8,12 +8,14 @@
 #include "local-platform.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace SpareBlock {
@@ -30,6 +32,7 @@ constexpr auto     Refused  = 30s;                    // (no spare after the dri
 constexpr uint64_t RoomMade = uint64_t {1024} << 20u; // (under the line, beside the spare: made; kept)
 constexpr uint64_t RoomKept = uint64_t {512} << 20u;
 constexpr int64_t  Dear     = 1'000'000;              // ns: a fetch that takes the GPU thread so long is worth a spare
+constexpr uint32_t Most     = 8;                      // held at once, whatever the switch says
 
 // Who has the spare's handle: nobody has one; its thread is at the driver for it; it lies ready; somebody is taking it out.
 enum State : uint32_t { None, Fetching, Ready, Leaving };
@@ -46,6 +49,19 @@ std::atomic<uint32_t>            g_spare_type {UINT32_MAX};     // the spare's o
 std::atomic<bool>                g_dear {false};
 std::atomic<int64_t>             g_last_call {0}, g_last_refusal {0}, g_last_flip {0}; // steady-clock ns
 std::atomic<uint64_t>            g_used {0}, g_line {0}, g_held {0};
+// How often the driver's figure is still to be read again: twice after a block came or went between the allocator and here, at once and a look
+// later. (The allocator puts it in its own figure only as the call returns, which may be after its thread has asked the driver: it would
+// be counted twice or not at all until the next time the allocator asks by itself.)
+std::atomic<uint32_t>            g_owed {0};
+std::atomic<bool>                g_over {false};  // (Stop has begun: nothing is kept any more)
+// The blocks of such a kind the allocator has, by handle, with their type; and those it gave back that are kept, the last one first out.
+struct Stock {
+	std::mutex                                   mutex; // (held for a look or a move, no call under it)
+	std::unordered_map<VkDeviceMemory, uint32_t> out;
+	std::array<std::pair<VkDeviceMemory, uint32_t>, Most> kept {};
+	uint32_t                                     count = 0;
+};
+Stock&                           g_stock = *new Stock; // (never freed, as those below)
 // (Never freed, as the thread's object: a program may end while it sleeps in them, and glibc's pthread_cond_destroy waits for a waiter.)
 std::mutex&                      g_mutex = *new std::mutex; // (g_stop's, and the sleep's)
 std::condition_variable&         g_wake  = *new std::condition_variable;
@@ -64,6 +80,18 @@ long long UnixMs() {
 bool On() {
 	return g_on->load(std::memory_order_relaxed) != 0;
 }
+// How many may be held, the one fetched ahead among them.
+uint32_t Limit() {
+	return static_cast<uint32_t>(std::clamp<int64_t>(g_on->load(std::memory_order_relaxed), 0, Most));
+}
+uint32_t Kept() {
+	const std::scoped_lock lock(g_stock.mutex);
+	return g_stock.count;
+}
+// Those held now: kept, and the one fetched ahead (on its way in or out too).
+uint32_t HeldNow(uint32_t kept) {
+	return kept + (g_state.load(std::memory_order_acquire) != None ? 1u : 0u);
+}
 
 template <typename... Args>
 void Line(const char* format, Args... args) {
@@ -71,6 +99,12 @@ void Line(const char* format, Args... args) {
 	if (lines.fetch_add(1, std::memory_order_relaxed) >= 400) return;
 	std::printf(format, args...);
 	std::fflush(stdout);
+}
+
+// Whether the caches leave room for so many blocks, `under` their line beside them.
+bool Room(uint64_t blocks, uint64_t under) {
+	const auto used = g_used.load(std::memory_order_relaxed);
+	return used != 0 && used + blocks * g_block + under <= g_line.load(std::memory_order_relaxed);
 }
 
 void Wake() {
@@ -142,14 +176,62 @@ bool GiveBack(const char* why) {
 	return true;
 }
 
+// A kept one of that type taken; null: none.
+VkDeviceMemory TakeKept(uint32_t type) {
+	const std::scoped_lock lock(g_stock.mutex);
+	for (uint32_t i = g_stock.count; i-- > 0;) {
+		if (g_stock.kept[i].second != type) continue;
+		const auto memory = g_stock.kept[i].first;
+		std::copy(g_stock.kept.begin() + i + 1, g_stock.kept.begin() + g_stock.count, g_stock.kept.begin() + i);
+		g_stock.count--;
+		return memory;
+	}
+	return VK_NULL_HANDLE;
+}
+
+// Kept ones back to the driver until `leave` are left, those of another type than `type` first (UINT32_MAX: any): how many went.
+uint32_t GiveBackKept(uint32_t leave, uint32_t type, const char* why) {
+	uint32_t gone = 0;
+	for (;; ++gone) {
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		{
+			const std::scoped_lock lock(g_stock.mutex);
+			if (g_stock.count <= leave) break;
+			const auto end   = g_stock.kept.begin() + g_stock.count;
+			const auto other = std::find_if(g_stock.kept.begin(), end, [&](const auto& kept) { return type != UINT32_MAX && kept.second != type; });
+			const auto which = other != end ? other : g_stock.kept.begin();
+			memory           = which->first;
+			std::copy(which + 1, end, which);
+			g_stock.count--;
+		}
+		const auto begin = Now();
+		g_driver.free(g_driver.device, memory, nullptr);
+		Wake();
+		Line("Spare block: a kept one given back in %.1f ms: %s, unix_ms=%lld\n", Ms(Now() - begin), why, UnixMs());
+	}
+	return gone;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL Allocate(VkDevice device, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory) {
-	const bool block = LiveCensus::g_render && ForABlock(*info, callbacks); // (another thread's own time is its own)
+	const bool kind  = ForABlock(*info, callbacks);
+	const bool block = LiveCensus::g_render && kind; // (another thread's own time is its own)
 	const auto begin = Now();
+	const auto out   = [&](VkDeviceMemory taken) {
+		if (!kind) return;
+		const std::scoped_lock lock(g_stock.mutex);
+		g_stock.out[taken] = info->memoryTypeIndex;
+	};
 	if (block && On()) {
-		if (const auto spare = TakeOut(info->memoryTypeIndex); spare != VK_NULL_HANDLE) {
-			Set(None); // (the allocator's now)
+		auto spare = TakeKept(info->memoryTypeIndex);
+		if (spare == VK_NULL_HANDLE) {
+			spare = TakeOut(info->memoryTypeIndex);
+			if (spare != VK_NULL_HANDLE) Set(None); // (the allocator's now)
+		}
+		if (spare != VK_NULL_HANDLE) {
+			out(spare);
 			const auto waited = Now() - begin;
 			*memory           = spare;
+			g_owed.store(2, std::memory_order_relaxed);
 			LiveCounters::Add(LiveCounters::SpareBlockUsed);
 			LiveCounters::Add(LiveCounters::SpareBlockWaitUs, static_cast<uint64_t>(waited) / 1000u);
 			g_last_call.store(Now(), std::memory_order_relaxed);
@@ -162,8 +244,10 @@ VKAPI_ATTR VkResult VKAPI_CALL Allocate(VkDevice device, const VkMemoryAllocateI
 	const auto took   = Now() - begin;
 	if (result < 0) {
 		g_last_refusal.store(Now(), std::memory_order_relaxed);
-		if (GiveBack("the driver refused somebody memory")) result = g_driver.allocate(device, info, callbacks, memory);
+		const bool kept = GiveBackKept(0, UINT32_MAX, "the driver refused somebody memory") != 0;
+		if (GiveBack("the driver refused somebody memory") || kept) result = g_driver.allocate(device, info, callbacks, memory);
 	}
+	if (result == VK_SUCCESS) out(*memory);
 	g_last_call.store(Now(), std::memory_order_relaxed);
 	if (block && result == VK_SUCCESS) {
 		g_dear.store(took >= Dear, std::memory_order_relaxed);
@@ -176,10 +260,36 @@ VKAPI_ATTR VkResult VKAPI_CALL Allocate(VkDevice device, const VkMemoryAllocateI
 	return result;
 }
 
-// Whether the caches leave room for a spare, `under` their line beside it.
-bool Room(uint64_t under) {
-	const auto used = g_used.load(std::memory_order_relaxed);
-	return used != 0 && used + g_block + under <= g_line.load(std::memory_order_relaxed);
+
+// The allocator gives memory back (an empty block it needs no more: it keeps one itself). A block of the kind the GPU thread asked
+// for last is kept, if there is room; everything else goes to the driver. The driver would want the same of it: that no command the
+// GPU has yet to end uses it. Its bytes are whatever was written last, as those of any room the allocator hands out again.
+VKAPI_ATTR void VKAPI_CALL Free(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* callbacks) {
+	uint32_t type = UINT32_MAX, now = 0;
+	bool     keep = false;
+	{
+		const std::scoped_lock lock(g_stock.mutex);
+		if (const auto found = g_stock.out.find(memory); found != g_stock.out.end()) {
+			type = found->second;
+			g_stock.out.erase(found);
+		}
+		const auto refusal = g_last_refusal.load(std::memory_order_relaxed);
+		now                = HeldNow(g_stock.count) + 1;
+		keep = type != UINT32_MAX && callbacks == nullptr && !g_over.load(std::memory_order_relaxed) && now <= Limit() && g_stock.count < Most &&
+		       g_dear.load(std::memory_order_relaxed) && type == g_type.load(std::memory_order_relaxed) && Room(now, RoomKept) &&
+		       (refusal == 0 || Now() - refusal >= std::chrono::nanoseconds(Refused).count());
+		if (keep) {
+			// (Out of the caches' figure from here on, and out of the allocator's as this returns, until the driver is asked again (g_owed):
+			// less than is in use for a look, never more.)
+			g_held.fetch_add(g_block, std::memory_order_relaxed);
+			g_owed.store(2, std::memory_order_relaxed);
+			g_stock.kept[g_stock.count++] = {memory, type};
+		}
+	}
+	if (!keep) return g_driver.free(device, memory, callbacks);
+	LiveCounters::Add(LiveCounters::SpareBlockKept);
+	Wake();
+	Line("Spare block: %llu MiB kept, given back by the allocator, %u held now, unix_ms=%lld\n", static_cast<unsigned long long>(g_block >> 20u), now, UnixMs());
 }
 
 // Whether a spare may be fetched now, there being room.
@@ -195,18 +305,32 @@ void Main() {
 	std::unique_lock lock(g_mutex);
 	while (!g_stop) {
 		const bool have = g_state.load(std::memory_order_acquire) == Ready;
-		const bool want = !have && On() && g_dear.load(std::memory_order_relaxed) && g_type.load(std::memory_order_relaxed) != UINT32_MAX;
+		const bool want = !have && Kept() == 0 && On() && g_dear.load(std::memory_order_relaxed) && g_type.load(std::memory_order_relaxed) != UINT32_MAX;
 		g_news          = false;
 		lock.unlock();
+		// The kept ones first: as many as the switch says and the caches leave room for, and of the kind asked for.
+		if (const auto kept = Kept(); kept != 0) {
+			const uint32_t spare = HeldNow(0), type = g_type.load(std::memory_order_relaxed);
+			uint32_t       leave = std::min(kept, Limit() - std::min(Limit(), spare));
+			const char*    why   = !On() ? "switched off" : "fewer are asked for";
+			while (leave != 0 && !Room(leave + spare, RoomKept)) leave--, why = "the caches will need the room";
+			if (leave == kept) {
+				const std::scoped_lock stock(g_stock.mutex);
+				const auto others = std::count_if(g_stock.kept.begin(), g_stock.kept.begin() + g_stock.count, [&](const auto& one) { return one.second != type; });
+				leave -= std::min(leave, static_cast<uint32_t>(others)); // (more may have come since they were counted)
+				why = "another kind is asked for";
+			}
+			if (GiveBackKept(leave, type, why) != 0) g_last_call.store(Now(), std::memory_order_relaxed);
+		}
 		if (have) {
 			const bool other = g_type.load(std::memory_order_relaxed) != g_spare_type.load(std::memory_order_relaxed);
-			if (const char* why = !On() ? "switched off" : !Room(RoomKept) ? "the caches will need the room" : other ? "another kind is asked for" : nullptr;
+			if (const char* why = !On() ? "switched off" : !Room(1, RoomKept) ? "the caches will need the room" : other ? "another kind is asked for" : nullptr;
 			    why != nullptr && GiveBack(why))
 				g_last_call.store(Now(), std::memory_order_relaxed);
-		} else if (uint32_t none = None; want && Room(RoomMade) && May(Now()) && g_state.compare_exchange_strong(none, Fetching, std::memory_order_acq_rel)) {
+		} else if (uint32_t none = None; want && Room(1, RoomMade) && May(Now()) && g_state.compare_exchange_strong(none, Fetching, std::memory_order_acq_rel)) {
 			// (From None alone: one that somebody has just taken out, and may put back, isn't written over.)
 			// (Counted from before the driver has it to after it has it no more: the caches' figure never holds it.)
-			g_held.store(g_block, std::memory_order_relaxed);
+			g_held.fetch_add(g_block, std::memory_order_relaxed);
 			const auto type = g_type.load(std::memory_order_relaxed);
 			g_spare_type.store(type, std::memory_order_relaxed); // (read by whoever takes it out, after Ready)
 			const auto     begin  = Now();
@@ -220,17 +344,20 @@ void Main() {
 			Line("Spare block: %llu MiB %s in %.1f ms, unix_ms=%lld\n", static_cast<unsigned long long>(g_block >> 20u), result < 0 ? "refused by the driver" : "taken ahead", Ms(took), UnixMs());
 			if (result >= 0) g_refresh(); // (else the caches' figure would be its size too low until the allocator asks by itself)
 		}
-		// (Handed over, given back or refused: the driver's figure read again, then it is counted no more.)
-		if (g_held.load(std::memory_order_relaxed) != 0 && g_state.load(std::memory_order_acquire) == None) {
-			g_refresh();
-			g_held.store(0, std::memory_order_relaxed);
-		}
+		// (Handed over, given back or refused: the driver's figure read again, then they are counted no more. Counted before those held are:
+		// one kept meanwhile is in both, or in neither.)
+		const uint64_t counted = g_held.load(std::memory_order_acquire), held = uint64_t {HeldNow(Kept())} * g_block;
+		uint32_t       owed = g_owed.load(std::memory_order_relaxed);
+		if (owed != 0) (void)g_owed.compare_exchange_strong(owed, owed - 1, std::memory_order_relaxed); // (another came: two again)
+		if (owed != 0 || counted > held) g_refresh();
+		if (counted > held) g_held.fetch_sub(counted - held, std::memory_order_relaxed);
 		lock.lock();
 		if (g_stop || g_news) continue;
-		const bool ready = g_state.load(std::memory_order_acquire) == Ready;
+		const bool ready = g_state.load(std::memory_order_acquire) == Ready || Kept() != 0;
 		const auto news  = [] { return g_stop || g_news; };
-		if (ready) g_wake.wait_for(lock, Watch, news);
-		else if (On() && g_dear.load(std::memory_order_relaxed)) g_wake.wait_for(lock, Room(RoomMade) ? Look : Watch, news);
+		if (g_owed.load(std::memory_order_relaxed) != 0) g_wake.wait_for(lock, Look, news);
+		else if (ready) g_wake.wait_for(lock, Watch, news);
+		else if (On() && g_dear.load(std::memory_order_relaxed)) g_wake.wait_for(lock, Room(1, RoomMade) ? Look : Watch, news);
 		else g_wake.wait(lock, news); // (nobody asked for a block yet, or it isn't dear here, or the switch is off: AtFlip wakes it as it is set)
 	}
 }
@@ -245,14 +372,21 @@ PFN_vkAllocateMemory Start(const Driver& driver, const VkPhysicalDeviceMemoryPro
 	g_refresh = refresh;
 	g_on      = &LiveSwitch::FindBase("spare_block");
 	g_stop    = false;
+	g_over    = false;
 	g_thread  = new std::thread(Main);
-	std::printf("Spare block: on, %llu MiB kept ready once the GPU thread's own fetch took 1 ms or longer (KYTY_SPARE_BLOCK=0: off)\n", static_cast<unsigned long long>(block >> 20u));
+	std::printf("Spare block: on, %llu MiB kept ready once the GPU thread's own fetch took 1 ms or longer, and up to %u of those the allocator gives back (KYTY_SPARE_BLOCK=0: off)\n",
+	            static_cast<unsigned long long>(block >> 20u), Limit());
 	std::fflush(stdout);
 	return Allocate;
 }
 
+PFN_vkFreeMemory FreeCall() noexcept {
+	return Free;
+}
+
 void Stop() {
 	if (g_thread == nullptr) return;
+	g_over = true;
 	{
 		const std::scoped_lock lock(g_mutex);
 		g_stop = true;
@@ -261,8 +395,9 @@ void Stop() {
 	g_thread->join();
 	delete std::exchange(g_thread, nullptr);
 	(void)GiveBack("the emulator ends");
-	Line("Spare block: %llu made, %llu handed over (the GPU thread waited %.1f ms for them), %llu times none was there\n",
-	     static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMade)), static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockUsed)),
+	(void)GiveBackKept(0, UINT32_MAX, "the emulator ends");
+	Line("Spare block: %llu made, %llu kept, %llu handed over (the GPU thread waited %.1f ms for them), %llu times none was there\n",
+	     static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMade)), static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockKept)), static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockUsed)),
 	     static_cast<double>(LiveCounters::Value(LiveCounters::SpareBlockWaitUs)) / 1000.0, static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMissed)));
 	g_type.store(UINT32_MAX, std::memory_order_relaxed);
 	g_spare_type.store(UINT32_MAX, std::memory_order_relaxed);

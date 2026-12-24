@@ -112,8 +112,10 @@ bool GraphicContext::CreateAllocator() {
 	                                                functions.vkFreeMemory != nullptr ? functions.vkFreeMemory : VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory, device},
 	                                               physical_device_memory_properties,
 	                                               info.preferredLargeHeapBlockSize != 0 ? info.preferredLargeHeapBlockSize : VMA_DEFAULT_LARGE_HEAP_BLOCK_SIZE, RereadBudget);
-	    ready != nullptr)
+	    ready != nullptr) {
 		functions.vkAllocateMemory = ready;
+		functions.vkFreeMemory     = SpareBlock::FreeCall();
+	}
 
 	const auto result = static_cast<vk::Result>(vmaCreateAllocator(&info, &allocator));
 	if (result != vk::Result::eSuccess) {

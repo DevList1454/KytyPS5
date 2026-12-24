@@ -671,6 +671,7 @@ enum Id : uint32_t {
 	SpareBlockMade,      // KYTY_SPARE_BLOCK: blocks of video memory fetched ahead by its thread
 	SpareBlockUsed,      // ... handed to the GPU thread when it needed one
 	SpareBlockMissed,    // ... and blocks it fetched itself: none was ready
+	SpareBlockKept,      // ... and blocks the allocator gave back that were kept for it instead of the driver
 	SpareBlockWaitUs,    // the GPU thread's time until it had the ones handed over (one still under way), microseconds
 	PieceMemories,       // KYTY_BUFFER_PIECES: pieces of the game's memory given one memory of the card's
 	PieceMemoryBytes,    // ... their bytes
@@ -722,7 +723,7 @@ inline constexpr const char* Names[Count] = {
     "pipeline_unasked_room", "pipeline_unasked_choice", "pipeline_unasked_store", "pipeline_unasked_twin", "pipeline_twins_missed",
     "levels_current_compared", "levels_current_mismatch", "flat_volume_shown", "flat_volume_kept", "flat_volume_copies",
     "video_memory_wait_us", "weave_hold_wait_us", "window_let_go", "window_let_go_out", "lock_wait_us", "freed_block_us", "spare_block_made", "spare_block_used", "spare_block_missed",
-    "spare_block_wait_us",
+    "spare_block_kept", "spare_block_wait_us",
     "piece_memories", "piece_memory_bytes", "piece_memory_us", "piece_refused", "piece_buffers", "piece_joins", "piece_join_bytes",
     "piece_taken_over", "piece_compared", "piece_mismatch",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",

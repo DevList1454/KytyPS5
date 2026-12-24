@@ -107,7 +107,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"hidden_ahead", 1},      {"plan_ahead", 1},          {"pipeline_ahead", 1},
     {"levels_current", 1},    {"flat_volumes", 1},        {"shader_reserve", 120},
     {"prefetch_flat_later", 1}, {"wait_log", 1},          {"empty_handed", 1},
-    {"page_patience", 200},   {"spare_block", 1},         {"buffer_pieces", 1},
+    {"page_patience", 200},   {"spare_block", 3},         {"buffer_pieces", 1},
     {"shared_page_reads", 1},
 };
 
