@@ -25,6 +25,7 @@
                 <DockPanel Grid.RowSpan="2" Margin="0,24">
                     <StackPanel DockPanel.Dock="Top" Margin="24,0,16,16">
                         <TextBlock x:Name="AppName" FontFamily="{StaticResource SerifFont}" FontSize="23" Foreground="White" />
+                        <TextBlock x:Name="AppBy" Foreground="{StaticResource TextBrush}" />
                         <TextBlock x:Name="AppVersion" Foreground="{StaticResource TextDimBrush}" />
                     </StackPanel>
                     <ListBox x:Name="Nav" Style="{StaticResource NavList}" VerticalAlignment="Top" />

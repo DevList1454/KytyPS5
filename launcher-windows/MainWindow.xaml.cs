@@ -85,6 +85,7 @@ partial class MainWindow : Window {
 			CheatFile = () => game.Found ? game.TitleId : "<title id>",
 		};
 		AppName.Text = T("app.name");
+		AppBy.Text = T("app.by");
 		AppVersion.Text = LauncherContext.Version;
 		filling = true;
 		Nav.Items.Clear();

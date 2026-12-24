@@ -10,6 +10,7 @@ static partial class Strings {
 	static readonly string[] Table = {
 		// ---- the window
 		"app.name", "KytyPS5-DSW", "KytyPS5-DSW", "KytyPS5-DSW",
+		"app.by", "DevList1454", "DevList1454", "DevList1454",
 		"page.play", "Play", "开始游戏", "Играть",
 		"page.display", "Display", "显示", "Экран",
 		"page.graphics", "Graphics", "画质", "Графика",
