@@ -7,8 +7,8 @@
 // after, 312 nowhere (KytyPS5 v3 S409). The prefetch would make those too late, and the GPU thread meet them: so the recording is
 // read as if play had asked for that form just before the flat one. The flat one stays: a larger texture bound there still needs it.
 //
-// KYTY_PREFETCH_FLAT_LATER (prefetch_flat_later, 1 with the weave; with KYTY_PREFETCH_PIECES): but behind all recorded ones, since play
-// asks for it no more: of the 199 programs two new players had recorded flat at m02_01's hall, the next one met every one with its
+// KYTY_PREFETCH_FLAT_LATER (prefetch_flat_later, 1 with the weave; with KYTY_PREFETCH_PIECES): but behind all others, the guesses too,
+// since play asks for it no more: of the 199 programs two new players had recorded flat at m02_01's hall, the next one met every one with its
 // volume form and none flat. 1,868 of the release's, a sixth of the preparation's work (KytyPS5 v3 S412). Two kinds keep their place:
 // - The rule shows only a program that reads the volume by samples at level zero one: 7 forms of 7 programs that load texels are asked for
 //   still. No record says so, the program's translation does: the worker that makes it (its volume form comes first) makes such a
