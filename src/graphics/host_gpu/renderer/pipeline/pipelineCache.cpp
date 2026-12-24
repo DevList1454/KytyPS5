@@ -1827,7 +1827,7 @@ struct PipelineCache::ProgramCache {
 		void ReportAll() {
 			ReportRecorded(true);
 			if (flat_later != 0)
-				PipelineCacheLog("Shader prefetch: {} recorded flat forms come after all other recorded ones, {} of them made at once, {} by the game so far",
+				PipelineCacheLog("Shader prefetch: {} recorded flat forms beside these, {} of them made at once, {} by the game so far",
 				                 flat_later, flat_at_once.load(std::memory_order_relaxed), flat_by_game.load(std::memory_order_relaxed));
 		}
 		void NoteRecorded(std::atomic<size_t>& kind, bool worker) {
@@ -4865,7 +4865,9 @@ struct PipelineCache::ProgramCache {
 		if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), error);
 		std::ofstream file(path, std::ios::binary | std::ios::app);
 		for (const auto digest: digests) file << fmt::format("{:016x}\n", digest);
-		if (!file.flush()) PipelineCacheLog("Shader warmup: {} flat forms play asked for can't be noted in {}", digests.size(), Common::PathToString(path));
+		static bool said = false;
+		if (!file.flush() && !std::exchange(said, true))
+			PipelineCacheLog("Shader warmup: the flat forms play asks for can't be noted in {}: they come late again on a new build", Common::PathToString(path));
 	}
 	void LoadFlatAsked(const std::filesystem::path& recording, const std::filesystem::path& adopted) {
 		flat_asked_path = FlatAskedPath(recording);
@@ -4882,8 +4884,10 @@ struct PipelineCache::ProgramCache {
 		if (!flat_asked_before.empty())
 			PipelineCacheLog("Shader warmup: {} flat forms this PC's play asks for still, by earlier sessions: they never wait", flat_asked_before.size());
 	}
-	// A lookup made a form's permutation (Get, where it is recorded; one the warmup made was asked for before): remembered if it is such
-	// a one, unless the rule is off by now (flat_volumes set to 0 in the running game, speculation mode 4): all are asked for then.
+	// A lookup made a form's permutation (Get, where it is recorded): remembered if it is such a one, unless the rule is off by now
+	// (flat_volumes set to 0 in the running game, speculation mode 4): all are asked for then. Asked once more here, after the
+	// translation: a switch turned in between may note one form for nothing. (One the warmup made, from the shader cache say, is found
+	// before this: it is noted at the first start it is missing, when it is late.)
 	void NoteFlatAsked(const ProgramKey& key, const ShaderRecompiler::IR::ResourcePlan& plan,
 	                   const ShaderRecompiler::IR::ResourceSpecialization& specialization) {
 		if (key.stage != ShaderType::Compute || plan.flat_volumes == 0 || !VolumeForms::FlatLater()) return;
@@ -6165,7 +6169,7 @@ void PipelineCache::ReportSession() {
 			PipelineCacheLog("Shader prefetch: of {} recorded flat forms to come after all other recorded ones {} were made at once and {} translated by "
 			                 "the game{}",
 			                 prefetch->flat_later, prefetch->flat_at_once.load(), prefetch->flat_by_game.load(),
-			                 prefetch->flat_asked.load() ? ", which had the rest made behind the recorded ones" : "");
+			                 prefetch->flat_asked.load() ? ", which had those near it made next, the others behind the recorded ones" : "");
 	}
 	PipelineCacheLog("Pipelines compiled unoptimized first: {}, replaced by their optimized build: {}",
 	                 m_unoptimized_builds, m_replaced_pipelines.size());
