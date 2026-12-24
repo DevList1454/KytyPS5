@@ -2080,8 +2080,8 @@ static void ShowFlatVolumes(const ResourcePlan& program, const SrtRuntime& runti
 		if (index >= resources.images.size()) return;
 		auto& image = resources.images[index];
 		if (static_cast<Prospero::ImageType>(image.dwords[3] >> 28u) != Prospero::ImageType::kColor2D ||
-		    NullImageDescriptor(image) || !runtime.flat_texture(image) || !ThirdAxisHolds(program, resources, index) ||
-		    StoredBeside(program, resources, image))
+		    NullImageDescriptor(image) || !ThirdAxisHolds(program, resources, index) || StoredBeside(program, resources, image) ||
+		    !runtime.flat_texture(image)) // (last: it takes the texture cache's lock, and counts what is shown)
 			continue;
 		image.dwords[3] = (image.dwords[3] & 0x0fffffffu) | static_cast<uint32_t>(Prospero::ImageType::kColor3D) << 28u;
 		image.dwords[7] = FlatVolumeMark;
