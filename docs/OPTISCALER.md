@@ -63,8 +63,8 @@ And **not**: `amd_fidelityfx_upscaler_vk.dll`, `amd_fidelityfx_vk.dll`, `OptiSca
 
 Open the launcher and set:
 
-- **AMD FSR frame generation:** on
-- **Upscaler:** AMD FSR (PS5 Pro path)
+- **Upscaler** (Graphics page): FSR 4 ("AMD FSR (PS5 Pro path)" in earlier launchers).
+- **Frame generation** (Graphics page): FSR 2× ("AMD FSR frame generation" in earlier launchers).
 
 Then play.
 
@@ -95,7 +95,7 @@ FGOutput = auto
 | `Frame generation: no AMD runtime next to the emulator`, with no "not signed" line before it | One of the two files from step 5 is missing next to `kyty_emulator.exe`. |
 | Insert does nothing | OptiScaler isn't loaded. Check the file is named exactly `winmm.dll` (step 4). |
 | The game stops at start | Check you're using the v10 nightly (step 2), then OptiScaler's frame generation (above). |
-| The launcher doesn't offer AMD FSR frame generation | The two files from step 5 aren't next to `kyty_emulator.exe`. |
+| The launcher doesn't offer FSR 4 or FSR 2× | The two files from step 5 aren't next to `kyty_emulator.exe`. |
 
 Before reporting an emulator bug, try once without OptiScaler (undo below), in case OptiScaler is the cause.
 

@@ -35,8 +35,8 @@ Unzip it and follow the `README.md` inside. Use only a game dump made from your 
 Using OptiScaler on Windows? It needs its own setup: see [OptiScaler with KytyPS5-DSW](docs/OPTISCALER.md).
 
 The weave is faster on a processor with 6 or 8 cores (12 or 16 threads). On one with 4 cores it stays off, and the
-emulator runs as it did. To turn the weave off yourself, untick "Parallel translation (weave)" on the launcher's
-Experimental page.
+emulator runs as it did. To turn the weave off yourself, set "Parallel translation" to Off on the launcher's
+Emulation page (the Linux launcher: untick "Parallel translation (weave)" on its Experimental page).
 
 ## Credits
 

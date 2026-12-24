@@ -33,7 +33,7 @@ hold every language, and one value turns the others on: see [Game language](#gam
 | Disk | About 83 GB for the game, an SSD recommended | The emulator takes about 270 MB, the shader caches about 2.5–5 GB, and while playing the system temp folder needs another 4–5 GB |
 
 On the test PC (i9-14900K + RTX 5090, 2560×1440 window) the game holds its 60 fps in most places; the
-heaviest spots (Boletaria's gate area, the Tower of Latria) run at about 57–60 fps. With "Up to 120 fps"
+heaviest spots (Boletaria's gate area, the Tower of Latria) run at about 57–60 fps. With "Frame rate limit: 120"
 on (see the launcher below), most areas run at 70–100 fps; the release notes list every area. Much
 slower PCs may not run it or may stutter badly.
 
@@ -97,25 +97,34 @@ folder (usually named `PPSA01341-app0`).
 
 ## Starting the game
 
-**Double-click `KytyLauncher.exe`** (or `launcher.cmd`) for the settings window, in English or Chinese. Its
-pages: **Play** (the game folder or `.zar`; checks of the game, graphics card, RAM, precompiled shaders and
-DLSS/FSR; the Play button), **Display** (resolution, aspect ratio, fullscreen, HDR, up to 120 fps, VSync, low
-latency), **Graphics** (upscaler, render height with each height's DLSS mode, game output, DLSS model,
-sharpening, graphics preset, frame generation), **Game** (console
-language, cheats), **Shaders** (precompile, optionally on the efficiency cores only so the PC stays responsive;
-export shader hints), **Advanced** (performance overlay, red-zone protection, safe GPU mode, the graphics card on a
-PC with more than one, extra command-line options, the launcher's language, the logs folder) and **Experimental** (options still being tried out, each with
-the issue that collects how it goes: a 30 fps lock, direct presentation for VRR displays, keep memory resident,
-AMD Anti-Lag, parallel translation by mode 4 or the weave, and with the weave the render thread's processor core reserved
-while the game runs: `kyty_core_reserve.exe`, which Windows asks to run as administrator at each start of the game (not in a start from Steam or a shortcut) and
-which installs nothing). It remembers the settings (`launcher-settings.json`) and needs nothing installed (.NET
+**Double-click `KytyLauncher.exe`** (or `launcher.cmd`) for the settings window, in English, Chinese or Russian. The
+first time it leads through three steps: choose the game folder or `.zar`, precompile the shaders, play. Its pages:
+- **Play:** the Play button; checks of the game, graphics card, memory, precompiled shaders and DLSS or FSR.
+- **Display:** window or fullscreen, resolution, aspect ratio, HDR, frame rate limit (30, 60 or 120), VSync, low
+  latency, performance overlay; under "Show more" the options for G-SYNC and FreeSync screens and AMD Anti-Lag.
+- **Graphics:** quality preset, upscaler, the folder of NVIDIA's or AMD's files, render resolution with each height's
+  upscaler mode, sharpening, frame generation; under "Show more" the output resolution, the DLSS model and the graphics
+  card on a PC with more than one.
+- **Audio:** what the sound goes to, the controller's speaker. **Controls:** vibration, haptics, keyboard and mouse.
+- **Game:** language, skip intro movies, cheats.
+- **Emulation:** precompile (optionally on the efficiency cores only, so the PC stays responsive), parallel translation
+  (the weave, mode 4 or off), reserving the render thread's processor core with the weave (`kyty_core_reserve.exe`,
+  which Windows asks to run as administrator at each start of the game, not in a start from Steam or a shortcut, and
+  which installs nothing), safe GPU mode.
+- **Advanced:** red-zone protection, keep memory resident, export shader hints, extra command-line options.
+- **Launcher:** its language, returning to it after the game, the logs folder, its version.
+
+Beside each setting stands what it does; a blue dot marks one that differs from its default, and "changed settings" at
+the bottom lists them all, each with "Reset". Options tagged "Experimental" are still being tried out, with the issue
+that collects how they go under "More". A controller works too (Xbox, DualSense or DualShock 4), as do the arrow keys.
+The launcher remembers the settings (`launcher-settings.json`) and needs nothing installed (.NET
 Framework 4.7.2, part of Windows 10 and 11). Windows may ask before its first start ("More info", "Run anyway"):
 it is not signed. The earlier PowerShell window (`launcher.ps1`) still works.
 `KytyLauncher.exe --play` starts the game right away with the launcher's settings, without its window: for a
 desktop shortcut, or Steam (Add a Non-Steam Game, pick `KytyLauncher.exe`, then Launch Options `--play` in its
 properties; Steam counts the game as running until it closes, so the controller layout applies). It shows no
-dialogs (after a driver update, precompile from the Shaders page) and opens the window when no game folder is set.
-"Up to 120 fps" (off by default) lets the game render up to 120 frames a second instead of the
+dialogs (after a driver update, precompile from the launcher) and opens the window when no game folder is set.
+"Frame rate limit: 120" (60 by default) lets the game render up to 120 frames a second instead of the
 console's 60 where the PC is fast enough: play keeps its speed, and movies, menus and loading screens
 stay at 60.
 "VSync" (off by default) waits for the display's refresh, so the picture does not tear; displays with
@@ -132,7 +141,7 @@ comes late is then no longer covered by a waiting one, so the frame pacing is a 
 "Render height" (1440 by default, as on the PS5) is the height the game renders its 3D at before it
 upscales it to its 4K picture; lower heights (1296, 1152, 1080, 900) are faster where the graphics card
 limits the frame rate (a laptop RTX 3080 at Boletaria's start: 20.7 fps at 1440, 24.8 at 1080) and
-less sharp. The interface keeps the game output's size either way.
+less sharp. The interface keeps the output's size either way.
 "Aspect ratio" (16:9 by default, as on the PS5) renders the 3D wider for ultrawide displays: 21:9
 (3416x1440 at render height 1440) or 32:9, seeing more to the sides, not a stretched 16:9 picture. In
 play the HUD keeps its shape: health, magic, stamina and the equipment at the left edge, the souls at
@@ -150,14 +159,14 @@ decals laid onto surfaces (blood, scorch marks). Each thing drawn costs the emul
 help where the processor limits the frame rate (a laptop Ryzen 9 5900HX standing at the Gates of
 Boletaria: 21.9 fps at Standard, 25.6 at Lowest); the decals alone took Lowest on an RTX 5090 at Boletaria from 86
 to 96 fps standing, the graphics card's work a frame 22% less.
-"Upscaler" (Game by default, as on the PS5) with "DLSS (PS5 Pro path)" runs the game's own PS5 Pro mode:
+"Upscaler" ("PS5 (TAA)" by default) with "DLSS" runs the game's own PS5 Pro mode:
 its 3D at the render height (1080 at least, or 720 for DLSS's Ultra Performance) is made a real 3840x2160 image by NVIDIA DLSS in place of Sony's
 PS5 Pro upscaler, and the game finishes it at 4K (bloom, depth of field, the HUD), instead of anti-aliasing
 at the render height and stretching to 4K. The launcher keeps a render height for each upscaler: DLSS starts
 at 1080, DLSS's Performance (on an RTX 5090 about the frame rate of the game's own TAA at 1440, with a
 sharper picture); 1440 is its Quality, 1512 the PS5 Pro's own 2688x1512, 2160 DLAA. NVIDIA RTX only, with
 NVIDIA's Streamline runtime as for frame generation below: on a PC without an NVIDIA RTX graphics card (AMD,
-Intel, GeForce GTX) the launcher offers no DLSS. "AMD FSR (PS5 Pro path)" does the same with AMD's FSR 3 in place of
+Intel, GeForce GTX) the launcher offers no DLSS. "FSR 3" does the same with AMD's FSR 3 in place of
 DLSS, on any graphics card, AMD and Intel included: it is built into the emulator, nothing to download
 (`run.cmd -Upscaler fsr`; on an RTX 5090 at Boletaria's start 75.8 fps from 1080 to 4K, a picture close to DLSS's).
 The render heights show their mode as with DLSS (FSR's "Native AA" at the output's own size). The in-game
@@ -173,14 +182,14 @@ With an "Aspect ratio" wider than 16:9, DLSS makes the picture at its full width
 2560x1080 at render height 1080), and the game finishes it at that size, with the HUD at the screen's edges,
 instead of a 3840x2160 picture widened on the screen. On an RTX 5090 at Boletaria's start that ran at 64.5 fps,
 the game's TAA at 21:9 at 59.3. Screens without the 3D (movies, the title, loading) are stretched to the
-width, as without DLSS. With "Game output: 1440p" that picture is made at 1440 lines instead (3416x1440 at 21:9, for
+width, as without DLSS. With "Output resolution: 1440p" that picture is made at 1440 lines instead (3416x1440 at 21:9, for
 a 3440x1440 screen): the game's post-processing at the screen's size rather than at 5120x2160 scaled down.
-"Game output" ("Automatic" by default: 1080p for a 16:9 game window, or screen in full screen, at most 1080 lines
+"Output resolution" ("Automatic" by default: 1080p for a 16:9 game window, or screen in full screen, at most 1080 lines
 high, else 4K as on the PS5) with "1080p" runs the game's own HD mode, the one a PS5 takes on
 a 1080p TV: its post-processing and HUD at 1920x1080 instead of 3840x2160 scaled down to the window afterwards,
 and its 3D at most 1080 high (a higher render height is lowered to 1080). Less work for the graphics card: at
 Boletaria's start on an RTX 5090, 69.8 fps at 4K, 78.3 at 1080p. It suits 1080p screens; on larger ones the
-picture is softer than the 4K output's. With "DLSS (PS5 Pro path)" too, the game's PS5 Pro mode makes a
+picture is softer than the 4K output's. With DLSS too, the game's PS5 Pro mode makes a
 1920x1080 output instead of its 4K one: DLSS turns the 3D at the render height (360 = Ultra Performance, 540 = Performance, 630 = Balanced, 720 and 900 = Quality, 1080 = DLAA)
 into the 1080p picture, and the game finishes it at 1080p, HUD included. For 1080p screens and graphics cards
 that find DLSS's 4K output too heavy (RTX 20/30): the game's own 1080p mode has no upscaler (its 3D, anti-aliasing
@@ -195,20 +204,22 @@ output stays 4K.
 "Frame generation" (DLSS, 2x to 6x; NVIDIA RTX 40 or newer, 3x and up RTX 50) uses NVIDIA's Streamline
 runtime, which this package does not include: download the Streamline SDK (a release zip from
 https://github.com/NVIDIA-RTX/Streamline/releases), unpack it and choose its folder with the launcher's
-"Streamline..." button (only files signed by NVIDIA are loaded). The frames shown are the game's times the
+"Streamline SDK folder" on the Graphics page (only files signed by NVIDIA are loaded). The frames shown are the game's times the
 multiplier; with VSync they are capped at the display's refresh rate (a 60 Hz display at 2x runs the game at 30 fps).
-"AMD FSR frame generation" (2x, any graphics card, AMD included; `run.cmd -Fsr`) uses AMD's FSR runtime, which this
-package does not include either: download AMD's FSR SDK 2.4 (the "Minimal package" of
-https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0) and put `amd_fidelityfx_loader_vk.dll`,
-`amd_fidelityfx_framegeneration_vk.dll` and `amd_fidelityfx_upscaler_vk.dll` from its `Kits\FidelityFX\signedbin` next
-to `kyty_emulator.exe` (only DLLs signed by AMD are loaded); the launcher's FSR checkbox is enabled then. It takes the
-place of DLSS frame generation. With these DLLs a Radeon RX 9000 card gets FSR 4 frame generation, and with the
-upscaler set to FSR, RX 7000 and 9000 cards (RX 6000 too) get FSR 4 upscaling; other cards get FSR 3.1. FSR 4 needs a
+FSR frame generation ("FSR 2×": any graphics card, AMD included; `run.cmd -Fsr`) and FSR 4 use AMD's FSR runtime, which
+this package does not include either: download AMD's FSR SDK 2.4 (the "Minimal package" of
+https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0), unpack it and choose its folder with
+the launcher's "FSR SDK folder" on the Graphics page (`run.cmd -FsrDir <folder>`: the one with the DLLs, the SDK's
+`Kits\FidelityFX\signedbin`). Or put `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll` and
+`amd_fidelityfx_upscaler_vk.dll` from there next to `kyty_emulator.exe`, as before: those come first. Only DLLs signed by
+AMD are loaded. FSR frame generation takes the place of DLSS frame generation. With these DLLs a Radeon RX 9000 card gets
+FSR 4 frame generation, and with the upscaler set to "FSR 4", RX 7000 and 9000 cards (RX 6000 too) get FSR 4 upscaling;
+other cards get FSR 3.1. "FSR 3" beside it is always the one built in (`-Set KYTY_FSR_RUNTIME=0`). FSR 4 needs a
 current AMD driver: with Adrenalin 26.9.2 an RX 9070 showed a black 3D image with FSR 4 upscaling and black generated
 frames with FSR 4 frame generation, and a driver update fixed both (issue #271; AMD's SDK 2.4 names 26.10.1). The older
 `amd_fidelityfx_vk.dll` of the FidelityFX SDK 1.1.4 (FSR 3.1 frame generation) still works as well. With OptiScaler
 these files need a different setup: https://github.com/DevList1454/KytyPS5/blob/weave-base/docs/OPTISCALER.md
-"Overlay" (Off by default) shows the emulator's own panel at the top right of the game image: "Frame rate"
+"Performance overlay" (Off by default) shows the emulator's own panel at the top right of the game image: "Frame rate"
 the frames per second, the 1% low and the longest frame of the last 10 seconds ("Max"), and a graph of those
 seconds (60 and 30 fps lines, stutters in red). While an upscaler or frame generation runs, a line under the
 graph names it, with the heights it goes from and to and the game's own frame rate; the large number then
@@ -282,13 +293,13 @@ shortcut):
 | `-Set KYTY_ALL_LANGUAGES=0` | Demon's Souls' language settings offer every language the package has, in every region: the text of 23 (a US game Russian, Japanese or Korean too) and the voices of 9 (English, French, German, Italian, Spanish, Japanese, Brazilian Portuguese, Latin American Spanish; British English speaks English); this keeps only the console region's |
 | `-Set KYTY_SKIP_INTRO=2` | Demon's Souls starts at its title screen: the logos at start-up ("Sony Interactive Entertainment presents", the PlayStation Studios logo, Bluepoint Games) skipped by the game's own setting, and the opening cinematic and its sound cut short; the title's emblem and its sound stay. Left idle at the title, the game shows the emblem again in place of the cinematic. `1`: the logos only. Off by default (the launcher's Game page "Skip the start-up movies" sends `2`; a `KYTY_SKIP_INTRO` in its Command-line options or its environment wins) |
 | `-RenderHeight 1080` | The height the game renders its 3D at (360–2160; below 720 is meant for the 1080p output, `-HdOutput`, e.g. 540 = DLSS Performance there): lower is faster on a slow graphics card and less sharp. Without it the height follows the window, at most 1440 as on the PS5 (1080 on a 1080p screen) |
-| `-HdOutput` | The game's own 1080p output (the launcher's "Game output: 1080p"): post-processing and HUD at 1920×1080, the 3D at most 1080 high; with `-Upscaler dlss`, DLSS makes the 1080p picture from it. Without it (and without `-RenderHeight`, `-Upscaler` or `-Aspect`) the game takes it by itself for a window or screen at most 1080 lines high; `-Set KYTY_HD_OUTPUT=0` keeps the 4K output |
-| `-OutputHeight 1440` | With `-Upscaler dlss` or `-Upscaler fsr`: the PS5 Pro path's output at that height (1080–2159, 16:9; 2560×1440 for 1440, the launcher's "Game output: 1440p"), the HUD in the game's 4K layout at that size; `-RenderHeight` picks the mode (1440 DLAA, 960 Quality, 840 Balanced, 720 Performance, 480 Ultra Performance) |
+| `-HdOutput` | The game's own 1080p output (the launcher's "Output resolution: 1080p"): post-processing and HUD at 1920×1080, the 3D at most 1080 high; with `-Upscaler dlss`, DLSS makes the 1080p picture from it. Without it (and without `-RenderHeight`, `-Upscaler` or `-Aspect`) the game takes it by itself for a window or screen at most 1080 lines high; `-Set KYTY_HD_OUTPUT=0` keeps the 4K output |
+| `-OutputHeight 1440` | With `-Upscaler dlss` or `-Upscaler fsr`: the PS5 Pro path's output at that height (1080–2159, 16:9; 2560×1440 for 1440, the launcher's "Output resolution: 1440p"), the HUD in the game's 4K layout at that size; `-RenderHeight` picks the mode (1440 DLAA, 960 Quality, 840 Balanced, 720 Performance, 480 Ultra Performance) |
 | `-Aspect 21:9` | The 3D rendered wider (`21:9` or `32:9`) for ultrawide displays; the HUD keeps its shape at the sides; in-game menus, movies and loading screens are stretched to the width (with `-AspectFit` too: movies, the title and loading screens keep their 16:9, with black bars at the sides) |
 | `-Quality low` | How much the game draws: `low` or `lowest` (shorter shadows, simpler distant detail; `lowest` also without ambient and torch shadows and decals), faster where the processor or the graphics card limits the frame rate |
 | `-TextureReduce 2` | Large textures without their largest levels: `1` half the size per side (the default with less than 12 GB of video memory), `2` a quarter, `0` whole |
-| `-Fps120` | The game's frame rate up to 120 fps instead of 60 (the launcher's "Up to 120 fps") |
-| `-Set KYTY_FLIP_RATE=1` | The game locked to a steady 30 fps, at the same game speed: half the work, even frame times; movies and menus stay at 60 (the launcher's Experimental "Lock to 30 fps") |
+| `-Fps120` | The game's frame rate up to 120 fps instead of 60 (the launcher's "Frame rate limit: 120") |
+| `-Set KYTY_FLIP_RATE=1` | The game locked to a steady 30 fps, at the same game speed: half the work, even frame times; movies and menus stay at 60 (the launcher's "Frame rate limit: 30") |
 | `-PresentMode Fifo` | VSync on (the launcher's "VSync") |
 | `-LowLatency` | Less input lag: one frame waiting for the screen instead of about two (the launcher's "Low latency") |
 | `-Hdr` | HDR10 output when Windows' "Use HDR" is on for the display |
@@ -300,8 +311,8 @@ shortcut):
 | `-Set KYTY_FSR_SHARPNESS=0.3` | With `-Upscaler fsr`: FSR 3's own sharpening, 0 (none) to 1 (the launcher's "Sharpening"; 0.6, Medium, by default) |
 | `-FrameGen 1` | DLSS frame generation, the number of generated frames per rendered one (`1` = 2x, up to `5`; RTX 40 or newer, needs Streamline) |
 | `-Gpu 1` | The graphics card on a PC with more than one: its number in the log's `Vulkan GPU <n>:` lines, or a part of its name (`-Gpu 4090`); give `precompile.cmd` the same `-Gpu`, so the shaders are compiled for that card. Without it the first discrete GPU, in the order Windows' graphics settings give |
-| `-Set KYTY_SPECULATE=4` | Experimental: the game's GPU work translated ahead by worker threads (parallel translation, mode 4), faster where the render thread limits the frame rate (+6% to +16% over the worlds in one test at 120 fps: Core i9-12900K, RTX 5090). Needs 28 GB of RAM or more (it uses about 2.2 GB more than mode 0) and at least 9 logical CPUs on the performance cores; otherwise it stays off and the log says so (the launcher's Experimental "Parallel translation (mode 4)", off by default and offered only on such a PC; the figure is launcher-windows/Mode4.cs's ExtraMemoryGb) |
-| `-Set KYTY_WEAVE=0` | The weave off. The weave, on by default: the game's draws translated by worker threads and woven back in order by the render thread (docs/WEAVE.md), for where the render thread limits the frame rate. The render thread gets a processor core of its own while it runs (`-Set KYTY_RENDER_CORE=off`: not), and it uses about 550 MB more memory than mode 0. Needs at least 10 logical CPUs on the performance cores and the scout (off on the Steam Deck, where the weave is off by default); otherwise it stays off and the log says so. It also stays off for a run that starts with `KYTY_SPECULATE=4` in effect, and pauses while a live `mode 4` runs (the launcher's Experimental "Parallel translation (weave)", on by default and offered only where it would run; turning it off sends `KYTY_WEAVE=0`; turning mode 4 on turns it off; the figure is launcher-windows/Weave.cs's ExtraMemoryMb) |
+| `-Set KYTY_SPECULATE=4` | Experimental: the game's GPU work translated ahead by worker threads (parallel translation, mode 4), faster where the render thread limits the frame rate (+6% to +16% over the worlds in one test at 120 fps: Core i9-12900K, RTX 5090). Needs 28 GB of RAM or more (it uses about 2.2 GB more than mode 0) and at least 9 logical CPUs on the performance cores; otherwise it stays off and the log says so (the launcher's "Parallel translation: Mode 4", Emulation page, off by default and offered only on such a PC; the figure is launcher-windows/Mode4.cs's ExtraMemoryGb) |
+| `-Set KYTY_WEAVE=0` | The weave off. The weave, on by default: the game's draws translated by worker threads and woven back in order by the render thread (docs/WEAVE.md), for where the render thread limits the frame rate. The render thread gets a processor core of its own while it runs (`-Set KYTY_RENDER_CORE=off`: not), and it uses about 550 MB more memory than mode 0. Needs at least 10 logical CPUs on the performance cores and the scout (off on the Steam Deck, where the weave is off by default); otherwise it stays off and the log says so. It also stays off for a run that starts with `KYTY_SPECULATE=4` in effect, and pauses while a live `mode 4` runs (the launcher's "Parallel translation: Weave", Emulation page, on by default and offered only where it would run; turning it off sends `KYTY_WEAVE=0`; turning mode 4 on turns it off; the figure is launcher-windows/Weave.cs's ExtraMemoryMb) |
 | `-Set KEY=VALUE` | An emulator switch, e.g. `-Set KYTY_SHADER_PREFETCH=0` (several: `-Set A=1,B=2`); the issues name the ones worth trying |
 
 The launcher has a box for these too (Advanced, "Command-line options"), written as after `run.cmd`: its `-Set`
@@ -346,7 +357,7 @@ To switch:
 
 1. Close the game. Copy `sce_sys\param.json` somewhere as a backup, open it with Notepad, change
    `"userDefinedParam1": 2,` to `0` (every language) or to `4` (the Asian release), and save it.
-2. In the launcher, set "Console language" to the language you want (`run.cmd -Language 11` for
+2. In the launcher, set "Language" (Game page) to the language you want (`run.cmd -Language 11` for
    Chinese (Simplified), `10` Traditional, `0` Japanese, `9` Korean): when the release has it, the game's
    list starts on it.
 3. The game asks for its language only while there is no options save:
@@ -363,7 +374,7 @@ To switch:
 `-Set KYTY_ALL_LANGUAGES=0` 关掉这个功能，或日志里的 `Demon's Souls languages: ...` 说没找到语言表时，才需要下面的修改。
 游戏文件里其实包含全部语言，只是游戏按 `sce_sys\param.json` 里的 `userDefinedParam1`（发行区域）决定
 语言选择列表。本 dump 是欧版（值为 `2`，列表里没有中文、日文、韩文）。用记事本把它改成 `0`（全部语言，含简繁中文和日文）
-或 `4`（亚洲版：简繁中文、英文、韩文、泰文）并保存（先备份原文件）；启动器的 "Console language" 选中文（简体）。
+或 `4`（亚洲版：简繁中文、英文、韩文、泰文）并保存（先备份原文件）；启动器“游戏”页的“语言”选中文（简体）。
 没有存档时首次启动就会出现语言选择；已有存档时，先备份 `_SaveData`，再把 `_SaveData\PPSA01341\SAVEDATA0OptionsProfile0`
 这个文件夹移出 `_SaveData`（角色存档在 `SAVEDATA0PlayerProfile...` 里，不受影响，只有亮度、按键等游戏设置会恢复默认），
 下次启动时在 "LANGUAGE SELECT" 里选择简体中文即可。存档按 `param.json` 里的 Title ID 保存，改这个值不影响存档位置。
@@ -420,9 +431,10 @@ There are two levels of preparation, both specific to the graphics card and driv
 
 ## Controls
 
-The launchers (Windows and Linux) also offer **Game → Keyboard and mouse prompts**, off by default.
+The launcher also offers **Controls → Keyboard and mouse controls**, off by default (the Linux launcher: Game →
+Keyboard and mouse prompts).
 For an extracted PPSA01341 v1.07 game folder, it applies 22 English key/mouse icons and matching
-keyboard/mouse bindings on Play. **Game → Keyboard controls → Edit controls…** lets you change
+keyboard/mouse bindings on Play. **Controls → Key bindings → Edit…** lets you change
 keys, mouse buttons, wheel directions and sensitivity; the prompts follow the saved layout.
 In the Windows launcher's editor, hold one input and press another to bind the two together (the
 second pressed while the first is held), shown as `Left Alt+Mouse:Left`.
@@ -456,7 +468,7 @@ Default keyboard layout:
 | Backspace / Tab | Left / right half of the touch pad |
 | F7 | Camera with the mouse (press again to release the mouse) |
 | Space, Pause | **Pause / resume the emulation** (careful not to hit Space by accident; once your own keys give Space to the game, only Pause) |
-| F8 | The emulator's overlay: Off, Frame rate, Detailed (the launcher's "Overlay" is where it starts) |
+| F8 | The emulator's overlay: Off, Frame rate, Detailed (the launcher's "Performance overlay" is where it starts) |
 | F11, Alt+Enter | Toggle full screen |
 
 The keyboard has no L2 / R2 by default: use a gamepad when you need them.
@@ -539,7 +551,7 @@ hurts.
   barrier between them; the PS5 runs them nearly in order, a PC graphics card at the same time. Where the graphics
   card has the pixel interlock (`VK_EXT_fragment_shader_interlock`: NVIDIA, Intel, AMD with Linux' RADV) the decals
   now run in order per pixel, and the holes are gone (no cost measured on an RTX 5090). Shaders you precompiled
-  before stay as they are until your next precompile, which brings it (Precompile on the launcher's Shaders page:
+  before stay as they are until your next precompile, which brings it (Precompile on the launcher's Emulation page:
   only what is new is compiled); until then `-Set KYTY_PIXEL_INTERLOCK=1` uses it at once (those pipelines are then
   compiled the first time the game draws them), and `-Set KYTY_PIXEL_INTERLOCK=0` turns it off. AMD's Windows driver
   has the interlock too, but with it the player character's face showed the game's green missing-texture checker
