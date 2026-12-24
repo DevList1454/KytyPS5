@@ -45,13 +45,6 @@ template <typename Lock>
 	return true;
 }
 
-// Nothing in hand: the processor given away until the lock looks free, once at the least.
-template <typename Lock>
-void GiveWay(const Lock& lock) noexcept {
-	do TrackingSpinLock::YieldCpu();
-	while (lock.Held());
-}
-
 } // namespace
 
 WindowAnswer MemoryTracker::WriteWindowSoon(uint64_t fault, uint64_t begin, uint64_t size, std::unique_lock<TextureCacheLock>& images,
@@ -89,7 +82,7 @@ WindowAnswer BufferCache::WriteWindowSoon(uint64_t fault, uint64_t begin, uint64
 }
 
 void BufferCache::GiveWayToImages() const noexcept {
-	GiveWay(m_texture_cache.m_lock);
+	m_texture_cache.m_lock.GiveWay();
 }
 
 WindowAnswer GpuResourceManager::WriteWindowSoon(uint64_t fault, uint64_t window_begin, uint64_t window_size, const TrackingSpinLock*& held) {
@@ -123,7 +116,8 @@ bool GpuResourceManager::WriteWindow(uint64_t fault, uint64_t window_begin, uint
 			const auto              answer = WriteWindowSoon(fault, window_begin, window_size, held);
 			if (answer != WindowAnswer::Held) return answer == WindowAnswer::Yes;
 			LiveCounters::Add(LiveCounters::WindowLetGo);
-			if (held != nullptr) GiveWay(*held);
+			// (Nothing in hand: the processor given away until the lock looks free, once at the least.)
+			if (held != nullptr) held->GiveWay();
 			else m_buffer_cache.GiveWayToImages();
 		}
 		LiveCounters::Add(LiveCounters::WindowLetGoOut);

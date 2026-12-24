@@ -8,6 +8,7 @@
 #include "live-switch.h"
 #include "local-platform.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -49,7 +50,7 @@ struct Lines {
 		return line < most;
 	}
 };
-Lines g_memory_lines {"video memory", 200}, g_weave_lines {"the weave's threads", 200};
+Lines g_memory_lines {"video memory", 200}, g_weave_lines {"the weave's threads", 200}, g_lock_lines {"the GPU thread's locks", 200}, g_other_lock_lines {"other threads' locks", 200};
 
 // A call for video memory over, begun at `begin`: counted where the GPU thread made it, told where it took long.
 void Note(Clock::time_point begin, const char* what) {
@@ -95,6 +96,7 @@ using Stack = std::array<uint64_t, Words>;
 struct Watched {
 	uint64_t                 thread = 0, stack_low = 0, stack_high = 0;
 	const std::atomic<bool>* idle = nullptr;
+	int64_t (*last_flip)()        = nullptr;
 };
 struct Place {
 	Stack    stack {};
@@ -111,8 +113,8 @@ bool InSystemCall(uint64_t address) {
 }
 
 // A stack as text: each address as its module's name and offset, the innermost first.
-std::string Said(const Place& place) {
-	std::string said = InSystemCall(place.stack[0]) ? "" : " (in no system call: a page fault, no processor, or at work)";
+std::string Said(const Place& place, bool places_only = false) {
+	std::string said = places_only || InSystemCall(place.stack[0]) ? "" : " (in no system call: a page fault, no processor, or at work)";
 	for (const auto address: place.stack) {
 		if (address == 0) break;
 		uint64_t base = 0;
@@ -130,6 +132,63 @@ std::string Said(const Place& place) {
 	return said;
 }
 
+// Where the GPU thread was in a frame of 20 ms and more, from its 20th ms on: its looks by the innermost two calls made in the
+// emulator's own module (their return addresses: at work, the instruction itself is another at each look), the most frequent first.
+class LongFrame {
+public:
+	static constexpr double From = 20.0, Every = 2.0; // ms (a look a millisecond made such a frame 3.6 % longer at the desk)
+
+	LongFrame() { (void)LocalPlatform::ModuleOf(reinterpret_cast<const void*>(&UnixMs), &m_exe, nullptr, 0); }
+	void Add(const Stack& stack) {
+		std::array<uint64_t, 2> own {};
+		size_t                  found = 0;
+		for (size_t i = 1; i < stack.size() && found < own.size(); ++i) {
+			const auto address = stack[i];
+			if (address == 0) break;
+			if (uint64_t base = 0; LocalPlatform::ModuleOf(reinterpret_cast<const void*>(address), &base, nullptr, 0) && base == m_exe) own[found++] = address;
+		}
+		m_looks++;
+		for (auto& spot: m_spots)
+			if (spot.own == own) {
+				spot.place.looks++;
+				return;
+			}
+		if (m_spots.size() < Most) m_spots.push_back({own, {stack, 1}});
+	}
+	// The frame is over (`ended`, the flip's time): told and forgotten.
+	void End(int64_t ended) {
+		if (m_looks == 0) return;
+		if (m_lines.Room()) {
+			std::ranges::stable_sort(m_spots, [](const Spot& a, const Spot& b) { return a.place.looks > b.place.looks; });
+			std::string said;
+			uint32_t    told = 0;
+			for (size_t i = 0; i < std::min(m_spots.size(), Told); ++i) {
+				auto place = m_spots[i].place;
+				std::fill(place.stack.begin() + Deep, place.stack.end(), 0);
+				said += (i == 0 ? " " : "; ") + std::to_string(place.looks) + " at" + Said(place, true);
+				told += place.looks;
+			}
+			std::printf("[tsc %llu] GPU thread long frame, %u looks from its 20th ms on:%s; %u elsewhere, flip_ns=%lld, unix_ms=%lld\n",
+			            static_cast<unsigned long long>(__rdtsc()), m_looks, said.c_str(), m_looks - told, static_cast<long long>(ended),
+			            static_cast<long long>(UnixMs()));
+			std::fflush(stdout);
+		}
+		m_spots.clear();
+		m_looks = 0;
+	}
+
+private:
+	static constexpr size_t Most = 64, Told = 8, Deep = 14;
+	struct Spot {
+		std::array<uint64_t, 2> own {};
+		Place                   place;
+	};
+	std::vector<Spot> m_spots;
+	uint32_t          m_looks = 0;
+	uint64_t          m_exe   = 0;
+	Lines             m_lines {"the GPU thread's long frames", 1000};
+};
+
 void Look(Watched watched, double told_ms) {
 	LocalPlatform::SetThreadName("Kyty.WaitWatch");
 	LocalPlatform::MakeCriticalThread(); // (not itself switched away while it holds the thread it looks at)
@@ -146,6 +205,9 @@ void Look(Watched watched, double told_ms) {
 	};
 	const auto look = [&watched] { return At {LocalPlatform::ThreadCycles(watched.thread), __rdtsc(), Clock::now()}; };
 	const auto since = [](const At& from, const At& to) { return std::chrono::duration<double, std::milli>(to.time - from.time).count(); };
+	LongFrame long_frame;
+	int64_t   frame = 0; // (the flip it began with)
+	At        looked;
 	bool was_idle = false;                       // (at the last look: what lies before this one may be the game's silence still)
 	At   last = look(), from = last, own = last; // (the last look; the one a standing now is counted from: the last before it, some of it
 	                                             // work; and told from: the same, but behind a look that a line has told already)
@@ -156,6 +218,15 @@ void Look(Watched watched, double told_ms) {
 		// (Less than a twentieth of the time since the last look: it stood, but for a moment at most.)
 		const bool   stood = (last.cycles - before.cycles) * 20 < last.tsc - before.tsc;
 		const double ms    = since(from, last);
+		// (A frame already long: where the thread is, at work or not.)
+		const int64_t flip = watched.last_flip != nullptr ? watched.last_flip() : 0;
+		if (flip != frame) long_frame.End(flip), frame = flip;
+		if (flip != 0 && !idle && static_cast<double>(last.time.time_since_epoch().count() - flip) >= LongFrame::From * 1e6 &&
+		    since(looked, last) >= LongFrame::Every - 0.3) {
+			looked = last;
+			stack.fill(0);
+			if (LocalPlatform::SampleThread(watched.thread, watched.stack_low, watched.stack_high, stack.data(), stack.size())) long_frame.Add(stack);
+		}
 		if (stood && !idle && !was_idle) {
 			if (ms < told_ms / 2) continue; // (from half on. Told only if it lasts)
 			stack.fill(0);
@@ -215,15 +286,38 @@ void Weave(int64_t ns, const char* what) noexcept {
 	std::fflush(stdout);
 }
 
-void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle) {
+bool Telling() noexcept {
+	return Mode() >= 1;
+}
+
+void Asked(int64_t ns, const char* what, uint32_t holder) noexcept {
+	if (Mode() < 1) return;
+	const bool drawing = LiveCensus::g_render;
+	if (drawing) LiveCounters::Add(LiveCounters::LockWaitUs, static_cast<uint64_t>(ns) / 1000u);
+	if (static_cast<double>(ns) < Told * 1e6 || !(drawing ? g_lock_lines : g_other_lock_lines).Room()) return;
+	char thread[32] = "the GPU thread", who[48] = "";
+	if (!drawing) std::snprintf(thread, sizeof(thread), "thread %u", LocalPlatform::ThreadId());
+	if (holder != 0) std::snprintf(who, sizeof(who), ", held last by thread %u", holder);
+	std::printf("[tsc %llu] Lock wait %.1f ms on %s, for %s%s, unix_ms=%lld\n", static_cast<unsigned long long>(__rdtsc()),
+	            static_cast<double>(ns) / 1e6, thread, what, who, static_cast<long long>(UnixMs()));
+	std::fflush(stdout);
+}
+
+void Taken::Wait(const char* what) {
+	const auto begin = Clock::now();
+	m_mutex.lock();
+	Asked((Clock::now() - begin).count(), what, 0);
+}
+
+void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle, int64_t (*last_flip)()) {
 	const int64_t mode = Mode();
 	if (mode < 2) return;
 #if defined(_WIN32)
-	const Watched watched {thread, stack_low, stack_high, &idle};
+	const Watched watched {thread, stack_low, stack_high, &idle, last_flip};
 	std::thread(Look, watched, static_cast<double>(mode)).detach();
 	std::printf("Wait log: the GPU thread looked at once a millisecond, each wait of %lld ms and more told (KYTY_WAIT_LOG)\n", static_cast<long long>(mode));
 #else
-	(void)thread, (void)stack_low, (void)stack_high, (void)idle;
+	(void)thread, (void)stack_low, (void)stack_high, (void)idle, (void)last_flip;
 	std::printf("Wait log: the GPU thread's waits aren't told on this system (KYTY_WAIT_LOG=%lld)\n", static_cast<long long>(mode));
 #endif
 	std::fflush(stdout);

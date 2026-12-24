@@ -10,6 +10,10 @@
 // - 1 and more: both of those are told, a line for each call or sleep of 2 ms and more, and a slow frame's line has the GPU thread's time in them
 //   (video_memory_wait_us, weave_hold_wait_us; elapsed time, the calls' own work with it). The clock is read where a block is taken or
 //   given back, some hundred times a session, and where that thread goes to sleep at a safepoint, past its 50 us of spinning.
+//   And any thread's wait at a lock that is asked for again and again (TrackingSpinLock, a page region's), with the thread that had
+//   it last, and the GPU thread's for the table of mapped memory: such a waiter isn't asleep, it looks as if it worked. Its time is
+//   lock_wait_us in a slow frame's line. The clock is read past the lock's first 512 pauses alone. (KytyPS5 v3 S414: a game
+//   thread that gave its processor away with the texture cache's lock in hand kept it for up to 2.1 ms in a recording.)
 // - 2 and more (Windows; for a bench, not for play): a thread of its own looks at the GPU thread's run time once a millisecond.
 //   Where that stood still for so many ms, and the thread wasn't waiting for the game, its stack is taken, once a look, and the line
 //   says where it stood, one place after another, and how long in all, to a millisecond: a lock of whatever kind, the driver,
@@ -17,9 +21,12 @@
 //   looked at. Of two waits one right after the other the look they share is told with the first: the second may read as less than so
 //   many ms. Next to the game's silence up to a look on each side isn't counted: a wait of 3 ms, or of 4 between two silences, may be
 //   missed there. Taking a stack holds the thread for some microseconds.
+//   Once a frame is 20 ms old it looks at the thread at work too, every 2 ms, and tells at the frame's end where it was how
+//   often: a line "GPU thread long frame", beside the frame's own. Such a frame is some 2 % longer for it.
 
 #include <atomic>
 #include <cstdint>
+#include <shared_mutex>
 
 namespace WaitLog {
 
@@ -32,8 +39,31 @@ namespace WaitLog {
 // The GPU thread slept `ns` for the weave's threads (weave.cpp, Stall): `what`, where: "at a safepoint", for a worker in a draw.
 void Weave(int64_t ns, const char* what) noexcept;
 
-// The GPU thread, once it is known (live-control.h, Start): its handle, its stack, whether it waits for the game now (gpu-idle.h).
-void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle);
+// Whether waits are told at all.
+[[nodiscard]] bool Telling() noexcept;
+// This thread asked for `what` again and again for `ns` past the first pauses, and it looks free now; `holder`: the thread that had
+// it last, by its number (0: not known).
+void Asked(int64_t ns, const char* what, uint32_t holder) noexcept;
+
+// A shared mutex taken alone (a lock_guard), the wait for it told as Asked's.
+class Taken {
+public:
+	Taken(std::shared_mutex& mutex, const char* what): m_mutex(mutex) {
+		if (!mutex.try_lock()) Wait(what);
+	}
+	~Taken() { m_mutex.unlock(); }
+	Taken(const Taken&)            = delete;
+	Taken& operator=(const Taken&) = delete;
+
+private:
+	void Wait(const char* what);
+
+	std::shared_mutex& m_mutex;
+};
+
+// The GPU thread, once it is known (live-control.h, Start): its handle, its stack, whether it waits for the game now (gpu-idle.h),
+// and when the last flip was (LastFlipNs).
+void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle, int64_t (*last_flip)());
 
 } // namespace WaitLog
 

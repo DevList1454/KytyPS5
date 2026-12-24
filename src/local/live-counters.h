@@ -665,6 +665,9 @@ enum Id : uint32_t {
 	WeaveHoldWaitUs,     // ... asleep at a safepoint, for a weave worker to end its draw (weave.cpp, Stall), microseconds
 	WindowLetGo,         // KYTY_EMPTY_HANDED: a write fault let go of what it had and gave its processor away: a lock on its way stayed held
 	WindowLetGoOut,      // ... 64 times in a row, and then waited as without the switch
+	LockWaitUs,          // KYTY_WAIT_LOG: the GPU thread's time past the first pauses at a lock that is asked for again and again (the texture
+	                     // cache's, a memory region's, a page region's) and asleep for the table of mapped memory at a map or unmap, microseconds
+	FreedBlockUs,        // the GPU thread's time for blocks the game freed (GpuResourceManager::FreedByGame, ServiceFreedReadback), microseconds
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -704,7 +707,7 @@ inline constexpr const char* Names[Count] = {
     "pipeline_sync_unasked", "pipeline_sync_unasked_us", "pipeline_unasked_record", "pipeline_unasked_form",
     "pipeline_unasked_room", "pipeline_unasked_choice", "pipeline_unasked_store", "pipeline_unasked_twin", "pipeline_twins_missed",
     "levels_current_compared", "levels_current_mismatch", "flat_volume_shown", "flat_volume_kept", "flat_volume_copies",
-    "video_memory_wait_us", "weave_hold_wait_us", "window_let_go", "window_let_go_out",
+    "video_memory_wait_us", "weave_hold_wait_us", "window_let_go", "window_let_go_out", "lock_wait_us", "freed_block_us",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 

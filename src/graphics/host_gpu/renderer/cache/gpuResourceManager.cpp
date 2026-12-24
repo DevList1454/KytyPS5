@@ -26,6 +26,7 @@
 #include "speculation-state.h"
 #include "fresh-memory.h"
 #include "texture-offload.h"
+#include "wait-log.h"
 #include "weave.h"
 
 extern "C" {
@@ -249,7 +250,7 @@ void GpuResourceManager::MapMemory(uint64_t vaddr, uint64_t size) {
 void GpuResourceManager::MapOnGpuThread(uint64_t vaddr, uint64_t size) {
 	m_texture_cache.MapMemory(vaddr, size);
 	{
-		std::lock_guard lock(m_mapped_ranges_mutex);
+		const WaitLog::Taken lock(m_mapped_ranges_mutex, "the table of mapped memory");
 		m_mapped_ranges.Add(vaddr, size);
 		++m_mapping_epoch;
 		// (While the weave is enabled, the map by its epoch, the one just raised under this lock: MappingMovedSince.)
@@ -358,7 +359,7 @@ void GpuResourceManager::UnmapOnGpuThread(uint64_t vaddr, uint64_t size, bool re
 		m_buffer_cache.SplitUnmappedBuffers(vaddr, size);
 	}
 	m_texture_cache.UnmapMemory(vaddr, size);
-	std::lock_guard lock(m_mapped_ranges_mutex);
+	const WaitLog::Taken lock(m_mapped_ranges_mutex, "the table of mapped memory");
 	m_mapped_ranges.Subtract(vaddr, size);
 	const auto epoch = ++m_mapping_epoch;
 	if (registered) NoteBdaSpan(vaddr, size);
@@ -431,6 +432,7 @@ void GpuResourceManager::FreedByGame(uint64_t vaddr, uint64_t size) {
 		                                                 &report.splits);
 		const auto took = NsSince(start);
 		report.ns += took;
+		LiveCounters::Add(LiveCounters::FreedBlockUs, took / 1000);
 		report.max_ns = std::max(report.max_ns, took);
 		if (freed != 0 || m_buffer_cache.FreedReadbackPendingCount() > pending) {
 			report.blocks++;
@@ -472,6 +474,7 @@ void GpuResourceManager::ServiceFreedReadback() {
 	if (!m_buffer_cache.ServiceFreedReadback(&Loader::DemonsSoulsPageFree::FreeBlocksIn, &report.splits, &let_go)) return;
 	const auto took = NsSince(start);
 	report.idle_ns += took;
+	LiveCounters::Add(LiveCounters::FreedBlockUs, took / 1000);
 	report.idle_max_ns = std::max(report.idle_max_ns, took);
 	report.let_go += let_go;
 }

@@ -144,7 +144,7 @@ inline void Flip() {
 		                                     C::PipelineSyncUnasked, C::PipelineSyncUnaskedUs, C::PipelineUnaskedRecord,
 		                                     C::PipelineUnaskedForm, C::PipelineUnaskedRoom, C::PipelineUnaskedChoice,
 		                                     C::PipelineUnaskedStore, C::PipelineUnaskedTwin, C::VideoMemoryWaitUs,
-		                                     C::WeaveHoldWaitUs};
+		                                     C::WeaveHoldWaitUs, C::LockWaitUs, C::FreedBlockUs};
 		static constexpr const char* waits[] = {"gpu_wait", "readback_wait", "download_wait", "compile", "record_wait"};
 		static std::chrono::steady_clock::time_point     last {};
 		static int64_t                                   last_idle = 0;
@@ -188,6 +188,12 @@ inline void Flip() {
 		for (size_t i = 0; i < LiveCensus::Waits; ++i) last_waits[i] = LiveCensus::g_waits_ns[i];
 		for (size_t i = 0; i < counted.size(); ++i) last_counts[i] = LiveCounters::Value(counted[i]);
 	}
+}
+
+// The steady clock's ns of the last flip, 0 before the first (any thread; KYTY_WAIT_LOG=2: how old the frame is).
+inline int64_t LastFlipNs() {
+	const auto flips = g_flips.load(std::memory_order_acquire);
+	return flips == 0 ? 0 : g_flip_times[(flips - 1) % FlipTimes].load(std::memory_order_relaxed);
 }
 
 inline double ThreadCpuSeconds(uint64_t thread) {
@@ -912,7 +918,7 @@ inline void Start() {
 	LiveCounters::g_single_writer = true;
 	(void)LocalPlatform::CurrentThreadStack(&g_stack_low, &g_stack_high);
 	g_render_known.store(true);
-	WaitLog::Watch(g_render_thread, g_stack_low, g_stack_high, GpuIdle::g_idle);
+	WaitLog::Watch(g_render_thread, g_stack_low, g_stack_high, GpuIdle::g_idle, LastFlipNs);
 #if defined(_WIN32)
 	if (const char* stall = std::getenv("KYTY_STALL_DUMP_MS"); stall != nullptr && std::atoi(stall) > 0)
 		std::thread(StallWatch, int64_t {std::atoi(stall)} * 1'000'000).detach();

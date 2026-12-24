@@ -1,6 +1,7 @@
 #include "graphics/host_gpu/pageManager.h"
 #include "live-counters.h"
 #include "live-switch.h"
+#include "wait-log.h"
 #include "mode-toggle.h"
 #include "slow-log.h"
 
@@ -155,22 +156,25 @@ Common::VirtualMemory::Mode ToMemoryMode(uint32_t protection) {
 // and the GPU thread wait for: given away, the processor came back 1.3 ms later in a recording (KytyPS5 v3 S408, S414), where a
 // holder needs some microseconds for its protections. Past 200 us the holder itself has most likely lost its processor. (Asked
 // some four times a second in that recording: at most 1 ms of one processor a second. The clock is read here alone.)
-[[gnu::noinline]] void AskOn(uint32_t spins) noexcept {
+[[gnu::noinline]] void AskOn(const std::atomic_flag& lock, uint32_t spins) noexcept {
 	static auto&                                       patience = LiveSwitch::FindBase("page_patience");
 	thread_local std::chrono::steady_clock::time_point since {};
-	if (const auto us = patience.load(std::memory_order_relaxed); us > 0) {
-		const auto now = std::chrono::steady_clock::now();
-		if (spins == 512) since = now; // (the first time for this lock)
-		if (now - since < std::chrono::microseconds(us)) {
-			for (int i = 0; i < 16; ++i) _mm_pause();
-			return;
-		}
-	}
+	const auto now = std::chrono::steady_clock::now();
+	if (spins == 512) since = now; // (the first time for this lock)
+	if (now - since < std::chrono::microseconds(patience.load(std::memory_order_relaxed))) {
+		for (int i = 0; i < 16; ++i) _mm_pause();
+	} else {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	SwitchToThread();
+		SwitchToThread();
 #else
-	sched_yield();
+		sched_yield();
 #endif
+	}
+	if (lock.test(std::memory_order_relaxed)) return;
+	// (It looks free: the wait is over, told where it was long. Who holds such a lock isn't noted.)
+	const auto free = std::chrono::steady_clock::now();
+	WaitLog::Asked((free - since).count(), "a page region's lock", 0);
+	since = free;
 }
 
 class SpinGuard final {
@@ -184,7 +188,7 @@ public:
 				if (++spins < 512) {
 					_mm_pause();
 				} else {
-					AskOn(spins);
+					AskOn(m_lock, spins);
 				}
 			} while (m_lock.test(std::memory_order_relaxed));
 		}
