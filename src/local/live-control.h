@@ -340,22 +340,29 @@ inline void Profile(uint64_t id, double seconds, const char* path, bool process,
 #endif
 
 inline void Measure(uint64_t id, double seconds, const char* label) {
-	std::array<uint64_t, LiveCounters::Count> counters0 {};
-	for (size_t i = 0; i < counters0.size(); ++i) counters0[i] = LiveCounters::Value(i);
-	const auto   flips0  = g_flips.load();
+	// What is slow to read comes first at the window's start and last at its end, and what a frame moves next to the clock:
+	// the first look for a thread's name goes through every thread of the PC (30 to 100 ms), and with the flips read before
+	// it a first window counted the frames of that look too, 5 to 12 of them (KytyPS5 v3 S413, S414).
+	const double ahead0  = NamedThreadsCpuSeconds("Kyty.Ahead");
+	const double record0 = NamedThreadsCpuSeconds("Kyty.Record");
 	const double render0 = g_render_known ? ThreadCpuSeconds(g_render_thread) : 0;
+	std::array<uint64_t, LiveCounters::Count> counters0 {}, counters1 {};
+	for (size_t i = 0; i < counters0.size(); ++i) counters0[i] = LiveCounters::Value(i);
 	// (Windows samples the seconds in ticks of 15.6 ms; the cycles are exact.)
 	const uint64_t cycles0 = g_render_known ? LocalPlatform::ThreadCycles(g_render_thread) : 0, tsc0 = __rdtsc();
-	const double   ahead0  = NamedThreadsCpuSeconds("Kyty.Ahead");
-	const double record0 = NamedThreadsCpuSeconds("Kyty.Record");
-	const auto   begin   = std::chrono::steady_clock::now();
+	const auto     flips0  = g_flips.load();
+	const auto     begin   = std::chrono::steady_clock::now();
 	std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
-	const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-	const auto   frames  = g_flips.load() - flips0;
+	const auto     flips1  = g_flips.load();
+	const auto     end     = std::chrono::steady_clock::now();
+	const uint64_t tsc1    = __rdtsc(), cycles1 = cycles0 != 0 ? LocalPlatform::ThreadCycles(g_render_thread) : 0;
+	for (size_t i = 0; i < counters1.size(); ++i) counters1[i] = LiveCounters::Value(i);
+	const double elapsed = std::chrono::duration<double>(end - begin).count();
+	const auto   frames  = flips1 - flips0;
 	const double render  = (g_render_known ? ThreadCpuSeconds(g_render_thread) : 0) - render0;
 	const double record  = NamedThreadsCpuSeconds("Kyty.Record") - record0;
-	const double cycles  = static_cast<double>(cycles0 != 0 ? LocalPlatform::ThreadCycles(g_render_thread) - cycles0 : 0);
-	const double exact   = cycles0 != 0 ? cycles / static_cast<double>(__rdtsc() - tsc0) * elapsed : render;
+	const double cycles  = static_cast<double>(cycles1 - cycles0);
+	const double exact   = cycles0 != 0 ? cycles / static_cast<double>(tsc1 - tsc0) * elapsed : render;
 	const double ahead   = NamedThreadsCpuSeconds("Kyty.Ahead") - ahead0;
 	const double per     = frames ? 1000.0 / static_cast<double>(frames) : 0;
 	// Frame times (flip to flip) of the window: the worst 1% as fps (1% low), the 99th percentile, the
@@ -381,7 +388,7 @@ inline void Measure(uint64_t id, double seconds, const char* label) {
 	for (size_t i = 0; i < counters0.size(); ++i) {
 		char text[96];
 		std::snprintf(text, sizeof(text), " %s=%.1f", LiveCounters::Names[i],
-		              static_cast<double>(LiveCounters::Value(i) - counters0[i]) / (frames ? frames : 1));
+		              static_cast<double>(counters1[i] - counters0[i]) / (frames ? frames : 1));
 		counters += text;
 	}
 	std::printf("LIVE_COUNTERS id=%" PRIu64 " label=%s%s\n", id, label, counters.c_str());
@@ -389,7 +396,7 @@ inline void Measure(uint64_t id, double seconds, const char* label) {
 	// decimal a frame, which shows a rare count, a verify value's mismatch, as 0.0.
 	std::string totals;
 	for (size_t i = 0; i < counters0.size(); ++i) {
-		const uint64_t count = LiveCounters::Value(i) - counters0[i];
+		const uint64_t count = counters1[i] - counters0[i];
 		if (count == 0) continue;
 		char text[96];
 		std::snprintf(text, sizeof(text), " %s=%" PRIu64, LiveCounters::Names[i], count);
