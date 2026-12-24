@@ -146,9 +146,13 @@ inline void Flip() {
 		                                     C::PipelineUnaskedStore, C::PipelineUnaskedTwin, C::VideoMemoryWaitUs,
 		                                     C::WeaveHoldWaitUs, C::LockWaitUs, C::FreedBlockUs, C::SpareBlockUsed, C::SpareBlockMissed,
 		                                     C::PieceMemories, C::PieceMemoryUs, C::PieceRefused, C::PieceJoins,
-		                                     // (The draws the weave's workers made or left to this thread: KytyPS5 v3 S416.)
-		                                     C::WeaveParcels, C::WeaveParcelsOpened, C::WeaveParcelsRefusedLate, C::WeaveParcelsEmpty,
-		                                     C::WeaveStrandsCut, C::WeaveDrawsSpliced, C::WeaveHoles, C::WeaveAsksDeclined,
+		                                     // (The draws the weave's workers made or left to this thread: KytyPS5 v3 S416. The holes are
+		                                     // counted as a worker ends a parcel: of this frame's parcels, or of the next one's.)
+		                                     C::WeaveParcels, C::WeaveParcelsOpened, C::WeaveParcelsEmpty, C::WeaveParcelsRefusedLate,
+		                                     C::WeaveParcelsRefusedRegisters, C::WeaveParcelsRefusedMapping, C::WeaveParcelsRefusedShaders,
+		                                     C::WeaveParcelsRefusedImageStart, C::WeaveParcelsRefusedBda, C::WeaveParcelsRefusedCopies,
+		                                     C::WeaveParcelsRefusedRing, C::WeaveParcelsRefusedFreed, C::WeaveParcelsRefusedCapture,
+		                                     C::WeaveStrandsCut, C::WeaveDrawsSpliced, C::WeaveDrawsOwn, C::WeaveHoles, C::WeaveAsksDeclined,
 		                                     C::WeaveHolePacket, C::WeaveHolePair, C::WeaveHoleShaders, C::WeaveHoleVariant,
 		                                     C::WeaveHoleState, C::WeaveHoleTargets, C::WeaveHoleTables, C::WeaveHoleSet,
 		                                     C::WeaveHoleBuffer, C::WeaveHoleRingRoom, C::WeaveHoleMemory, C::WeaveHoleOther,

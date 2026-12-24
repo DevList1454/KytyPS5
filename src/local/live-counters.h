@@ -696,7 +696,7 @@ enum Id : uint32_t {
 	WeaveHoleMemory,
 	WeaveHoleOther,
 	WeaveAsksDeclined,   // questions of the weave's threads to the texture cache given up after 5 us: its lock was held (textureCache.cpp, LockToAsk)
-	WeaveParcelsEmpty,   // parcels with nothing to open: their walk spoiled, or no draw made
+	WeaveParcelsEmpty,   // parcels with nothing to open: their walk spoiled or lost, no draw made, no slab, or a pipeline evicted since
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
