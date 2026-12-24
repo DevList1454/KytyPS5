@@ -12,7 +12,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
-using System.Windows.Threading;
 
 namespace KytyLauncher {
 
@@ -34,10 +33,6 @@ partial class MainWindow {
 	readonly Dictionary<string, string> currentRow = new Dictionary<string, string>(); // (each page's setting the note is about)
 	readonly HashSet<string> opened = new HashSet<string>();                           // (the pages whose "Show more" was pressed)
 	readonly TranslateTransform noteShift = new TranslateTransform();
-	// The row under the mouse lights at once. The note turns to it a moment later, so that crossing other rows on the way
-	// to the note leaves it as it is. (At the input's own priority: a lower one waits for the mouse to stop.)
-	readonly DispatcherTimer restTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(70) };
-	string resting;          // the row the mouse is over
 	bool noteOpen;           // "More": stays as the player leaves it
 	bool refreshing;         // the controls are being set from the settings: their events are not choices
 	ScrollViewer sheet, noteScroll;
@@ -93,7 +88,10 @@ partial class MainWindow {
 		Grid.SetColumn(noteScroll, 2);
 		sheetGrid.Children.Add(noteScroll);
 		sheet = new ScrollViewer { Content = sheetGrid, Style = Res<Style>("Sheet") };
-		sheet.ScrollChanged += (s, e) => KeepNote();
+		sheet.ScrollChanged += (s, e) => {
+			KeepNote();
+			PageMoved();
+		};
 		noteScroll.SizeChanged += (s, e) => KeepNote();
 		// (The rows bring themselves into view: Navigation.cs.)
 		sheetGrid.RequestBringIntoView += (s, e) => e.Handled = true;
@@ -208,33 +206,22 @@ partial class MainWindow {
 		view.Item = item;
 		var id = item.Id;
 		view.Frame.Tag = "row." + id;
-		view.Frame.MouseEnter += (s, e) => {
-			resting = id;
-			LightRow(id);
-			restTimer.Stop();
-			restTimer.Start();
-		};
-		view.Frame.MouseLeave += (s, e) => {
-			resting = null;
-			LightRow(CurrentItem()?.Id);
-		};
 		view.Frame.PreviewMouseDown += (s, e) => SetCurrent(id);
-		view.Frame.IsKeyboardFocusWithinChanged += (s, e) => { if (view.Frame.IsKeyboardFocusWithin) SetCurrent(id); };
+		// (By the keys or a controller. The focus also comes back by itself, as a list closes or the window returns: the mouse's
+		// row stays lit then.)
+		view.Frame.IsKeyboardFocusWithinChanged += (s, e) => { if (view.Frame.IsKeyboardFocusWithin && Ui.GetFocusShown(this)) SetCurrent(id); };
 		rows.Add(view);
 		list.Children.Add(view.Frame);
 		lines.Add(view.Frame);
 	}
 
-	// The one lit row: the mouse's, else the note's.
-	void LightRow(string id) {
-		foreach (var row in rows) Ui.SetCurrent(row.Frame, row.Item.Id == id);
-	}
-
+	// The lit row and the note, always about the same setting.
 	void SetCurrent(string id) {
 		var before = CurrentItem();
 		currentRow[page] = id;
-		LightRow(id);
-		if (before != null && before.Id != id) RefreshNote();
+		if (before == null || before.Id == id) return;
+		foreach (var row in rows) Ui.SetCurrent(row.Frame, row.Item.Id == id);
+		RefreshNote();
 	}
 
 	RowView SettingRow(Item item) {

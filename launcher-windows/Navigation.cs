@@ -20,10 +20,7 @@ partial class MainWindow {
 	string padKind = ""; // "" no controller in use, "xbox" or "ps" (how its buttons are named)
 
 	void ListenToKeys() {
-		restTimer.Tick += (s, e) => {
-			restTimer.Stop();
-			if (resting != null && rows.Any(r => r.Item.Id == resting)) SetCurrent(resting);
-		};
+		ListenToMouse();
 		PreviewKeyDown += OnKey;
 		PreviewMouseDown += (s, e) => {
 			Ui.SetFocusShown(this, false);
@@ -145,6 +142,7 @@ partial class MainWindow {
 
 	void Press(string press) {
 		Ui.SetFocusShown(this, true);
+		mouseMoved = 0;
 		var focused = Keyboard.FocusedElement as DependencyObject;
 		var order = PageOrder.ToList();
 		switch (press) {

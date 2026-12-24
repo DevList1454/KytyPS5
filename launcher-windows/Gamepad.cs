@@ -210,7 +210,7 @@ sealed class SonyPad {
 		}
 	}
 
-	// `setup`: the lights handed to the program; then their colour, the window's gold.
+	// `setup`: the lights handed to the program; then the blue of a first player, as the emulator's own (SDL's) sets it.
 	static byte[] LightReport(bool setup) {
 		var report = new byte[64];
 		report[0] = 2;
@@ -221,9 +221,9 @@ sealed class SonyPad {
 		}
 		report[2] = 0x04 | 0x10; // (the light bar and the player lights are in this report)
 		report[44] = 0x04;
-		report[45] = 150;
-		report[46] = 100;
-		report[47] = 25;
+		report[45] = 0;
+		report[46] = 0;
+		report[47] = 64;
 		return report;
 	}
 

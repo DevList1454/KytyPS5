@@ -75,6 +75,7 @@
     <Compile Include="SettingsPage.cs" />
     <Compile Include="Navigation.cs" />
     <Compile Include="Gamepad.cs" />
+    <Compile Include="Pointer.cs" />
     <Compile Include="Notice.cs" />
     <Compile Include="Ui.cs" />
     <Compile Include="Catalog.cs" />

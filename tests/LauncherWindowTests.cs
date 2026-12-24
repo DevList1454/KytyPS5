@@ -312,31 +312,89 @@ partial class MainWindow {
 		return wrong;
 	}
 
-	// The mouse over the rows: the one under it lit at once and alone, the note after a moment, and not for a row only crossed.
+	// The mouse over the rows, by the ways a hand moves it (told every 8 ms where it is, as Windows does).
 	internal List<string> TestMouse() {
 		var wrong = new List<string>();
 		Action<bool, string> check = (right, what) => { if (!right) wrong.Add("mouse: " + what); };
+		opened.Clear();
+		noteOpen = false;
 		Go("display");
 		UpdateLayout();
-		Action<int, bool> over = (index, enter) => rows[index].Frame.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = enter ? Mouse.MouseEnterEvent : Mouse.MouseLeaveEvent });
-		Func<string> lit = () => string.Join(",", rows.Where(r => Ui.GetCurrent(r.Frame)).Select(r => r.Item.Id));
-		Func<string> told = () => ((TextBlock)note.Children[0]).Text;
-		Action<int> wait = ms => {
+		Ui.SetFocusShown(this, false);
+		var time = 1000;
+		path.Clear(); // (another size's run, by its own clock)
+		var seen = new List<string>();
+		Func<string> lit = () => string.Join("+", rows.Where(r => Ui.GetCurrent(r.Frame)).Select(r => r.Item.Id));
+		Action look = () => {
+			if (seen.Count == 0 || seen[seen.Count - 1] != lit()) seen.Add(lit());
+			var row = rows.FirstOrDefault(r => r.Item.Id == lit());
+			check(row != null && ((TextBlock)note.Children[0]).Text == row.Item.Name(), "lit " + lit() + ", the note about " + ((TextBlock)note.Children[0]).Text);
+		};
+		Action<Point, Point, double> go = (from, to, speed) => {
+			var steps = Math.Max(1, (int)Math.Ceiling((to - from).Length / speed / 8));
+			for (int i = 0; i <= steps; i++) {
+				time += 8;
+				MouseAt(from + (to - from) * i / steps, time);
+				look();
+			}
+		};
+		Action<int> rest = ms => {
 			var watch = System.Diagnostics.Stopwatch.StartNew();
 			while (watch.ElapsedMilliseconds < ms) Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+			time += ms;
+			look();
 		};
-		over(2, true);
-		check(lit() == rows[2].Item.Id, "lit at once: " + lit());
-		check(told() != rows[2].Item.Name(), "the note turned at once");
-		wait(150);
-		check(told() == rows[2].Item.Name(), "the note after a moment is still about " + told());
-		over(2, false);
-		over(1, true);
-		wait(20);
-		over(1, false);
-		check(lit() == rows[2].Item.Id, "after a row only crossed, lit: " + lit());
-		wait(150);
-		check(told() == rows[2].Item.Name(), "a row only crossed turned the note to " + told());
+		Func<FrameworkElement, double, Point> at = (element, share) => element.TranslatePoint(new Point(element.ActualWidth * share, element.ActualHeight / 2), Root);
+		var visible = rows.Where(r => at(r.Frame, 0.2).Y < height - Bar.Height - 10).ToList();
+		var names = visible.Select(r => r.Item.Id).ToList();
+		foreach (var speed in new[] { 0.2, 1.0 }) {
+			go(at(visible[0].Frame, 0.2), at(visible[0].Frame, 0.21), 1);
+			rest(80);
+			seen.Clear();
+			go(at(visible[0].Frame, 0.2), at(visible[visible.Count - 1].Frame, 0.2), speed);
+			check(seen.SequenceEqual(names), "down the rows at " + speed + ": " + string.Join(" ", seen));
+			seen.Clear();
+			go(at(visible[visible.Count - 1].Frame, 0.2), at(visible[0].Frame, 0.25), speed);
+			check(seen.SequenceEqual(Enumerable.Reverse(names)), "up the rows at " + speed + ": " + string.Join(" ", seen));
+		}
+		// Off the rows, onto the menu and a heading: as it was.
+		var last = visible[visible.Count - 1];
+		go(at(visible[0].Frame, 0.2), at(last.Frame, 0.2), 0.8);
+		go(at(last.Frame, 0.2), new Point(100, at(last.Frame, 0.2).Y), 1.5);
+		rest(120);
+		check(lit() == last.Item.Id, "off the rows, lit: " + lit());
+		// From the menu straight to a control: the first row it comes onto lights with it.
+		seen.Clear();
+		go(new Point(100, at(visible[2].Frame, 0).Y), at(visible[2].Frame, 0.9), 2.5);
+		check(lit() == visible[2].Item.Id && seen.Count == 2, "from the menu to a row: " + string.Join(" ", seen));
+		// From a low row up to the note's link: only its own row.
+		var low = visible[Math.Min(5, visible.Count - 1)];
+		go(at(visible[2].Frame, 0.9), at(low.Frame, 0.6), 0.8);
+		rest(80);
+		var link = (FrameworkElement)Tagged(note, "note.more");
+		seen.Clear();
+		go(at(low.Frame, 0.6), at(link, 0.5), 1.2);
+		rest(120);
+		check(seen.SequenceEqual(new[] { low.Item.Id }), "on the way to the note: " + string.Join(" ", seen));
+		// The same way, but stopping at an upper row's control: that row, without a move more.
+		go(at(link, 0.5), at(low.Frame, 0.5), 0.8);
+		rest(80);
+		go(at(low.Frame, 0.5), at(visible[1].Frame, 0.93), 1.2);
+		rest(120);
+		check(lit() == visible[1].Item.Id, "stopped at an upper row, lit: " + lit());
+		// The keys move on and the page with them, the mouse lying still: the focus's row. A nudge changes nothing, a move does.
+		Ui.SetFocusShown(this, true);
+		FocusRow(rows[rows.Count - 1].Item.Id);
+		Press("up");
+		Press("down");
+		UpdateLayout();
+		MouseAt(mouseAt, time += 8);
+		rest(120);
+		check(lit() == rows[rows.Count - 1].Item.Id, "a still mouse took the light from the focus: " + lit());
+		MouseAt(mouseAt + new Vector(2, 1), time += 8);
+		check(Ui.GetFocusShown(this) && lit() == rows[rows.Count - 1].Item.Id, "a nudge took over from the keys");
+		go(mouseAt, mouseAt + new Vector(-40, 30), 0.5);
+		check(!Ui.GetFocusShown(this), "the focus's frame stays when the mouse is used");
 		return wrong;
 	}
 
