@@ -16,7 +16,6 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
-#include <memory>
 #include <span>
 #include <thread>
 #include <utility>
@@ -47,6 +46,7 @@ long long UnixMs() {
 	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+#if defined(_WIN32)
 // Whether the processor reaches the whole of the card's memory through one of its types.
 bool WholeCardMapped(const vk::PhysicalDeviceMemoryProperties& memory) {
 	uint32_t largest = UINT32_MAX;
@@ -59,6 +59,7 @@ bool WholeCardMapped(const vk::PhysicalDeviceMemoryProperties& memory) {
 		if (memory.memoryTypes[type].heapIndex == largest && (memory.memoryTypes[type].propertyFlags & both) == both) return true;
 	return false;
 }
+#endif
 
 // Why nothing is reserved on this PC, or null.
 const char* WhyNot(const GraphicContext& graphics) {
@@ -68,6 +69,7 @@ const char* WhyNot(const GraphicContext& graphics) {
 	properties.pNext = &driver;
 	graphics.physical_device.getProperties2(&properties);
 	if (driver.driverID != vk::DriverId::eAmdProprietary) return "not AMD's Windows driver, the one it was measured with";
+	if (properties.properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) return "no card of its own: its memory is the PC's";
 	if (!graphics.pipeline_binaries_enabled) return "the driver hands out no pipeline binaries";
 	if (!WholeCardMapped(graphics.GetPhysicalDeviceMemoryProperties()))
 		return "the processor reaches only a part of the card's memory (no Resizable BAR), which the reserve would fill";
@@ -88,10 +90,12 @@ public:
 	}
 	[[nodiscard]] size_t Known() const { return m_known.size(); }
 
-	// The `index`th filler, `info` its pipeline: of its binaries where they are known, else compiled, and known from then on.
-	vk::Pipeline Make(uint32_t index, vk::ComputePipelineCreateInfo info) {
+	// The `index`th filler, `info` its pipeline: of its binaries where they are known, else, if it may be (`compile`), compiled, and known
+	// from then on.
+	vk::Pipeline Make(uint32_t index, vk::ComputePipelineCreateInfo info, bool compile) {
 		if (index < m_known.size())
 			if (const auto pipeline = MakeOf(m_known[index], info)) return pipeline;
+		if (!compile) return nullptr;
 		vk::PipelineCreateFlags2CreateInfoKHR flags {};
 		flags.flags = vk::PipelineCreateFlagBits2KHR::eCaptureDataKHR;
 		info.pNext  = &flags;
@@ -150,6 +154,8 @@ private:
 	}
 
 	void Load() {
+		std::error_code error;
+		if (const auto size = std::filesystem::file_size(m_file, error); error || size > (uint64_t {16} << 20u)) return; // (some 100 KiB)
 		std::ifstream           in(m_file, std::ios::binary);
 		const std::vector<char> bytes {std::istreambuf_iterator<char>(in), {}};
 		uint64_t                head[3] {};
@@ -279,7 +285,6 @@ public:
 		g_events.fetch_add(1, std::memory_order_release);
 		g_events.notify_all();
 		m_thread.join();
-		m_graphics.device.destroyPipeline(m_kept, nullptr);
 		m_graphics.device.destroyPipelineLayout(m_layout, nullptr);
 		m_graphics.device.destroyShaderModule(m_module, nullptr);
 	}
@@ -291,13 +296,13 @@ private:
 		LocalPlatform::SetThreadName("Kyty.Reserve");
 		// (Not below normal priority: a thread that waits for the processor with the driver's lock in hand holds up the others.)
 		LocalPlatform::AvoidCpuList(std::getenv("KYTY_RENDER_CPUS"));
-		if (m_whole) Fill(m_start, "at the start");
+		if (m_whole) Fill(m_start, true, "at the start");
 		uint32_t worlds = 0, hundreds = 0;
 		for (uint32_t seen = g_events.load(std::memory_order_acquire); !g_stop.load(std::memory_order_relaxed);
 		     g_events.wait(seen, std::memory_order_acquire), seen = g_events.load(std::memory_order_acquire)) {
 			if (const auto now = g_worlds.load(std::memory_order_relaxed); now != worlds) {
 				worlds = now;
-				if (m_whole) Fill(WorldMiB / FillerMiB, "as a world loads");
+				if (m_whole) Fill(WorldMiB / FillerMiB, false, "as a world loads"); // (nothing is compiled there: it would take a second)
 			}
 			if (const auto now = g_made.load(std::memory_order_relaxed) / 100; now != hundreds) {
 				hundreds = now;
@@ -306,7 +311,7 @@ private:
 		}
 	}
 
-	vk::Pipeline Filler(uint32_t index) {
+	vk::Pipeline Filler(uint32_t index, bool compile) {
 		const float                      k = 1.0f + static_cast<float>(index) * 0.001f; // (each its own: one twice is one in memory)
 		const vk::SpecializationMapEntry entry {0, 0, sizeof(k)};
 		const vk::SpecializationInfo     constant {1, &entry, sizeof(k), &k};
@@ -317,11 +322,12 @@ private:
 		info.stage.pSpecializationInfo = &constant;
 		info.layout                    = m_layout;
 		info.basePipelineIndex         = -1;
-		return m_fillers.Make(index, info);
+		return m_fillers.Make(index, info, compile);
 	}
 
-	// `count` fillers made, all alive at once, then freed but the last: the driver has the room for them from then on.
-	void Fill(uint32_t count, const char* when) {
+	// `count` fillers made, all alive at once, then freed: the driver has the room for them from then on. (Seen over minutes, with none
+	// left alive and with most of the card's memory taken by others: it gives no block back.)
+	void Fill(uint32_t count, bool compile, const char* when) {
 		m_graphics.RefreshMemoryBudget();
 		const auto room = m_graphics.GetVideoMemoryRoom() >> 20u, ram = LocalPlatform::AvailablePhysicalMemory() >> 20u;
 		if (room < LeastRoom || (ram != 0 && ram < LeastRam)) {
@@ -337,14 +343,13 @@ private:
 		double                    longest = 0;
 		for (uint32_t index = 0; index < count && !g_stop.load(std::memory_order_relaxed); index++) {
 			const auto one      = Clock::now();
-			const auto pipeline = Filler(index);
-			if (!pipeline) break; // (no memory: what there is stays)
+			const auto pipeline = Filler(index, compile);
+			if (!pipeline) break; // (no memory, or none that is known: what there is counts)
 			longest = std::max(longest, Ms(Clock::now() - one));
 			fillers.push_back(pipeline);
 		}
 		const auto made  = Clock::now();
 		const auto after = m_graphics.DriverVideoMemory();
-		if (!fillers.empty()) std::swap(m_kept, fillers.back());
 		for (const auto pipeline: fillers) m_graphics.device.destroyPipeline(pipeline, nullptr);
 		std::printf("Shader reserve: %s %zu fillers (%zu kept from before) in %.0f ms (the longest %.1f), freed in %.1f; the driver's video "
 		            "memory %llu MiB before, %llu with them, %llu now; %llu flips so far, unix_ms=%lld\n",
@@ -372,11 +377,10 @@ private:
 	bool               m_whole  = false;
 	vk::ShaderModule   m_module = nullptr;
 	vk::PipelineLayout m_layout = nullptr;
-	vk::Pipeline       m_kept   = nullptr;
 	std::thread        m_thread;
 };
 
-std::unique_ptr<Reserve> g_reserve; // (Start's and Stop's: the main thread's)
+Reserve* g_reserve = nullptr; // (Start's and Stop's: the main thread's. No destructor of a static's runs it down, in whatever order they go)
 
 } // namespace
 
@@ -392,13 +396,13 @@ void Start(GraphicContext& graphics, const std::filesystem::path& file, const st
 	            WorldMiB);
 	std::fflush(stdout);
 	g_stop.store(false, std::memory_order_relaxed);
-	g_reserve = std::make_unique<Reserve>(graphics, static_cast<uint32_t>(mib), file, signature);
+	g_reserve = new Reserve(graphics, static_cast<uint32_t>(mib), file, signature);
 	g_running.store(true, std::memory_order_release);
 }
 
 void Stop() {
 	g_running.store(false, std::memory_order_relaxed);
-	g_reserve.reset();
+	delete std::exchange(g_reserve, nullptr);
 }
 
 void WorldLoads() noexcept {

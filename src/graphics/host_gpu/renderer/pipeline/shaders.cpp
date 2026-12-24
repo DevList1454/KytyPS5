@@ -1034,8 +1034,10 @@ static vk::Result CreatePipelineHandle(GraphicContext& graphics, PipelineCache::
 		auto with              = info;
 		from.pNext             = with.pNext;
 		with.pNext             = &from;
+		const auto begun       = std::chrono::steady_clock::now();
 		const auto result      = create(nullptr, with);
 		if (result != vk::Result::eSuccess) pipeline.pipeline = nullptr;
+		else ShaderReserve::Made(begun);
 		return result;
 	};
 	PipelineBinaries::Key key;

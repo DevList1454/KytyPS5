@@ -15,8 +15,10 @@
 // leaves no copy in the driver's own cache, which kept 1 MiB of each of the others. Their binaries are kept packed (some 2 KiB each),
 // in memory for the next world and beside the driver cache for the next start: made of those, 60 take some 30 ms.
 //
-// Only with that driver and where the processor reaches all of the card's memory (Resizable BAR): both measured. Without it the
-// processor's window has 256 MiB, which such blocks would fill. Nothing of it runs in play.
+// Only with that driver, on a card of its own, and where the processor reaches all of the card's memory (Resizable BAR): so it was
+// measured. Without that the processor's window has 256 MiB, which such blocks would fill. Nothing of it runs in play. The change of
+// world is told by KYTY_HIDDEN_AHEAD's hook (loader/demonsSoulsSections.cpp): without that switch, or with a game it doesn't know, the
+// start's room is all there is.
 
 #include <chrono>
 #include <filesystem>
@@ -28,7 +30,8 @@ struct GraphicContext;
 
 namespace Libs::Graphics::ShaderReserve {
 
-// Once the device is there; Stop: before it goes, and before the pipeline cache does. `file`: where the fillers' binaries are kept (empty:
+// Once the device is there; Stop: before it goes, before the pipeline cache does, and before the process ends (a thread ended inside the
+// driver may hold its lock: Stop waits for the filler in the making, 40 ms at most). `file`: where the fillers' binaries are kept (empty:
 // nowhere), `signature`: the GPU's and driver's (PipelineBinaries::Signature).
 void Start(GraphicContext& graphics, const std::filesystem::path& file, const std::string& signature);
 void Stop();
@@ -37,7 +40,7 @@ void Stop();
 void WorldLoads() noexcept;
 
 // The driver made a pipeline of stored binaries, begun at `begun` (any thread): next to no work, so one that takes long waited. The log
-// says so, with the driver's memory, and the latter each hundred pipelines: whether a block came in play, and what fills them.
+// says so (the first 64), and the driver's memory each hundred pipelines: whether a block came in play, and what fills them.
 void Made(std::chrono::steady_clock::time_point begun) noexcept;
 
 } // namespace Libs::Graphics::ShaderReserve

@@ -205,7 +205,7 @@ struct GraphicContext {
 	// ballast; false where there are none.
 	[[nodiscard]] bool     QueryLocalVideoMemory(uint64_t* usage, uint64_t* budget) const;
 	// The video memory in use that isn't VMA's: the driver's own (pipelines, shader local memory, descriptors). 0 without
-	// Windows' figure. Cheap: no lock of VMA's. (NVIDIA's plain memory type counts too: LogVideoMemory tells it apart.)
+	// Windows' figure. Cheap: of VMA's locks its budget's alone, for a copy. (NVIDIA's plain memory type counts too: LogVideoMemory tells it apart.)
 	[[nodiscard]] uint64_t DriverVideoMemory() const;
 	// A log line on where the video memory goes (Windows' and VMA's figures): diagnostics.
 	void                   LogVideoMemory(const char* label) const;

@@ -5904,12 +5904,12 @@ void PipelineCache::ReportSession() {
 
 void PipelineCache::StopWarmup() {
 	m_warmup_stop.store(true, std::memory_order_relaxed);
+	ShaderReserve::Stop(); // (the window's close comes here too, and the process ends without this cache's destructor)
 	if (m_warmup_thread.joinable()) m_warmup_thread.join();
 }
 
 void PipelineCache::FinishCompileWorkers() {
 	StopWarmup();
-	ShaderReserve::Stop();
 	m_table_cache_saver = {}; // (stops and joins it)
 	ReportSession();
 	m_program_cache->named_plans.clear(); // (their programs are the prefetch's; the helper is gone by now, GpuResourceManager's)
@@ -6054,7 +6054,7 @@ PipelineCache::PipelineCache(GraphicContext& graphics)
 	InitializeDriverCache();
 	// Not in the static precompile: a shell that ran the game passes its KYTY_SHADER_WARMUP(_ONLY) on.
 #ifndef KYTY_STATIC_PRECOMPILE
-	{
+	if (const char* only = std::getenv("KYTY_SHADER_WARMUP_ONLY"); only == nullptr || std::string_view(only) != "1") { // (no game follows)
 		auto fillers = m_driver_cache_path; // (beside the driver cache; none: kept in memory alone)
 		if (!fillers.empty()) fillers.replace_extension(".reserve.bin");
 		ShaderReserve::Start(m_graphics, fillers, StoreSignature(m_graphics, m_graphics.device));
