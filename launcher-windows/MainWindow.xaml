@@ -23,11 +23,12 @@
                     <ColumnDefinition />
                 </Grid.ColumnDefinitions>
                 <DockPanel Grid.RowSpan="2" Margin="0,24">
-                    <!-- The name over who makes it and the version: one block, its two lines equally wide and level with the page's title
-                         and the line under that. (Georgia's own figures hang below the line: the 5 of PS5 stands on it.) -->
-                    <StackPanel DockPanel.Dock="Top" Margin="24,2,12,18">
+                    <!-- The name over who makes it and the version: one title, its two lines equally wide and level with the page's title
+                         and the line under that; in the titles' font and well above the menu, to be no part of it. (Georgia's own
+                         figures hang below the line: the 5 of PS5 stands on it.) -->
+                    <StackPanel DockPanel.Dock="Top" Margin="24,2,12,48">
                         <TextBlock x:Name="AppName" FontFamily="{StaticResource SerifFont}" FontSize="30" Foreground="White" Typography.NumeralStyle="Lining" />
-                        <TextBlock Margin="0,3,0,0" Foreground="{StaticResource TextDimBrush}"><Run x:Name="AppBy" Foreground="{StaticResource TextBrush}" /><Run Text="&#x2009;&#xB7;&#x2009;" Foreground="{StaticResource GoldBrush}" FontWeight="Bold" /><Run x:Name="AppVersion" /></TextBlock>
+                        <TextBlock Margin="0,6,0,0" FontFamily="{StaticResource SerifFont}" Foreground="{StaticResource TextDimBrush}" Typography.NumeralStyle="Lining"><Run x:Name="AppBy" /><Run Text="&#x200A;&#xB7;&#x200A;" Foreground="{StaticResource GoldBrush}" FontWeight="Bold" /><Run x:Name="AppVersion" /></TextBlock>
                     </StackPanel>
                     <ListBox x:Name="Nav" Style="{StaticResource NavList}" VerticalAlignment="Top" />
                 </DockPanel>
