@@ -1875,14 +1875,14 @@ void BufferCache::TouchBuffer(const Buffer& buffer) {
 	}
 }
 
-void BufferCache::DeleteBuffer(BufferId id) {
+void BufferCache::DeleteBuffer(BufferId id, bool joined) {
 	auto* buffer = m_slot_buffers.try_get(id);
 	if (buffer == nullptr || buffer->is_deleted) {
 		return;
 	}
 	std::erase(m_spilled, id);
 	Unregister(id);
-	if (buffer->Memory() != nullptr) buffer->Memory()->LetGo(m_scheduler.CommandSerial(), buffer->CpuAddress(), buffer->Size());
+	if (buffer->Memory() != nullptr && !joined) buffer->Memory()->LetGo(m_scheduler.CommandSerial(), buffer->CpuAddress(), buffer->Size());
 	// KYTY_READBACK_QUEUE: a copy on the transfer queue may still read it after the graphics timeline
 	// passes (it waits on that timeline only for the bytes' last writer). Freed then, its memory was
 	// in use again on GPUs short of VRAM (frequent GC): VK_ERROR_DEVICE_LOST.
@@ -3759,8 +3759,8 @@ BufferCache::OverlapResult BufferCache::ResolveOverlaps(uint64_t vaddr, uint64_t
 			return;
 		}
 		uint64_t base = 0, bytes = 0;
-		if (LibKernel::Memory::GuestPlacement(vaddr, &base, &bytes)) edge_right = base + bytes;
-		if (LibKernel::Memory::GuestPlacement(vaddr + size - 1, &base, &bytes)) edge_left = base;
+		if (LibKernel::Memory::GuestPlacement(vaddr, &base, &bytes)) edge_right = std::min(edge_right, base + bytes);
+		if (LibKernel::Memory::GuestPlacement(vaddr + size - 1, &base, &bytes)) edge_left = std::max(edge_left, base);
 	};
 	// A leap covers memory the game maps only (its run from the edge): over an unmapped gap it joined the buffers of
 	// pieces mapped apart into one that held the gaps in video memory too (1-1 after two world trips: a pool mapping 256
@@ -3891,14 +3891,16 @@ void BufferCache::JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumul
 	}
 	new_buffer.bda_read |= overlap.bda_read;
 	new_buffer.table_kept |= overlap.table_kept;
-	if (new_buffer.Memory() != nullptr && new_buffer.Memory() == overlap.Memory()) // (KYTY_BUFFER_PIECES: its bytes lie there already)
+	const bool there = new_buffer.Memory() != nullptr && new_buffer.Memory() == overlap.Memory();
+	if (there) { // (KYTY_BUFFER_PIECES: its bytes lie there already)
 		PieceJoin(new_buffer, overlap);
-	else
+	} else {
 		new_buffer.CopyFrom(m_scheduler.Current(), overlap, 0,
 		                    overlap.CpuAddress() - new_buffer.CpuAddress(), overlap.Size());
-	// The new owner holds these bytes only once the copy ran.
-	NoteGpuWrite(overlap.CpuAddress(), overlap.Size());
-	DeleteBuffer(overlap_id);
+		// The new owner holds these bytes only once the copy ran.
+		NoteGpuWrite(overlap.CpuAddress(), overlap.Size());
+	}
+	DeleteBuffer(overlap_id, there);
 }
 
 BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {

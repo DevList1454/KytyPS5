@@ -558,7 +558,8 @@ private:
 	void ChangeRegister(BufferId id);
 	// KYTY_TABLE_UPLOAD's use probe: the registration epochs over a range moved with no buffer changed.
 	void StampRegistration(uint64_t address, uint64_t size);
-	void DeleteBuffer(BufferId id);
+	// `joined`: into a buffer in the same memory (KYTY_BUFFER_PIECES), which answers for the bytes from here on.
+	void DeleteBuffer(BufferId id, bool joined = false);
 	// Deleted buffers a speculation's packet may still read (Spec::PacketsPassed), destroyed once it passed.
 	std::vector<std::pair<BufferId, Spec::PacketMarks>> m_retired;
 	void                                                EraseRetired();

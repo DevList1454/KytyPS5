@@ -38,12 +38,13 @@ inline constexpr vk::BufferUsageFlags ReadFlags =
 inline constexpr vk::BufferUsageFlags AllFlags =
     ReadFlags | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer;
 
-// KYTY_BUFFER_PIECES (buffer-pieces.h): the card's memory for a piece of guest memory the game mapped in one call. The game buffers
+// KYTY_BUFFER_PIECES (bufferPieces.cpp): the card's memory for a piece of guest memory the game mapped in one call. The game buffers
 // over the piece are bound into it, each at its own place; it goes with the last of them, once the GPU is done (~Buffer). The GPU
 // thread's, but for ~BufferMemory, on whichever thread destroys that last one.
 class BufferMemory {
 public:
-	// Null where the card has no room for it (then a buffer gets memory of its own, as without this).
+	// Null where the card has no room for it, or wants buffers placed otherwise than by 16 KiB (then a buffer gets memory of its own, as
+	// without this).
 	[[nodiscard]] static std::shared_ptr<BufferMemory> Make(GraphicContext& graphics, uint64_t cpu_address, vk::BufferUsageFlags flags,
 	                                                        uint64_t size);
 	~BufferMemory();

@@ -403,6 +403,8 @@ static vk::BufferCreateInfo GameBufferInfo(const GraphicContext& graphics, vk::B
 	return info;
 }
 
+static constexpr VkDeviceSize Placed = VkDeviceSize {16} << 10u;
+
 static vk::DeviceAddress AddressOf(const GraphicContext& graphics, vk::Buffer buffer) {
 	vk::BufferDeviceAddressInfo info {};
 	info.buffer = buffer;
@@ -423,6 +425,13 @@ std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint6
 	if (vmaCreateBuffer(graphics.allocator, &info, &allocation, &memory->m_whole, &memory->m_allocation, nullptr) != VK_SUCCESS) {
 		memory->m_whole      = VK_NULL_HANDLE;
 		memory->m_allocation = nullptr;
+		return nullptr;
+	}
+	// (Buffers lie in it by the guest's 16 KiB pages. No driver known wants more, or rounds a buffer's size up past that.)
+	VkMemoryRequirements needs {};
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferMemoryRequirements(static_cast<VkDevice>(graphics.device), memory->m_whole, &needs);
+	if (needs.alignment > Placed || needs.size != size) {
+		vmaDestroyBuffer(graphics.allocator, std::exchange(memory->m_whole, VK_NULL_HANDLE), std::exchange(memory->m_allocation, nullptr));
 		return nullptr;
 	}
 	memory->m_address = AddressOf(graphics, memory->m_whole);
@@ -451,7 +460,7 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t c
 	EXIT_NOT_IMPLEMENTED(VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateBuffer(native_device, &info, nullptr, &buffer) != VK_SUCCESS);
 	VkMemoryRequirements needs {};
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferMemoryRequirements(native_device, buffer, &needs);
-	EXIT_NOT_IMPLEMENTED(needs.alignment > (uint64_t {16} << 10u) || (offset & (needs.alignment - 1)) != 0 || needs.size > m_memory->Size() - offset);
+	EXIT_NOT_IMPLEMENTED(needs.alignment > Placed || (offset & (needs.alignment - 1)) != 0 || needs.size > m_memory->Size() - offset);
 	EXIT_NOT_IMPLEMENTED(vmaBindBufferMemory2(graphics.allocator, m_memory->m_allocation, offset, buffer, nullptr) != VK_SUCCESS);
 	m_buffer         = buffer;
 	m_device_address = AddressOf(graphics, m_buffer);

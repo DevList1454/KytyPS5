@@ -8,14 +8,15 @@
 // a card with 256 MiB blocks each second or third of them had the GPU thread fetch a block from the driver, 5 to 10 ms on AMD's Windows
 // driver, while another was given back; where blocks are 64 MiB (cards under 13 GiB) every one over 32 MiB was a fetch of its own.
 // - The memory comes with the piece's first buffer of 16 MiB and an eighth of it; every buffer made there after that is bound into it.
-//   A join takes no memory and copies nothing: the old bytes lie where the new buffer looks. Buffers made before keep their own
-//   memory until they are joined, and are copied then, once.
+//   Joined there, a buffer takes no memory and copies nothing: the old bytes lie where the new one looks. One that has its own memory
+//   (made before the piece's came, or over its edge, or where the card was short) is copied as before.
 // - The same bytes through two buffers one after the other are as through one buffer that was large enough from the start: the page
 //   states, the guest's barriers and the readbacks go by guest address. But the open command buffer may use them through the old one: a
 //   full barrier then. One joined hands on whether a copy was recorded into it there (Buffer::written_serial: uploads into it stay in
 //   order in that command buffer); after one let go in it over the same bytes they stay in order whatever it was.
-// - It costs the piece's size from the start, where the buffers would come to most of it, and saves holding a growing buffer twice.
-//   Not where the card is short: 256 MiB beside it must be free.
+// - It costs the piece's size from the start, where the buffers would come to a part of it (the largest one in three recorded walks: 27, 50
+//   and 70 of 120 MiB), and saves holding a growing buffer twice: in all 109 MiB less to 138 more. Not where the card is short: 256 MiB
+//   beside it must be free, and the caches not come by it to where they let go of everything unused (m_critical_gc_memory).
 // - The room a growing buffer gets stops at the piece's edge. A buffer reaching past it all the same (a request over two pieces) gets
 //   its own memory, as without this.
 
@@ -40,7 +41,7 @@ namespace {
 constexpr uint64_t Least    = uint64_t {16} << 20u;  // a piece, and the buffer its memory comes with
 constexpr uint64_t Most     = uint64_t {256} << 20u; // a piece
 constexpr uint64_t Headroom = uint64_t {256} << 20u; // free on the card beside it (as BufferCache::MoveSpilledBufferBack leaves)
-constexpr uint64_t Looked   = uint64_t {4} << 20u;   // of each join compared at 2, from its end
+constexpr uint64_t Looked   = uint64_t {4} << 20u;   // of each join compared at 2, from its end (so the place is shown, not the order)
 
 int64_t Mode() {
 	static auto& mode = LiveSwitch::FindBase("buffer_pieces");
@@ -78,7 +79,8 @@ std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t 
 	if (size < std::max(Least, piece.size / 8)) return nullptr;
 	const auto start = std::chrono::steady_clock::now();
 	auto       memory =
-	    m_retire_pressure || (m_graphics.CanReportMemoryUsage() && m_graphics.GetVideoMemoryRoom() < piece.size + Headroom)
+	    m_retire_pressure || (m_graphics.CanReportMemoryUsage() && (m_graphics.GetVideoMemoryRoom() < piece.size + Headroom ||
+	                                                                m_graphics.GetDeviceMemoryUsage() + piece.size > m_critical_gc_memory))
 	              ? nullptr
 	              : BufferMemory::Make(m_graphics, it->first, AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress, piece.size);
 	const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
