@@ -348,7 +348,8 @@ inline void Profile(uint64_t id, double seconds, const char* path, bool process,
 inline void Measure(uint64_t id, double seconds, const char* label) {
 	// What is slow to read comes first at the window's start and last at its end, and what a frame moves next to the clock:
 	// the first look for a thread's name goes through every thread of the PC (30 to 100 ms), and with the flips read before
-	// it a first window counted the frames of that look too, 5 to 12 of them (KytyPS5 v3 S413, S414).
+	// it a first window counted the frames of that look too, 3 to 12 of them at 120 fps (KytyPS5 v3 S413, S414).
+	(void)NamedThreadsCpuSeconds("Kyty.Ahead"), (void)NamedThreadsCpuSeconds("Kyty.Record"); // (both looked up before either is read)
 	const double ahead0  = NamedThreadsCpuSeconds("Kyty.Ahead");
 	const double record0 = NamedThreadsCpuSeconds("Kyty.Record");
 	const double render0 = g_render_known ? ThreadCpuSeconds(g_render_thread) : 0;
