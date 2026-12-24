@@ -53,6 +53,12 @@ void Counted(int64_t ns) noexcept;
 // whatever locks the thread has in its hand, some tens of microseconds to the log's pipe.
 void Asked(int64_t ns, int64_t away, const char* what, uint32_t holder) noexcept;
 
+// At 2: a thread has asked for such a lock for `ns`, HolderAt or longer, and `holder` had it when it looked last: that thread's stack taken, and
+// whether it is on a processor, in a line of their own ("Lock holder"). One look a 5 ms, whoever asks: many ask at once. The lines of a wait
+// alone said who, not what it did: one of the game's threads had it some 5 ms each time, four times in one launch (KytyPS5 v3 S415).
+constexpr std::chrono::nanoseconds HolderAt {1'000'000};
+void Holder(uint32_t holder, int64_t ns) noexcept;
+
 // A shared mutex taken alone (a lock_guard), the wait for it told as Asked's.
 class Taken {
 public:

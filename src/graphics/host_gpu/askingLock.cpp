@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <utility>
 
 namespace Libs::Graphics {
 namespace {
@@ -20,6 +21,7 @@ struct Wait {
 	Clock::time_point counted {}, told {}; // (so far)
 	Clock::duration   away {};             // the longest at one time without the processor it gave away, since it was told last
 	uint32_t          holder = 0;          // who had the lock when it looked last, by the thread's number
+	bool              looked = false;      // (KYTY_WAIT_LOG=2: at the holder, once a wait)
 
 	void Begin(Clock::time_point now) { *this = {now, now, {}, 0}; }
 	// The lock looks free: counted; and told, once as much has come together that a line is due. (Another thread may be quicker,
@@ -45,6 +47,7 @@ void TrackingSpinLock::AskOn(uint32_t spins) const noexcept {
 	YieldCpu();
 	const auto now = Clock::now();
 	wait.away      = std::max(wait.away, now - from);
+	if (now - wait.told >= WaitLog::HolderAt && !std::exchange(wait.looked, true)) WaitLog::Holder(wait.holder, (now - wait.told).count());
 	if (!m_lock.test(std::memory_order_relaxed)) wait.Free(now, TextureCacheLock::Is(this) ? "the texture cache's lock" : "a memory region's lock");
 }
 

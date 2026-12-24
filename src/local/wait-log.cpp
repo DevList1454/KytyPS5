@@ -335,6 +335,31 @@ void Asked(int64_t ns, int64_t away, const char* what, uint32_t holder) noexcept
 	std::fflush(stdout);
 }
 
+void Holder(uint32_t holder, int64_t ns) noexcept {
+#if defined(_WIN32)
+	if (Mode() < 2 || holder == 0 || holder == LocalPlatform::ThreadId()) return;
+	static std::atomic<int64_t> last {0};
+	const int64_t               now  = Clock::now().time_since_epoch().count();
+	int64_t                     then = last.load(std::memory_order_relaxed);
+	static Lines                lines {"the locks' holders", 400};
+	if (now - then < 5'000'000 || !last.compare_exchange_strong(then, now, std::memory_order_relaxed) || !lines.Room()) return;
+	const uint64_t thread = LocalPlatform::OpenThreadForSampling(holder);
+	if (thread == 0) return;
+	const uint64_t cycles = LocalPlatform::ThreadCycles(thread), tsc = __rdtsc();
+	while (__rdtsc() - tsc < 200'000) _mm_pause(); // (some 50 us)
+	const bool runs = (LocalPlatform::ThreadCycles(thread) - cycles) * 4 > __rdtsc() - tsc;
+	Place      place;
+	const bool got = LocalPlatform::SampleThread(thread, 0, 0, place.stack.data(), place.stack.size());
+	LocalPlatform::CloseThreadForSampling(thread);
+	std::printf("[tsc %llu] Lock holder: thread %u, %.1f ms into a wait of thread %u for it, %s, at%s, unix_ms=%lld\n", static_cast<unsigned long long>(__rdtsc()),
+	            holder, static_cast<double>(ns) / 1e6, LocalPlatform::ThreadId(), runs ? "on a processor" : "on none", got ? Said(place).c_str() : " (not seen)",
+	            static_cast<long long>(UnixMs()));
+	std::fflush(stdout);
+#else
+	(void)holder, (void)ns;
+#endif
+}
+
 void Taken::Wait(const char* what) {
 	const auto begin = Clock::now();
 	m_mutex.lock();
