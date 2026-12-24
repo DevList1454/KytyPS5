@@ -30,8 +30,6 @@
 #                                            the emulator)
 #   .\run-windows.ps1 -Fsr                   AMD FSR frame generation instead (2x, any GPU): AMD's FSR SDK 2.4 DLLs
 #                                            (FSR 4 on Radeon RX 9000) or amd_fidelityfx_vk.dll next to the emulator
-#   .\run-windows.ps1 -FsrDir <dir>          where those AMD DLLs are when none are next to the emulator (default: the
-#                                            launcher's "FSR SDK folder")
 #   .\run-windows.ps1 -Fps120                the game's frame rate up to 120 fps instead of 60 (a 120 Hz
 #                                            virtual vblank; movies, menus and loading screens keep 60)
 #   .\run-windows.ps1 -Vblank 240            another virtual vblank rate (default 60, the console's)
@@ -111,7 +109,6 @@ param(
 	[ValidateSet('', 'dlss', 'fsr')][string]$Upscaler = '',
 	[string]$StreamlineDir = '',
 	[switch]$Fsr,
-	[string]$FsrDir = '',
 	[string]$Affinity = '',
 	[string]$Gpu = '',
 	[switch]$ReserveCore,
@@ -404,12 +401,6 @@ if (!$StreamlineDir -and ($FrameGen -gt 0 -or $Upscaler -eq 'dlss') -and (Test-P
 	if ($chosen -and (Test-Path $chosen)) { $StreamlineDir = $chosen }
 }
 if ($StreamlineDir) { $environment['KYTY_STREAMLINE_DIR'] = $StreamlineDir }
-# Without -FsrDir, the FSR SDK folder chosen in the launcher, the same way (the emulator takes AMD's DLLs next to it first).
-if (!$FsrDir -and ($Fsr -or $Upscaler -eq 'fsr') -and (Test-Path "$PSScriptRoot\launcher-settings.json")) {
-	$chosen = try { [string](Get-Content "$PSScriptRoot\launcher-settings.json" -Raw | ConvertFrom-Json).fsr_dir } catch { '' }
-	if ($chosen -and (Test-Path -LiteralPath $chosen)) { $FsrDir = $chosen }
-}
-if ($FsrDir) { $environment['KYTY_FSR_DIR'] = $FsrDir }
 # -Set KEY=VALUE overrides a switch of the config; KEY= drops it. Several: -Set A=1,B=2 (a comma
 # starts a new pair only before KEY=, so values such as 1,2,3,6,7 stay whole).
 foreach ($pair in ($Set | ForEach-Object { $_ -split ',(?=[A-Za-z_][A-Za-z0-9_]*=)' })) {
