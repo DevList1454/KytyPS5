@@ -531,8 +531,10 @@ private:
 	// Views of one allocation in shapes neither holds (a texture pool sampled as 256 layers of 11 levels and as 1649
 	// layers of one: another layer pitch), both only sampled: images of their own side by side (GuestTexture), where an
 	// image for one freed the other's (a draw sampling both re-uploaded GBs per pass, 10-11). Their count: a write
-	// binding at an address with some frees the others there (FreeGuestAliases), which would go stale.
-	uint64_t                  m_guest_aliases = 0;
+	// binding at an address with some frees the others there (FreeGuestAliases), which would go stale. (`m_alias_places`: a bit
+	// for each such address, by its 64 KiB: one word says of nearly every write binding that there is none.)
+	uint64_t                  m_guest_aliases = 0, m_alias_places = 0;
+	[[nodiscard]] static uint64_t AliasPlace(uint64_t address) { return uint64_t {1} << (address >> 16u & 63u); }
 	bool                      m_alias_insert  = false;
 	[[nodiscard]] static bool GuestTexture(const Image& image);
 	[[nodiscard]] static bool GuestTextureRequest(BindingType type, const ImageInfo& info);
@@ -541,7 +543,7 @@ private:
 	// (KYTY_FLAT_VOLUMES, flatVolumes.cpp) The small 2D textures shown as volumes: the T#'s words, the memory, the texture's own
 	// image and the copy's, and the resolution epoch at which nothing but textures the game made stood over that memory.
 	struct FlatVolume {
-		std::array<uint32_t, 5> words {};
+		std::array<uint32_t, 8> words {};
 		uint64_t                address = 0, size = 0, epoch = 0;
 		ImageId                 flat, copy;
 	};
@@ -551,6 +553,7 @@ private:
 	static bool                 ShowsFlatVolume(const ShaderRecompiler::IR::DescriptorValue& image);
 	[[nodiscard]] bool          FlatVolumeHolds(FlatVolume& entry);
 	void                        KeepFlatVolumes();
+	[[nodiscard]] OverlapResult OverlapOf(const ImageInfo& requested, BindingType binding, ImageId cached_id, ImageId merged_id);
 	[[nodiscard]] OverlapResult BesideFlatVolume(const ImageInfo& requested, BindingType binding, ImageId cached_id, ImageId merged_id);
 	void                      ParkImage(ImageId id);
 	[[nodiscard]] ImageId     TakeParkedImage(const ImageInfo& info);

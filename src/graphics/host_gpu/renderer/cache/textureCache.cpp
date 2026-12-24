@@ -1129,6 +1129,7 @@ bool TextureCache::GuestTextureRequest(BindingType type, const ImageInfo& info) 
 
 void TextureCache::NoteGuestAlias(const ImageInfo& requested, Image& kept) {
 	++m_guest_aliases;
+	m_alias_places |= AliasPlace(requested.data.address) | AliasPlace(kept.info.data.address);
 	kept.guest_alias = true;
 	m_alias_insert   = true; // (FindImage marks the image it inserts)
 	static std::atomic<uint32_t> reports {0};
@@ -1148,6 +1149,7 @@ void TextureCache::NoteGuestAlias(const ImageInfo& requested, Image& kept) {
 // read from the guest's bytes).
 void TextureCache::FreeGuestAliases(ImageId written) {
 	const auto                address = m_slot_images[written].info.data.address;
+	if ((m_alias_places & AliasPlace(address)) == 0) return;
 	ImagePageTable::PageRange pages {};
 	if (!ImagePageTable::TryGetPageRange(address, 1, pages)) return;
 	ImageIds others;
@@ -1976,8 +1978,6 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 	    current_frame - std::min(current_frame, cached.frame_accessed_last) > NumFramesBeforeRemoval;
 
 	if (requested.data.address == cached.info.data.address) {
-		if ((requested.type == Prospero::ImageType::kFlatVolume) != (cached.info.type == Prospero::ImageType::kFlatVolume))
-			return BesideFlatVolume(requested, binding, cached_id, merged_id);
 		const uint32_t requested_block = requested.bytes_per_block * requested.samples;
 		const uint32_t cached_block    = cached.info.bytes_per_block * cached.info.samples;
 		if (requested.BlockExtent() != cached.info.BlockExtent() ||
@@ -4395,7 +4395,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format, bool may_fai
 				view_mip                = -1;
 				view_layer              = -1;
 				const auto& merged_info = result ? m_slot_images[result].info : desc.info;
-				const auto  overlap     = ResolveOverlap(merged_info, desc.type, candidate, result);
+				const auto  overlap     = OverlapOf(merged_info, desc.type, candidate, result);
 				if (overlap.image) {
 					result     = overlap.image;
 					view_mip   = overlap.mip;
@@ -5003,6 +5003,11 @@ void TextureCache::CommitGpuWrite(Image& image, bool keep_partial) {
 	Spec::NoteGpuWrite(image.info.data.address, image.info.data.size);
 }
 
+// (A copy shown as a volume, alone over its memory, doesn't stand for it: a clear kept in it alone would go with it.)
+static vk::Format OwnFormat(const ImageInfo& info) {
+	return info.type == Prospero::ImageType::kFlatVolume ? vk::Format::eUndefined : info.pixel_format;
+}
+
 bool TextureCache::ClearImageFromBuffer(CommandBuffer& command, uint64_t address, uint64_t size,
                                         uint32_t packed_clear) {
 	if (command.IsInvalid() || !GuestRange {address, size}.Valid()) {
@@ -5046,7 +5051,7 @@ bool TextureCache::ClearImageFromBuffer(CommandBuffer& command, uint64_t address
 	auto&          image = m_slot_images[selected];
 	vk::ClearValue clear {};
 	if (aspect == vk::ImageAspectFlagBits::eColor) {
-		if (!DecodeFilledColorClear(image.info.pixel_format, packed_clear, clear.color)) {
+		if (!DecodeFilledColorClear(OwnFormat(image.info), packed_clear, clear.color)) { // (else the fill goes to the buffer)
 			return false;
 		}
 	} else {

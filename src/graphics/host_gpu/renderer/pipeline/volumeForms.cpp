@@ -93,7 +93,9 @@ Words Of(std::span<const uint32_t> words, const ShaderRecompiler::IR::ShaderInfo
 	for (size_t index = 0; index < std::min<size_t>(info.images.size(), 64); index++)
 		if (info.images[index].max_array_index == ImageResource::LevelZeroVolume) volumes |= uint64_t {1} << index;
 	LocalShaderWarmup::Record record;
-	return volumes != 0 && Read(words, record) ? Deep(record, volumes) : Words {};
+	// (Fewer in the translation: one that stands for no image of its own went, and the numbers don't fit.)
+	return volumes != 0 && Read(words, record) && record.specialization.images.size() == info.images.size() ? Deep(record, volumes)
+	                                                                                                         : Words {};
 }
 
 } // namespace Libs::Graphics::VolumeForms

@@ -53,10 +53,16 @@ std::atomic<uint64_t> g_image_state_epoch {1};
 	return kyty_local_image_barrier_dedupe.load(std::memory_order_relaxed) != 0;
 }
 
+// What an image is on the card: a small texture's copy shown as a volume is one (KYTY_FLAT_VOLUMES). (Asked before the functions that
+// tell the types apart, which keep their PGO profiles.)
+[[nodiscard]] Prospero::ImageType CardType(const ImageInfo& info) {
+	return info.type == Prospero::ImageType::kFlatVolume ? Prospero::ImageType::kColor3D : info.type;
+}
+[[nodiscard]] bool CardVolume(const ImageInfo& info) { return CardType(info) == Prospero::ImageType::kColor3D; }
+
 [[nodiscard]] vk::ImageType HostImageType(Prospero::ImageType type) {
 	switch (type) {
 		case Prospero::ImageType::kColor1D: return vk::ImageType::e1D;
-		case Prospero::ImageType::kFlatVolume:
 		case Prospero::ImageType::kColor3D: return vk::ImageType::e3D;
 		case Prospero::ImageType::kColor2D: return vk::ImageType::e2D;
 		default: EXIT("non-base image type: %u\n", static_cast<uint32_t>(type));
@@ -73,7 +79,7 @@ std::atomic<uint64_t> g_image_state_epoch {1};
 			flags |= vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
 		}
 	}
-	if (info.IsVolume() || info.type == Prospero::ImageType::kFlatVolume) {
+	if (CardVolume(info)) {
 		flags |= vk::ImageCreateFlagBits::e2DArrayCompatible;
 	}
 	return flags;
@@ -999,6 +1005,19 @@ void Image::CopyMip(Image& source, uint32_t mip, uint32_t layer) {
 
 namespace ImageOps {
 
+// The type whose shape an image must have: a copy shown as a volume has a 2D texture's of one level and layer.
+static Prospero::ImageType ShapeOf(const ImageInfo& info) {
+	if (info.type != Prospero::ImageType::kFlatVolume) return info.type;
+	if (info.resources.levels != 1 || info.resources.layers != 1 || info.samples != 1) EXIT("invalid flat volume shape\n");
+	return Prospero::ImageType::kColor2D;
+}
+
+bool Supported(GraphicContext& graphics, const ImageInfo& info) {
+	return graphics.GetImageFormatProperties(info.pixel_format, HostImageType(CardType(info)), vk::ImageTiling::eOptimal,
+	                                         ImageUsageFlags(graphics, info), ImageCreateFlags(graphics, info),
+	                                         nullptr) == vk::Result::eSuccess;
+}
+
 void Validate(const ImageInfo& info) {
 	ValidateOptionalRange(info.data, "data");
 	ValidateOptionalRange(info.stencil, "stencil");
@@ -1026,7 +1045,7 @@ void Validate(const ImageInfo& info) {
 		EXIT("invalid image geometry or format\n");
 	}
 
-	switch (info.type) {
+	switch (ShapeOf(info)) {
 		case Prospero::ImageType::kColor1D:
 			if (info.extent.height != 1 || info.extent.depth != 1) {
 				EXIT("invalid 1D image shape\n");
@@ -1040,11 +1059,6 @@ void Validate(const ImageInfo& info) {
 		case Prospero::ImageType::kColor2D:
 			if (info.extent.depth != 1) {
 				EXIT("invalid 2D image shape\n");
-			}
-			break;
-		case Prospero::ImageType::kFlatVolume:
-			if (info.extent.depth != 1 || info.resources.levels != 1 || info.resources.layers != 1 || info.samples != 1) {
-				EXIT("invalid flat volume shape\n");
 			}
 			break;
 		default: EXIT("non-base image type: %u\n", static_cast<uint32_t>(info.type));
@@ -1108,7 +1122,7 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 
 	vk::ImageCreateInfo create {};
 	create.flags         = ImageCreateFlags(graphics, info);
-	create.imageType     = HostImageType(info.type);
+	create.imageType     = HostImageType(CardType(info));
 	create.extent        = info.extent;
 	create.mipLevels     = info.resources.levels;
 	create.arrayLayers   = info.IsVolume() ? 1u : info.resources.layers;

@@ -533,6 +533,8 @@ public:
 namespace ImageOps {
 
 void                                 Validate(const ImageInfo& info);
+// Whether the GPU makes images of `info`'s type and format, with the use every image here is made for.
+[[nodiscard]] bool                   Supported(GraphicContext& graphics, const ImageInfo& info);
 // How an image of `info` is made (Image::Image), for one made outside the texture cache.
 [[nodiscard]] vk::ImageCreateInfo    TextureCreateInfo(GraphicContext& graphics, const ImageInfo& info);
 [[nodiscard]] Prospero::BufferFormat RenderTargetTransferFormat(uint32_t bytes_per_element);

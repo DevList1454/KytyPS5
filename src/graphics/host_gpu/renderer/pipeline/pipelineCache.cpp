@@ -2741,7 +2741,7 @@ struct PipelineCache::ProgramCache {
 			std::vector<RecordedInput> inputs(PrefetchPieces() ? count : 0u);
 			for (uint32_t n = 0; n < count && !p.stop.load(std::memory_order_relaxed); ++n) {
 				const uint32_t i = n < of_release ? own + n : n - of_release;
-				if (i >= own && std::ranges::binary_search(held, RecordDigest(recorded[i]))) continue; // (the warmup's)
+				if (std::ranges::binary_search(held, RecordDigest(recorded[i]))) continue; // (the warmup's)
 				LocalShaderWarmup::Record record;
 				LocalShaderWarmup::Reader reader {recorded[i]};
 				if (!LocalShaderWarmup::Visit(reader, record) || !LocalShaderWarmup::ValidKey(record)) continue;
