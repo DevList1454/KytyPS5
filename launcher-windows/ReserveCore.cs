@@ -4,7 +4,7 @@ using System.IO;
 
 namespace KytyLauncher {
 
-// The Experimental page's core reservation: off by default. The weave keeps a processor core for the render thread,
+// The Emulation page's core reservation: off by default. The weave keeps a processor core for the render thread,
 // which keeps the emulator's own threads off it; kyty_core_reserve.exe (tools/core-reserve) keeps every other program
 // and Windows' own threads off it too, by moving the core into a CPU partition while the game runs. Only a program
 // with administrator rights may do that, so Play passes run-windows.ps1 -ReserveCore, which starts the helper with
@@ -30,14 +30,14 @@ static class ReserveCore {
 		return keepsCore ? Gate.Available : Gate.NoCore;
 	}
 
-	// The text under the switch: what it does, or why it is not offered here.
+	// Why it is not offered here, or null: it is.
 	public static string Description(Gate gate) {
 		switch (gate) {
 			case Gate.Windows: return Strings.T("reserve.windows");
 			case Gate.Missing: return Strings.T("reserve.missing");
 			case Gate.NeedsWeave: return Strings.T("reserve.needsWeave");
 			case Gate.NoCore: return Strings.T("reserve.noCore");
-			default: return Strings.T("reserve.desc");
+			default: return null;
 		}
 	}
 

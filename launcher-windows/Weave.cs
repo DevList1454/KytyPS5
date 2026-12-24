@@ -3,14 +3,14 @@ using System;
 
 namespace KytyLauncher {
 
-// The Experimental page's weave: on by default, as the emulator's own (KYTY_WEAVE), and offered only where the emulator
+// The Emulation page's weave (Parallel translation): on by default, as the emulator's own (KYTY_WEAVE), and offered only where the emulator
 // would not stand it down. The gate is the emulator's own, applied as it applies it at its start (src/local/weave.cpp
 // ApplyStartGates), to the variables as the game will see them. It sits beside parallel translation (Mode4.cs): the
-// emulator runs one of the two at a time, mode 4 first, so the page turns the other off when one is turned on. With the
-// switch on Play sends nothing and the emulator weaves by default; off, Play sends KYTY_WEAVE=0; with mode 4 sent, or
+// emulator runs one of the two at a time, mode 4 first, so the page offers them as one choice. With the
+// weave chosen Play sends nothing and the emulator weaves by default; off, Play sends KYTY_WEAVE=0; with mode 4 sent, or
 // where it is not offered, nothing (the emulator stands it down itself).
 static class Weave {
-	// The memory the weave takes beyond mode 0, in MB, shown next to the switch (docs/PORTABLE-README.md's KYTY_WEAVE=0
+	// The memory the weave takes beyond mode 0, in MB, shown in the setting's note (docs/PORTABLE-README.md's KYTY_WEAVE=0
 	// row says the same): the weave's private memory over mode 0's, same settings, at the same tour stops (12 stops,
 // the six worlds twice: 548 MB).
 	public const string ExtraMemoryMb = "550";
@@ -45,7 +45,7 @@ static class Weave {
 	// empty: not set); mode4: mode 4's gate on the same variables; performanceCpus and logicalCpus: what the launcher
 	// counted (0: not known).
 	// - Mode 4: KYTY_SPECULATE=4 where mode 4 would run (its own gate first, as there) stands the weave down. The page's own
-	//   mode 4 switch is not this: the two switches turn each other off, and Play sends one.
+	//   mode 4 is not this: it offers one of the two, and Play sends one.
 	// - KYTY_WEAVE=0 in the variables: off whatever the switch (named as a switch the options turn off).
 	// - CPU: KYTY_WEAVE_WORKERS 1 to 8 lifts it (the emulator refuses more); else the performance cores' logical CPUs
 	//   (every logical CPU where the classes are not known), less 8, are the workers, and under 2 it stands down.
@@ -79,13 +79,13 @@ static class Weave {
 		return verdict;
 	}
 
-	// The text under the switch: what it does, or why it is not offered here.
+	// Why it is not offered here, or null: it is.
 	public static string Description(Verdict verdict) {
 		switch (verdict.Gate) {
 			case Gate.Mode4: return Strings.T("weave.mode4");
 			case Gate.FewCores: return Strings.F("weave.fewCores", CpusNeeded, verdict.Cpus);
 			case Gate.Needs: return Strings.F("weave.needs", verdict.Needs);
-			default: return Strings.F("weave.desc", ExtraMemoryMb);
+			default: return null;
 		}
 	}
 

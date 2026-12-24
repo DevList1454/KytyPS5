@@ -15,6 +15,8 @@
     <ProjectTypeGuids>{60dc8134-eba5-43b8-bcc9-bb4bc16c2548};{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}</ProjectTypeGuids>
     <WarningLevel>4</WarningLevel>
     <LangVersion>7.3</LangVersion>
+    <!-- (x64, as the emulator it starts; the project's platform name stays AnyCPU, so build.cmd needs no /p:Platform.) -->
+    <PlatformTarget>x64</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>launcher.ico</ApplicationIcon>
@@ -27,6 +29,8 @@
     <IntermediateOutputPath>..\_Build\launcher-obj\</IntermediateOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- tests/Test-LauncherWindow.ps1 builds the window's own tests in; no release does. -->
+    <DefineConstants Condition=" '$(LauncherTests)' == 'true' ">LAUNCHER_TESTS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
@@ -66,6 +70,15 @@
     <Compile Include="CheatsWindow.xaml.cs">
       <DependentUpon>CheatsWindow.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Scene.cs" />
+    <Compile Include="PlayPage.cs" />
+    <Compile Include="SettingsPage.cs" />
+    <Compile Include="Navigation.cs" />
+    <Compile Include="Gamepad.cs" />
+    <Compile Include="Notice.cs" />
+    <Compile Include="Ui.cs" />
+    <Compile Include="Catalog.cs" />
+    <Compile Include="..\tests\LauncherWindowTests.cs" Condition=" '$(LauncherTests)' == 'true' " />
     <Compile Include="Settings.cs" />
     <Compile Include="KeyboardPrompts.cs" />
     <Compile Include="KeyboardLayout.cs" />
@@ -92,10 +105,10 @@
     <Compile Include="SkipIntro.cs" />
     <Compile Include="ReserveCore.cs" />
     <Compile Include="Strings.cs" />
+    <Compile Include="Texts.cs" />
     <Compile Include="FolderPicker.cs" />
     <Compile Include="AssemblyInfo.cs" />
     <None Include="app.manifest" />
-    <Resource Include="launcher.ico" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <UsingTask TaskName="KeyboardPromptsGunzip" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">

@@ -116,7 +116,7 @@ static class LauncherMode4Tests {
 
 			// The text: what it does with the memory figure, or why it is not offered, in English and Chinese, the Chinese
 			// its own (T falls back to English for a key Chinese lacks).
-			var keys    = new[] { "mode4", "mode4.desc", "mode4.lowRam", "mode4.fewCores", "summary.mode4", "experimental.translation" };
+			var keys    = new[] { "glance.mode4", "mode4.lowRam", "mode4.fewCores", "translation", "translation.mem" };
 			Strings.Language = UiLanguage.English;
 			var english = keys.ToDictionary(k => k, k => Strings.T(k));
 			foreach (var key in keys) Check(english[key] != key, "English: " + key + " missing");
@@ -125,8 +125,8 @@ static class LauncherMode4Tests {
 				Check(Strings.T(key) != english[key] && Strings.T(key) != key, "Chinese: " + key + " is not its own");
 			foreach (var language in new[] { UiLanguage.English, UiLanguage.Chinese }) {
 				Strings.Language = language;
-				var desc = Mode4.Description(Gate(32 * GiB, 16));
-				Check(desc.Contains(Mode4.ExtraMemoryGb + " GB") && desc.Contains("KYTY_SPECULATE=4"), language + ": desc");
+				Check(Mode4.Description(Gate(32 * GiB, 16)) == null, language + ": a reason where it is offered");
+				Check(Strings.F("translation.mem", Weave.ExtraMemoryMb, Mode4.ExtraMemoryGb).Contains(Mode4.ExtraMemoryGb + " GB"), language + ": its memory");
 				Check(Mode4.Description(Gate(16 * GiB, 16)).Contains("28 GB"), language + ": lowRam");
 				var cores = Mode4.Description(Gate(32 * GiB, 6));
 				Check(cores.Contains("9") && cores.Contains("6"), language + ": fewCores");

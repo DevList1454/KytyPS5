@@ -5,12 +5,12 @@ using System.Text.RegularExpressions;
 
 namespace KytyLauncher {
 
-// The Experimental page's parallel translation (KYTY_SPECULATE=4, mode 4): off by default, and offered only where the
+// The Emulation page's mode 4 (Parallel translation, KYTY_SPECULATE=4): off by default, and offered only where the
 // emulator would not stand it down. The gate is the emulator's own, applied as it applies it at its start
 // (src/local/speculation-ram-gate.h, src/local/performance-switches.h), to the variables as the game will see them. With
 // the switch off the launcher sends nothing, and the emulator runs as without it.
 static class Mode4 {
-	// The memory mode 4 takes beyond mode 0, in GB, shown next to the switch (docs/PORTABLE-README.md's KYTY_SPECULATE=4
+	// The memory mode 4 takes beyond mode 0, in GB, shown in the setting's note (docs/PORTABLE-README.md's KYTY_SPECULATE=4
 	// row says the same): mode 4's private memory over mode 0's, same settings, at the same tour stops, with the
 	// speculation states kept without the constant RAM (2.19 GB).
 	public const string ExtraMemoryGb = "2.2";
@@ -101,12 +101,12 @@ static class Mode4 {
 		return verdict;
 	}
 
-	// The text under the switch: what it does, or why it is not offered here.
+	// Why it is not offered here, or null: it is.
 	public static string Description(Verdict verdict) {
 		switch (verdict.Gate) {
 			case Gate.LowRam: return Strings.F("mode4.lowRam", verdict.RamGib);
 			case Gate.FewCores: return Strings.F("mode4.fewCores", verdict.CpusNeeded, verdict.Cpus);
-			default: return Strings.F("mode4.desc", ExtraMemoryGb);
+			default: return null;
 		}
 	}
 

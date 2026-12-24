@@ -19,6 +19,11 @@ partial class CheatsWindow : Window {
 
 	CheatsWindow() {
 		InitializeComponent();
+		Ui.FollowKeys(this);
+		var area = SystemParameters.WorkArea;
+		Height = Math.Min(Height, area.Height - 16);
+		Width = Math.Min(Width, area.Width - 16);
+		SourceInitialized += (s, e) => Native.DarkTitle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
 	}
 
 	static string ReadText(string file) {
@@ -68,12 +73,12 @@ partial class CheatsWindow : Window {
 			before = ReadText(file);
 			data = Parse(before);
 		} catch (Exception e) {
-			MessageBox.Show(owner, Strings.F("cheats.unreadable", file, e.Message), Strings.T("cheats"), MessageBoxButton.OK, MessageBoxImage.Warning);
+			Notice.Show(owner, Strings.F("cheats.unreadable", file, e.Message));
 			return;
 		}
 		var mods = Mods(data);
 		if (mods.Length == 0) {
-			MessageBox.Show(owner, Strings.F("cheats.empty", file), Strings.T("cheats"), MessageBoxButton.OK, MessageBoxImage.Information);
+			Notice.Show(owner, Strings.F("cheats.empty", file));
 			return;
 		}
 		var window = new CheatsWindow { Owner = owner };
@@ -84,7 +89,7 @@ partial class CheatsWindow : Window {
 		window.Ok.Content = Strings.T("ok");
 		window.Cancel.Content = Strings.T("cancel");
 		foreach (var mod in mods) {
-			var box = new CheckBox { Content = Field(mod, "name"), IsChecked = Enabled(mod), Margin = new Thickness(0, 5, 0, 5) };
+			var box = new CheckBox { Content = new TextBlock { Text = Field(mod, "name"), TextWrapping = TextWrapping.Wrap }, IsChecked = Enabled(mod), Margin = new Thickness(0, 5, 0, 5) };
 			var description = Field(mod, "description");
 			box.GotFocus += (s, e) => window.Description.Text = description;
 			box.MouseEnter += (s, e) => window.Description.Text = description;
@@ -97,7 +102,7 @@ partial class CheatsWindow : Window {
 		if (window.ShowDialog() != true) return;
 		var wanted = window.boxes.Select(b => b.IsChecked == true).ToArray();
 		var result = Save(file, before, wanted);
-		if (result != null) MessageBox.Show(owner, Strings.T(result), Strings.T("cheats"), MessageBoxButton.OK, MessageBoxImage.Warning);
+		if (result != null) Notice.Show(owner, Strings.T(result));
 	}
 
 	// The flags written; null, or what went wrong (the file left as it was, or put back from its backup).

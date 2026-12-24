@@ -140,7 +140,7 @@ static class LauncherWeaveTests {
 
 			// The text: what it does with the memory figure, or why it is not offered, in English and Chinese, the Chinese
 			// its own (T falls back to English for a key Chinese lacks).
-			var keys    = new[] { "weave", "weave.desc", "weave.mode4", "weave.fewCores", "weave.needs", "summary.weaveOff",
+			var keys    = new[] { "translation", "translation.m", "translation.mem", "weave.mode4", "weave.fewCores", "weave.needs",
 			                      "reserve.noCore" };
 			Strings.Language = UiLanguage.English;
 			var english = keys.ToDictionary(k => k, k => Strings.T(k));
@@ -150,8 +150,8 @@ static class LauncherWeaveTests {
 				Check(Strings.T(key) != english[key] && Strings.T(key) != key, "Chinese: " + key + " is not its own");
 			foreach (var language in new[] { UiLanguage.English, UiLanguage.Chinese }) {
 				Strings.Language = language;
-				var desc = Weave.Description(Gate(16 * GiB, 16, 32));
-				Check(desc.Contains(Weave.ExtraMemoryMb + " MB") && desc.Contains("KYTY_WEAVE=0"), language + ": desc");
+				Check(Weave.Description(Gate(16 * GiB, 16, 32)) == null, language + ": a reason where it is offered");
+				Check(Strings.F("translation.mem", Weave.ExtraMemoryMb, Mode4.ExtraMemoryGb).Contains(Weave.ExtraMemoryMb + " MB"), language + ": its memory");
 				Check(Weave.Description(Gate(32 * GiB, 16, 32, "KYTY_SPECULATE", "4")).Contains("KYTY_SPECULATE=4"), language + ": mode4");
 				var cores = Weave.Description(Gate(16 * GiB, 6, 32));
 				Check(cores.Contains("10") && cores.Contains("6"), language + ": fewCores");

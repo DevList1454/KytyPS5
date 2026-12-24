@@ -22,9 +22,24 @@ sealed class LauncherContext {
 	public readonly ulong RamBytes;
 	public readonly int PerformanceCpus;  // the logical CPUs on the performance cores (mode 4's check), or 0
 	public readonly int DisplayHeight;    // the primary display's height in pixels (Game output: Automatic), or 0
-	public readonly bool FsrAvailable;    // AMD's signed FSR runtime next to the emulator (FSR frame generation)
+	public FsrFiles Fsr { get; private set; } // AMD's signed FSR runtime: next to the emulator, else the chosen folder's
+	public bool FsrAvailable { get { return Fsr.FrameGeneration; } } // (FSR frame generation)
+	// FSR 4 is offered beside FSR 3: with an AMD card, or one that is not known, so that a card's unfamiliar name hides it
+	// from nobody. (On an NVIDIA RTX PC the row holds DLSS and FSR 3.)
+	public readonly bool OffersFsr4;
 	public string Streamline { get; private set; } // NVIDIA's signed Streamline runtime folder, or null
 	public bool FrameGenAvailable { get { return Streamline != null && RtxGpu; } }
+	// The release, from the file version (AssemblyInfo.cs: its date, 2026.12.21.0 for v20261221).
+	public static string Version {
+		get {
+			var version = (AssemblyFileVersionAttribute)Attribute.GetCustomAttribute(Assembly.GetExecutingAssembly(), typeof(AssemblyFileVersionAttribute));
+			var parts = version == null ? new string[0] : version.Version.Split('.');
+			return parts.Length < 3 ? "" : "v" + parts[0] + parts[1].PadLeft(2, '0') + parts[2].PadLeft(2, '0');
+		}
+	}
+	// (Tests, --simulate: another PC than this one, by words: "rtx", "gtx", "amd", "streamline", "fsr3" (AMD's older DLL),
+	// "fsr4", "ecores", "lowram", "fewcores"; "" this PC. With --dry-run and --screenshot only.)
+	public static string Simulate = "";
 
 	// (Tests, tests/LauncherMode4Tests.cs: these settings, memory and performance cores, nothing else found.)
 	internal LauncherContext(string root, Settings settings, ulong ramBytes, int performanceCpus) {
@@ -34,6 +49,8 @@ sealed class LauncherContext {
 		Gpus = new List<GpuInfo>();
 		RamBytes = ramBytes;
 		PerformanceCpus = performanceCpus;
+		Fsr = FsrFiles.None;
+		OffersFsr4 = true;
 	}
 
 	public LauncherContext() {
@@ -44,7 +61,7 @@ sealed class LauncherContext {
 			.FirstOrDefault(File.Exists);
 		Settings = new Settings(Path.Combine(Root, "launcher-settings.json"));
 		var saved = Settings.Str("ui_language");
-		Strings.Language = saved == "zh" ? UiLanguage.Chinese : saved == "en" ? UiLanguage.English : Strings.SystemLanguage();
+		Strings.Language = Strings.Named(saved);
 		EfficiencyMask = Native.EfficiencyMask();
 		Gpus = GpuInfo.All();
 		RtxGpu = Gpus.Any(g => g.Name.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0 && HasWord(g.Name, "RTX"));
@@ -53,12 +70,28 @@ sealed class LauncherContext {
 		PerformanceCpus = Native.PerformanceLogicalCpus();
 		DisplayHeight = Native.DisplayHeight();
 		Streamline = ResolveStreamline();
-		// AMD's runtime next to the emulator, signed by AMD: FSR SDK 2's loader with its frame generation DLL (FSR 4 frame
-		// generation on RX 9000 cards, FSR 3.1 on others), or FidelityFX SDK 1.1.4's amd_fidelityfx_vk.dll (FSR 3.1).
-		var folder = Path.GetDirectoryName(EmulatorExe) ?? Root;
-		Func<string, bool> amd = name => Signature.SignedBy(Path.Combine(folder, name), "Advanced Micro Devices");
-		FsrAvailable = (amd("amd_fidelityfx_loader_vk.dll") && amd("amd_fidelityfx_framegeneration_vk.dll")) ||
-		               amd("amd_fidelityfx_vk.dll");
+		Fsr = ResolveFsr();
+		if (Simulate.Length != 0) {
+			var words = Simulate.Split(',');
+			Func<string, bool> has = word => words.Contains(word);
+			RtxGpu = has("rtx");
+			AmdGpu = has("amd");
+			Gpus = new List<GpuInfo> { new GpuInfo { Name = has("rtx") ? "NVIDIA GeForce RTX 4070" : has("gtx") ? "NVIDIA GeForce GTX 1080 Ti" : "AMD Radeon RX 9070 XT",
+				Memory = (ulong)(has("rtx") ? 12 : has("gtx") ? 11 : 16) << 30 } };
+			if (has("twogpus")) Gpus.Add(new GpuInfo { Name = "AMD Radeon(TM) Graphics", Memory = 1UL << 29 });
+			Streamline = has("streamline") ? "C:\\streamline" : null;
+			Fsr = has("fsr4") ? new FsrFiles { Folder = "C:\\fsr", Runtime = true, FrameGeneration = true }
+			      : has("fsr3") ? new FsrFiles { Folder = "C:\\fsr", FrameGeneration = true } : FsrFiles.None;
+			EfficiencyMask = has("ecores") ? 0xFF0000 : 0;
+			RamBytes = (ulong)(has("lowram") ? 16 : 32) << 30;
+			PerformanceCpus = has("fewcores") ? 8 : 16;
+		}
+		OffersFsr4 = !RtxGpu && (AmdGpu || !Gpus.Any(g => HasMaker(g.Name)));
+	}
+
+	// (NVIDIA's and Intel's cards: AMD's FSR 4 does not run on them.)
+	static bool HasMaker(string name) {
+		return new[] { "NVIDIA", "GeForce", "Intel" }.Any(maker => name.IndexOf(maker, StringComparison.OrdinalIgnoreCase) >= 0);
 	}
 
 	// The launcher sits next to run-windows.ps1 in a package; in the source tree it is built to _Build\launcher.
@@ -110,6 +143,25 @@ sealed class LauncherContext {
 		return null;
 	}
 
+	// AMD's FSR runtime, by the emulator's own order (frame-gen.cpp FsrLoadRuntime): its DLLs next to the emulator first,
+	// then the folder chosen in the launcher; FSR SDK 2's loader before the older amd_fidelityfx_vk.dll.
+	FsrFiles ResolveFsr() {
+		var own = FsrFiles.In(Path.GetDirectoryName(EmulatorExe) ?? Root);
+		var dir = Settings.Str("fsr_dir");
+		if (own.Runtime || dir.Length == 0) return own;
+		var chosen = FsrFiles.Find(dir);
+		chosen.Chosen = true;
+		return chosen.Runtime || !own.FrameGeneration ? (chosen.Runtime || chosen.FrameGeneration ? chosen : own) : own;
+	}
+
+	public bool UseFsrFolder(string dir) {
+		var found = FsrFiles.Find(dir);
+		if (!found.Runtime && !found.FrameGeneration) return false;
+		Settings.Set("fsr_dir", found.Folder);
+		Fsr = ResolveFsr();
+		return true;
+	}
+
 	public bool UseStreamlineFolder(string dir) {
 		var found = FindStreamline(dir);
 		if (found == null) return false;
@@ -127,7 +179,41 @@ sealed class LauncherContext {
 	}
 }
 
+// AMD's signed FSR DLLs in a folder. Runtime: FSR SDK 2's loader, which the emulator then takes for upscaling too (FSR 4 on
+// the Radeon cards AMD lists; not only with AMD's upscaler DLL beside it: docs/OPTISCALER.md's setup keeps that elsewhere).
+// FrameGeneration: with its frame generation DLL (FSR 4 on RX 9000 cards, FSR 3.1 on others), or FidelityFX SDK 1.1.4's
+// amd_fidelityfx_vk.dll (FSR 3.1).
+sealed class FsrFiles {
+	public string Folder = "";
+	public bool Runtime, FrameGeneration;
+	public bool Chosen; // the folder chosen in the launcher, not the emulator's own
+
+	public static FsrFiles None { get { return new FsrFiles(); } }
+
+	public static FsrFiles In(string folder) {
+		Func<string, bool> amd = name => Signature.SignedBy(Path.Combine(folder, name), "Advanced Micro Devices");
+		var loader = amd("amd_fidelityfx_loader_vk.dll");
+		var generation = loader && amd("amd_fidelityfx_framegeneration_vk.dll");
+		return new FsrFiles { Folder = folder, Runtime = loader, FrameGeneration = generation || amd("amd_fidelityfx_vk.dll") };
+	}
+
+	// `dir` itself, or AMD's signed files inside the unpacked SDK (also one folder further in, as Windows unpacks a zip).
+	public static FsrFiles Find(string dir) {
+		var folders = new List<string> { dir, Path.Combine(dir, "signedbin"), Path.Combine(dir, "Kits", "FidelityFX", "signedbin") };
+		try {
+			folders.AddRange(Directory.GetDirectories(dir).Take(64).Select(inner => Path.Combine(inner, "Kits", "FidelityFX", "signedbin")));
+		} catch (Exception) {
+		}
+		foreach (var folder in folders) {
+			var files = In(folder);
+			if (files.Runtime || files.FrameGeneration) return files;
+		}
+		return None;
+	}
+}
+
 sealed class GpuInfo {
+	public string Driver = ""; // its driver's version, and AMD's name for it
 	public string Name;
 	public ulong Memory; // bytes of its own video memory, 0 when unknown
 
@@ -153,7 +239,9 @@ sealed class GpuInfo {
 								else if (d is byte[] && ((byte[])d).Length >= 4) memory = BitConverter.ToUInt32((byte[])d, 0);
 							}
 							if (list.Any(g => g.Name == desc)) continue;
-							list.Add(new GpuInfo { Name = desc, Memory = memory });
+							var driver = adapter.GetValue("DriverVersion") as string ?? "";
+							var named = adapter.GetValue("RadeonSoftwareVersion") as string;
+							list.Add(new GpuInfo { Name = desc, Memory = memory, Driver = string.IsNullOrEmpty(named) ? driver : named + " (" + driver + ")" });
 						}
 					} catch (Exception) {
 						// (Keys without access, such as "Properties".)
@@ -237,6 +325,27 @@ static class Signature {
 }
 
 static class Native {
+	[DllImport("dwmapi.dll")]
+	static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+	// A dark title bar over the dark window (Windows 10 version 2004 on; nothing on an older one).
+	public static void DarkTitle(IntPtr window) {
+		var on = 1;
+		try {
+			DwmSetWindowAttribute(window, 20, ref on, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+		} catch (Exception) {
+		}
+	}
+
+	public static string ProcessorName() {
+		try {
+			using (var key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
+				return ((key == null ? null : key.GetValue("ProcessorNameString") as string) ?? "?").Trim();
+		} catch (Exception) {
+			return "?";
+		}
+	}
+
 	[StructLayout(LayoutKind.Sequential)]
 	struct MemoryStatus {
 		public uint dwLength;

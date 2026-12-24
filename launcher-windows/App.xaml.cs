@@ -15,19 +15,32 @@ namespace KytyLauncher {
 // For tests:
 //   --dry-run <file>       the play, precompile and hints commands the current settings make, written to <file>
 //   --screenshot <folder>  each page rendered to <folder>\<page>.png, then exit
-//   --lang en|zh           the window's language for this run (the saved choice otherwise)
-//   --no-art               (with --screenshot) no game art in the banner
-//   --demo-path <text>     (with --screenshot) the game path box shows <text> (pictures for the release notes)
+//   --size <w>x<h>         (with --screenshot) the window's size inside, 1280x800 otherwise
+//   --simulate <words>     (with either) another PC than this one: LauncherContext.Simulate
+//   --lang en|zh|ru        the window's language for this run (the saved choice otherwise)
+//   --no-art               (with --screenshot) no game art behind the window
 public partial class App : Application {
 	protected override void OnStartup(StartupEventArgs e) {
 		base.OnStartup(e);
 		string dryRun = null, screenshots = null, lang = null;
+		var size = new Size(1280, 800);
 		for (int i = 0; i + 1 < e.Args.Length; i++) {
 			if (e.Args[i] == "--dry-run") dryRun = e.Args[++i];
 			else if (e.Args[i] == "--screenshot") screenshots = e.Args[++i];
 			else if (e.Args[i] == "--lang") lang = e.Args[++i];
-			else if (e.Args[i] == "--demo-path") KytyLauncher.MainWindow.ScreenshotPath = e.Args[++i];
+			else if (e.Args[i] == "--simulate") LauncherContext.Simulate = e.Args[++i];
+			else if (e.Args[i] == "--size") {
+				var sides = e.Args[++i].Split('x');
+				size = new Size(int.Parse(sides[0]), int.Parse(sides[1]));
+			}
 		}
+		if (dryRun == null && screenshots == null) LauncherContext.Simulate = "";
+#if LAUNCHER_TESTS
+		if (e.Args.Length > 1 && e.Args[0] == "--test") {
+			Shutdown(LauncherWindowTests.Run(e.Args));
+			return;
+		}
+#endif
 		KytyLauncher.MainWindow.ScreenshotNoArt = Array.IndexOf(e.Args, "--no-art") >= 0;
 		var context = new LauncherContext();
 		var refocus = Array.IndexOf(e.Args, "--refocus");
@@ -36,7 +49,7 @@ public partial class App : Application {
 			Refocus(e.Args[refocus + 1], e.Args[refocus + 2], e.Args[refocus + 3], context);
 			return;
 		}
-		if (lang != null) Strings.Language = lang == "zh" ? UiLanguage.Chinese : lang == "ru" ? UiLanguage.Russian : UiLanguage.English;
+		if (lang != null) Strings.Language = Strings.Named(lang);
 		if (dryRun != null) {
 			var text = new StringBuilder();
 			var commands = new Commands(context);
@@ -91,8 +104,8 @@ public partial class App : Application {
 		var window = new MainWindow(context);
 		base.MainWindow = window;
 		if (screenshots != null) {
-			window.SaveScreenshots(screenshots);
-			new KeyboardControlsWindow(context.Settings).SaveScreenshot(Path.Combine(screenshots, "8-keyboard-controls.png"));
+			window.SaveScreenshots(screenshots, size);
+			new KeyboardControlsWindow(context.Settings).SaveScreenshot(Path.Combine(screenshots, "keyboard-controls.png"));
 			Shutdown(0);
 			return;
 		}

@@ -43,7 +43,7 @@ sealed class Commands {
 		var sets = ExtraOptions().Where(option => IsSet(option.Key) && option.Value != null).Select(option => option.Value).ToList();
 		return name => Mode4.FromSetOptions(sets, name) ?? Environment.GetEnvironmentVariable(name);
 	}
-	// The Experimental page's parallel translation: on, and offered on this PC (gated here, at Play: the saved choice
+	// Mode 4 (the Emulation page's Parallel translation): on, and offered on this PC (gated here, at Play: the saved choice
 	// stays as it was where it is not offered).
 	public bool Mode4On { get { return Mode4.Set(S.Bool("mode4"), Mode4Verdict) != null; } }
 	// The weave's gate (Weave.Check) on the same variables, mode 4's gate among them.
@@ -53,8 +53,8 @@ sealed class Commands {
 			                   GameVariables());
 		}
 	}
-	// The Experimental page's weave: on, offered on this PC, and no mode 4 sent (the emulator runs one of the two, mode 4
-	// first; the page keeps one on, and this keeps a settings file with both on to what the emulator would run).
+	// The weave (the same setting): on, offered on this PC, and no mode 4 sent (the emulator runs one of the two, mode 4
+	// first; the page offers one choice, and this keeps a settings file with both on to what the emulator would run).
 	public bool WeaveOn { get { return Weave.On(S.Bool("weave"), WeaveVerdict, Mode4On); } }
 	// The weave keeps a core for its render thread (src/local/local-platform.cpp RenderCoreChoice): KYTY_RENDER_CORE set
 	// to a CPU or auto; or unset with no KYTY_RENDER_CPUS, which run-windows.ps1 sets itself on a CPU with efficiency cores
@@ -67,7 +67,7 @@ sealed class Commands {
 			return string.IsNullOrEmpty(variables("KYTY_RENDER_CPUS")) && context.EfficiencyMask == 0;
 		}
 	}
-	// The Experimental page's core reservation (ReserveCore.cs): its gate, with the weave as Play would send it; and on
+	// The Emulation page's core reservation (ReserveCore.cs): its gate, with the weave as Play would send it; and on
 	// and offered, when Play starts its helper before the game.
 	public ReserveCore.Gate ReserveGate {
 		get { return ReserveCore.Check(WeaveOn, KeepsCore, ReserveCore.Helper(context.EmulatorExe)); }
@@ -77,8 +77,12 @@ sealed class Commands {
 	// switch is offered), and Play's pair for it.
 	public string SkipIntroSetElsewhere { get { return SkipIntro.SetElsewhere(GameVariables()); } }
 	public string SkipIntroSet { get { return SkipIntro.Set(S.Bool("skip_intro"), SkipIntroSetElsewhere); } }
-	// FSR 3 upscaling, built into the emulator: any graphics card.
+	// AMD's FSR upscaling: FSR 3 built into the emulator, any graphics card, or AMD's runtime where the emulator finds it
+	// (FSR 4 on the Radeon cards AMD lists for it).
 	public bool FsrUpscaler { get { return S.Str("upscaler") == "fsr"; } }
+	// FSR 3 chosen on the Graphics page beside FSR 4: the built-in one, whatever runtime is there. Never set by itself, so
+	// settings saved before the choice existed start the game as they did.
+	public bool Fsr3Chosen { get { return S.Str("fsr_version") == "3"; } }
 
 	// The game window's height in pixels: in full screen the display's, else the chosen size's (a window larger than the
 	// display is shrunk by the emulator); 0 when unknown.
@@ -115,7 +119,7 @@ sealed class Commands {
 		var size = S.Str("resolution").Split('x');
 		var arguments = new List<string> { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Quote(Path.Combine(context.Root, "run-windows.ps1")) };
 		if (!direct) arguments.Add("-Prompt");
-		// (The core reservation, Experimental: run-windows.ps1 starts its helper with Windows' prompt before the game. Not
+		// (The core reservation: run-windows.ps1 starts its helper with Windows' prompt before the game. Not
 		// in a direct start, where nobody may be at the keyboard to answer it.)
 		if (ReserveOn && !direct) arguments.Add("-ReserveCore");
 		arguments.AddRange(new[] { "-Follow", "-Width", size[0], "-Height", size.Length > 1 ? size[1] : "1080", "-Language", Number(S.Int("language")) });
@@ -130,7 +134,7 @@ sealed class Commands {
 		}
 		if (wide && S.Bool("wide_bars")) arguments.Add("-AspectFit");
 		if (!S.Bool("redzone")) arguments.Add("-NoRedZone");
-		// (The 30 fps lock, Experimental: KYTY_FLIP_RATE=1 below, at 60 Hz: up to 120 fps it would be 60.)
+		// (The 30 fps lock: KYTY_FLIP_RATE=1 below, at 60 Hz: up to 120 fps it would be 60.)
 		if (S.Bool("fps120") && !S.Bool("fps30")) arguments.Add("-Fps120");
 		// Presents wait for the display's refresh (Vulkan FIFO): no tearing, and G-SYNC/FreeSync displays keep adapting.
 		if (S.Bool("vsync")) arguments.AddRange(new[] { "-PresentMode", "Fifo" });
@@ -162,8 +166,11 @@ sealed class Commands {
 		if (HdOutput) arguments.Add("-HdOutput");
 		else if (Output1440) arguments.AddRange(new[] { "-OutputHeight", "1440" });
 		if (context.FrameGenAvailable && ((!fsrOn && frameGen >= 2) || dlss)) arguments.AddRange(new[] { "-StreamlineDir", Quote(context.Streamline) });
+		// (AMD's runtime from the folder chosen in the launcher, only where none is next to the emulator.)
+		if (context.Fsr.Chosen && (fsrOn || (FsrUpscaler && !Fsr3Chosen))) arguments.AddRange(new[] { "-FsrDir", Quote(context.Fsr.Folder) });
 		AddGpu(arguments);
 		var sets = new List<string>();
+		if (FsrUpscaler && Fsr3Chosen) sets.Add("KYTY_FSR_RUNTIME=0");
 		// The emulator's panel at the top right of the game image: the frame rate and frame times, or with the GPU,
 		// processor and memory too (F8 in the game switches it).
 		var hud = S.Int("hud");

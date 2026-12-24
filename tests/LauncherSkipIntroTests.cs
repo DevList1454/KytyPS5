@@ -82,7 +82,7 @@ static class LauncherSkipIntroTests {
 
 			// The text, its own in each language (T falls back to English for a key a language lacks); the set line names
 			// the value that wins.
-			var keys = new[] { "skipintro", "skipintro.desc", "skipintro.set", "summary.skipIntro" };
+			var keys = new[] { "skipintro", "skipintro.desc", "skipintro.set", "skipintro.s" };
 			Strings.Language = UiLanguage.English;
 			var english = keys.ToDictionary(k => k, k => Strings.T(k));
 			foreach (var key in keys) Check(english[key] != key, "English: " + key + " missing");

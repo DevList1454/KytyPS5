@@ -25,15 +25,18 @@ sealed class KeyboardControlsWindow : Window {
 		this.settings = settings;
 		layout = KeyboardLayout.Read(settings, false);
 		Title = T("Keyboard and mouse controls", "键盘和鼠标控制", "Управление с клавиатуры и мыши");
-		Width = 820;
-		Height = 760;
-		MinWidth = 700;
-		MinHeight = 500;
+		var area = SystemParameters.WorkArea;
+		Width = Math.Min(980, area.Width - 16);
+		Height = Math.Min(860, area.Height - 16);
+		MinWidth = 760;
+		MinHeight = 420;
+		Ui.FollowKeys(this);
+		SourceInitialized += (s, e) => Native.DarkTitle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
 		WindowStartupLocation = WindowStartupLocation.CenterOwner;
 		Background = (Brush)Application.Current.FindResource("WindowBrush");
 		Foreground = (Brush)Application.Current.FindResource("TextBrush");
 		FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
-		FontSize = 14;
+		FontSize = 18;
 		var dock = new DockPanel { Margin = new Thickness(24) };
 		Content = dock;
 		var intro = new TextBlock { Text = T("Click an action, then press a key or mouse button. Assigning a single input that another action already uses swaps the two; a clash involving a combo is refused. F7 captures/releases the mouse in-game; F7, F8, F11 and Pause cannot be rebound. Hold one input and press another to bind both at once, such as Left Alt + Mouse:Left.", "点击动作后按键或鼠标按钮。若单个输入已用于其他动作，则交换两个动作的键位；涉及组合键的冲突会被拒绝。游戏内按 F7 捕获/释放鼠标；F7、F8、F11 和 Pause 不可重新绑定。按住一个输入再按下另一个，即可将两者一起绑定，例如 Left Alt + Mouse:Left。", "Нажмите на действие, затем нажмите клавишу или кнопку мыши. Если назначить ввод, который уже занят другим действием, они поменяются местами; конфликт с комбинацией отклоняется. F7 захватывает/отпускает мышь в игре; F7, F8, F11 и Pause переназначить нельзя. Удерживайте один ввод и нажмите другой, чтобы привязать оба сразу, например Left Alt + Mouse:Left."), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
@@ -46,7 +49,7 @@ sealed class KeyboardControlsWindow : Window {
 		footer.Children.Add(status);
 		var sens = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 10) };
 		sens.Children.Add(new TextBlock { Text = T("Mouse sensitivity (0.1–5; blank keeps existing): ", "鼠标灵敏度（0.1–5；留空沿用现有设置）：", "Чувствительность мыши (0.1–5; пусто — оставить текущую): "), VerticalAlignment = VerticalAlignment.Center });
-		sensitivity = new TextBox { Text = layout.Sensitivity, Width = 75, Padding = new Thickness(5) };
+		sensitivity = new TextBox { Text = layout.Sensitivity, Width = 90 };
 		sens.Children.Add(sensitivity);
 		footer.Children.Add(sens);
 		var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -61,7 +64,7 @@ sealed class KeyboardControlsWindow : Window {
 			var control = KeyboardLayout.Controls[i];
 			var row = new Grid { Margin = new Thickness(0, 2, 12, 2) };
 			row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-			row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+			row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
 			row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
 			row.Children.Add(new TextBlock { Text = (Strings.Language == UiLanguage.Russian ? RussianActions[i] : Strings.Language == UiLanguage.Chinese ? ChineseActions[i] : KeyboardLayout.Actions[i]) + " (" + control + ")", VerticalAlignment = VerticalAlignment.Center });
 			var button = new Button { Style = (Style)Application.Current.FindResource("FlatButton"), MinHeight = 34, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4), Content = layout.Bindings[control] };
@@ -86,7 +89,7 @@ sealed class KeyboardControlsWindow : Window {
 		catch (IOException error) { status.Text = error.Message + T(" You can repair it here or reset defaults.", "可在此修复或恢复默认设置。", " Можно исправить здесь вручную или вернуть раскладку по умолчанию."); }
 	}
 	Button ActionButton(string text, Action action) {
-		var b = new Button { Style = (Style)Application.Current.FindResource("FlatButton"), Content = text, Tag = "editor-command", Margin = new Thickness(4), Padding = new Thickness(10, 6, 10, 6) };
+		var b = new Button { Style = (Style)Application.Current.FindResource("FlatButton"), Content = text, Tag = "editor-command", Margin = new Thickness(10, 4, 0, 4), Padding = new Thickness(14, 6, 14, 6) };
 		b.Click += (s, e) => { capturing = null; action(); };
 		return b;
 	}

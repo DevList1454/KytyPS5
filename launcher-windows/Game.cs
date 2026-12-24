@@ -19,6 +19,15 @@ sealed class GameInfo {
 	public string Icon;      // sce_sys\icon0.png
 	public bool Found { get { return TitleId.Length != 0; } }
 	public string GameId { get { return TitleId + "_" + Version; } }
+	// "1.07" for 01.007.000.
+	public string ShortVersion {
+		get {
+			var parts = Version.Split('.');
+			int major, minor, patch = 0;
+			if (parts.Length < 2 || !int.TryParse(parts[0], out major) || !int.TryParse(parts[1], out minor) || parts.Length > 2 && !int.TryParse(parts[2], out patch)) return Version;
+			return major + "." + minor.ToString("00") + (patch == 0 ? "" : "." + patch);
+		}
+	}
 
 	public static GameInfo Read(string path, string tool, string root) {
 		var info = new GameInfo { Path = path ?? "" };
@@ -110,12 +119,16 @@ static class ShaderStore {
 		return Task.Run(() => Check(context, game));
 	}
 
+	// Whether there is a store at all (the files' names alone: at once).
+	public static bool Made(LauncherContext context, GameInfo game) {
+		// (.blobs: the store of a driver without pipeline binaries, each pipeline's own cache data; issue #290.)
+		return new[] { ".binaries", ".bin", ".blobs" }.Any(ext => File.Exists(Path.Combine(context.Root, "_PipelineCache", "static", game.GameId + ext)));
+	}
+
 	static StoreState Check(LauncherContext context, GameInfo game) {
 		if (!game.Found) return StoreState.Unknown;
 		var store = Path.Combine(context.Root, "_PipelineCache", "static");
-		// (.blobs: the store of a driver without pipeline binaries, each pipeline's own cache data; issue #290.)
-		var made = new[] { ".binaries", ".bin", ".blobs" }.Any(ext => File.Exists(Path.Combine(store, game.GameId + ext)));
-		if (!made) return StoreState.None;
+		if (!Made(context, game)) return StoreState.None;
 		var seedName = "seeds-" + game.GameId + ".seeds";
 		var seeds = new[] { Path.Combine(context.Root, seedName), Path.Combine(context.Root, "_Build", "static-precompile", seedName) }
 			.FirstOrDefault(File.Exists);
