@@ -106,6 +106,7 @@ void BufferCache::PieceGone(uint64_t vaddr, uint64_t size) {
 		if (from >= to || piece.gone.Contains(from, to - from)) continue;
 		const auto memory = piece.memory.lock();
 		if (memory == nullptr) continue;
+		if (memory->Users() != 0) LiveCounters::Add(LiveCounters::PieceCut);
 		piece.gone.Add(from, to - from);
 	}
 }
@@ -128,12 +129,14 @@ BufferCache::PieceRoom BufferCache::PieceThere(uint64_t vaddr, uint64_t size) co
 }
 
 BufferCache::PieceRoom BufferCache::PieceStretch(uint64_t vaddr, uint64_t size) const {
-	PieceRoom  none {.none = true};
+	PieceRoom  none {.why = LiveCounters::PieceNoArea};
 	const auto at = m_areas.upper_bound(vaddr);
 	if (at == m_areas.begin() || std::prev(at)->second <= vaddr) return none;
 	const auto [from, to] = *std::prev(at);
+	none.why              = LiveCounters::PieceOverEdge;
 	if (vaddr + size > to) return none;
 	if (m_resources == nullptr || m_resources->IsMapped(from, to - from)) return {from, to}; // (whole, as while the game uses it)
+	none.why = LiveCounters::PiecePartMapped;
 	RangeSet mapped;
 	m_resources->MappedRanges(from, to - from, mapped);
 	mapped.ForEach([&](uint64_t begin, uint64_t end) {
@@ -177,6 +180,7 @@ void BufferCache::PieceFrame(uint64_t tick) {
 		if (memory->Used() >= memory->Size() / 8) {
 			piece.seldom = 0;
 		} else if (piece.seldom < Seldom && ++piece.seldom == Seldom) {
+			LiveCounters::Add(LiveCounters::PieceSeldom);
 		}
 	}
 	static uint64_t told = 0, lines = 0; // (the GPU thread's; how much had no buffer over it at the last line)
@@ -192,13 +196,16 @@ std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t 
 	if (auto there = PieceThere(begin, size); there.memory != nullptr) return std::move(there.memory);
 	if (size < Least) return nullptr;
 	auto room = PieceStretch(begin, size);
-	if (!room.none) {
+	if (room.why == 0) {
 		for (const auto& piece: m_pieces) { // (one memory for the same bytes at a time: another once the older one is gone)
 			const auto from = std::max(piece.begin, room.begin), to = std::min(piece.end, room.end);
-			if (from < to && !piece.memory.expired() && !piece.gone.Contains(from, to - from)) room.none = true;
+			if (from < to && !piece.memory.expired() && !piece.gone.Contains(from, to - from)) room.why = LiveCounters::PieceOldLives;
 		}
 	}
-	if (room.none) return nullptr;
+	if (room.why != 0) {
+		LiveCounters::Add(static_cast<LiveCounters::Id>(room.why));
+		return nullptr;
+	}
 	const auto bytes = room.end - room.begin;
 	if (size < bytes / 8) return nullptr;
 	const auto start = std::chrono::steady_clock::now();

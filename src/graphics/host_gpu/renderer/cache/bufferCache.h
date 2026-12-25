@@ -532,11 +532,11 @@ private:
 	};
 	std::vector<Piece> m_pieces;
 	// Where a buffer over some bytes may lie: its piece's memory and how far that reaches round them, or the stretch a memory could be
-	// made for (`memory` null), or neither (`none`).
+	// made for (`memory` null), or neither (`why`, the counter for it).
 	struct PieceRoom {
 		uint64_t                      begin = 0, end = UINT64_MAX;
 		std::shared_ptr<BufferMemory> memory;
-		bool                          none = false;
+		uint32_t                      why = 0;
 	};
 	[[nodiscard]] PieceRoom PieceThere(uint64_t vaddr, uint64_t size) const;
 	[[nodiscard]] PieceRoom PieceStretch(uint64_t vaddr, uint64_t size) const;
