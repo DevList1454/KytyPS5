@@ -198,6 +198,9 @@ struct GraphicContext {
 	// The video memory heap's budget less its usage (VMA's figures, the largest device-local heap): what a new
 	// device-local allocation can take without going over the budget; 0 without the driver's figures.
 	[[nodiscard]] uint64_t GetVideoMemoryRoom() const;
+	// What the allocator may ask the driver for to place so many bytes of video memory: a whole block of its own, or for more than half
+	// of one these bytes alone.
+	[[nodiscard]] static uint64_t VideoMemoryTaken(uint64_t bytes) noexcept;
 	// The driver's usage figures read again (VMA otherwise refreshes them every 30 of its own allocations: memory
 	// the driver takes itself, such as pipelines, shows late).
 	void                   RefreshMemoryBudget();

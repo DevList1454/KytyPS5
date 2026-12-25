@@ -51,6 +51,8 @@ static const GraphicContext* g_report_context   = nullptr;
 static void RereadBudget() {
 	if (g_report_context != nullptr) const_cast<GraphicContext*>(g_report_context)->RefreshMemoryBudget();
 }
+// The size of the allocator's blocks.
+static uint64_t g_block = VMA_DEFAULT_LARGE_HEAP_BLOCK_SIZE;
 // Freed images kept for reuse (KYTY_IMAGE_POOL): at most 1 GiB, and a 16th of the GPU's memory budget.
 static uint64_t g_image_pool_limit = 1024ull << 20;
 static void WriteVmaReport(const char* path) {
@@ -105,13 +107,14 @@ bool GraphicContext::CreateAllocator() {
 		} else if (video != 0 && video < (uint64_t {13} << 30u)) {
 			info.preferredLargeHeapBlockSize = uint64_t {64} << 20u;
 		}
+		if (info.preferredLargeHeapBlockSize != 0) g_block = info.preferredLargeHeapBlockSize;
 	}
 
 	// (KYTY_SPARE_BLOCK: the call above, or the one that hands over a block kept ready.)
 	if (const auto ready = SpareBlock::Start({functions.vkAllocateMemory != nullptr ? functions.vkAllocateMemory : VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory,
 	                                                functions.vkFreeMemory != nullptr ? functions.vkFreeMemory : VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory, device},
 	                                               physical_device_memory_properties,
-	                                               info.preferredLargeHeapBlockSize != 0 ? info.preferredLargeHeapBlockSize : VMA_DEFAULT_LARGE_HEAP_BLOCK_SIZE, RereadBudget);
+	                                               g_block, RereadBudget);
 	    ready != nullptr) {
 		functions.vkAllocateMemory = ready;
 		functions.vkFreeMemory     = SpareBlock::FreeCall();
@@ -337,6 +340,10 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 		}
 	}
 	return usage - std::min(usage, simulation_ballast_bytes + spare);
+}
+
+uint64_t GraphicContext::VideoMemoryTaken(uint64_t bytes) noexcept {
+	return bytes > g_block / 2 ? bytes : g_block; // (VmaAllocator_T::AllocateMemoryOfType; for heaps over 1 GiB)
 }
 
 uint64_t GraphicContext::GetVideoMemoryRoom() const {

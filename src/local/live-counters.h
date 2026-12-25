@@ -676,7 +676,7 @@ enum Id : uint32_t {
 	PieceMemories,       // KYTY_BUFFER_PIECES: pieces of the game's memory given one memory of the card's
 	PieceMemoryBytes,    // ... their bytes
 	PieceMemoryUs,       // ... the GPU thread's time to make them, microseconds
-	PieceRefused,        // ... pieces not given one: no room on the card
+	PieceRefused,        // ... pieces not given one: no room on the card, or a driver whose buffers can't lie so
 	PieceBuffers,        // buffers bound into such a memory: none of their own asked for
 	PieceJoins,          // ... old ones joined into them where they lay
 	PieceJoinBytes,      // ... the bytes not copied for it
