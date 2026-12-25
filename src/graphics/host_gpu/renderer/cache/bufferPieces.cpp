@@ -19,6 +19,9 @@
 // - Bytes unmapped since the memory was made take no new buffer (Piece::gone); the rest goes on. So memory the game unmaps and maps
 //   again never comes to lie on bytes the GPU may still read for what stood there before. They get another memory with the next large
 //   buffer over them once no older one has bytes of that stretch that may still take one.
+// - A memory whose last buffer has gone takes no new one either: it goes as soon as the GPU is done. One whose buffers use less than an
+//   eighth of it for some seconds, less than it is made for, takes no small one: a few of those, each made while the last still lay
+//   there, would hold all of it for good. (A large one is bound into it as ever, and it is in use again.)
 // - The same bytes through two buffers one after the other are as through one buffer that was large enough from the start: the page
 //   states, the guest's barriers and the readbacks go by guest address. But the open command buffer may use them through the old one: a
 //   full barrier then. One joined hands on whether a copy was recorded into it there (Buffer::written_serial: uploads into it stay in
@@ -56,6 +59,7 @@ namespace {
 constexpr uint64_t Least    = uint64_t {16} << 20u;  // a piece, and the buffer its memory comes with
 constexpr uint64_t Most     = uint64_t {256} << 20u; // a piece
 constexpr uint64_t Headroom = uint64_t {256} << 20u; // free on the card beside it (as BufferCache::MoveSpilledBufferBack leaves)
+constexpr uint32_t Seldom   = 8;                     // looks in a row, 64 flips apart (some 6 s at 90 fps), at which hardly any of a piece was used
 constexpr uint64_t Looked   = uint64_t {4} << 20u;   // of each join compared at 2, from its end (so the place is shown, not the order)
 
 constexpr bool Fits(uint64_t bytes) {
@@ -108,9 +112,9 @@ void BufferCache::PieceGone(uint64_t vaddr, uint64_t size) {
 
 BufferCache::PieceRoom BufferCache::PieceThere(uint64_t vaddr, uint64_t size) const {
 	for (const auto& piece: m_pieces) {
-		if (vaddr < piece.begin || vaddr + size > piece.end) continue;
+		if (vaddr < piece.begin || vaddr + size > piece.end || (piece.seldom == Seldom && size < (piece.end - piece.begin) / 8)) continue;
 		auto memory = piece.memory.lock();
-		if (memory == nullptr) continue;
+		if (memory == nullptr || memory->Users() == 0) continue;
 		auto begin = piece.begin, end = piece.end;
 		bool there = true;
 		piece.gone.ForEach([&](uint64_t from, uint64_t to) {
@@ -162,6 +166,27 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 	return {room.begin, room.end};
 }
 
+void BufferCache::PieceFrame(uint64_t tick) {
+	constexpr uint64_t Look = 64, Report = 2048; // flips
+	if (tick % Look != 0 || m_pieces.empty()) return;
+	uint64_t held = 0, used = 0, count = 0;
+	for (auto& piece: m_pieces) {
+		const auto memory = piece.memory.lock();
+		if (memory == nullptr) continue;
+		held += memory->Size(), used += memory->Used(), count++;
+		if (memory->Used() >= memory->Size() / 8) {
+			piece.seldom = 0;
+		} else if (piece.seldom < Seldom && ++piece.seldom == Seldom) {
+		}
+	}
+	static uint64_t told = 0, lines = 0; // (the GPU thread's; how much had no buffer over it at the last line)
+	const uint64_t  idle = held - used;
+	if (tick % Report != 0 || (idle >> 24u) == (told >> 24u) || lines++ >= 400) return;
+	told = idle;
+	std::printf("Buffer pieces: %" PRIu64 " now, %" PRIu64 " MiB, buffers over %" PRIu64 " of them\n", count, held >> 20u, used >> 20u);
+	std::fflush(stdout);
+}
+
 std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t size) {
 	if (Mode() == 0) return nullptr;
 	if (auto there = PieceThere(begin, size); there.memory != nullptr) return std::move(there.memory);
@@ -194,8 +219,12 @@ std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t 
 	std::erase_if(m_pieces, [](const Piece& piece) { return piece.memory.expired(); });
 	m_pieces.push_back({room.begin, room.end, memory, {}});
 	if (static uint32_t lines = 0; lines++ < 200) { // (the GPU thread's)
-		std::printf("Buffer pieces: one memory of %" PRIu64 " MiB for the game's at 0x%" PRIx64 ", made in %.2f ms with a buffer of %.1f MiB, unix_ms=%lld\n",
-		            bytes >> 20u, room.begin, static_cast<double>(us) / 1000.0, static_cast<double>(size) / 1048576.0,
+		uint64_t held = 0, used = size; // (this first buffer: not made yet)
+		for (const auto& piece: m_pieces)
+			if (const auto one = piece.memory.lock()) held += one->Size(), used += one->Used();
+		std::printf("Buffer pieces: one memory of %" PRIu64 " MiB for the game's at 0x%" PRIx64 ", made in %.2f ms with a buffer of %.1f MiB; %zu now, %" PRIu64
+		            " MiB, buffers over %" PRIu64 ", unix_ms=%lld\n",
+		            bytes >> 20u, room.begin, static_cast<double>(us) / 1000.0, static_cast<double>(size) / 1048576.0, m_pieces.size(), held >> 20u, used >> 20u,
 		            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
 		std::fflush(stdout);
 	}

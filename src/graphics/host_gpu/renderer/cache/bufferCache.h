@@ -528,6 +528,7 @@ private:
 		uint64_t                    begin = 0, end = 0;
 		std::weak_ptr<BufferMemory> memory; // (held by its buffers)
 		RangeSet                    gone;
+		uint32_t                    seldom = 0; // looks in a row at which hardly any of it was used (PieceFrame)
 	};
 	std::vector<Piece> m_pieces;
 	// Where a buffer over some bytes may lie: its piece's memory and how far that reaches round them, or the stretch a memory could be
@@ -540,6 +541,8 @@ private:
 	[[nodiscard]] PieceRoom PieceThere(uint64_t vaddr, uint64_t size) const;
 	[[nodiscard]] PieceRoom PieceStretch(uint64_t vaddr, uint64_t size) const;
 	void                    PieceGone(uint64_t vaddr, uint64_t size);
+	// Each flip (RunGarbageCollector): now and then a look at how much of each piece its buffers use.
+	void PieceFrame(uint64_t tick);
 	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets
 	// (ResolveOverlaps) stays inside, else it would leave the piece's memory for a neighbour's first bytes. No piece yet: those of the
 	// stretch one could be made for, or none, 0 and UINT64_MAX; and in either case not into a piece beside it.

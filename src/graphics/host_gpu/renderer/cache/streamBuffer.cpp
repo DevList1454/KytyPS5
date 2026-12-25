@@ -483,6 +483,7 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t c
 	m_buffer         = buffer;
 	m_device_address = AddressOf(graphics, m_buffer);
 	EXIT_IF(m_device_address == 0);
+	m_memory->m_users++, m_memory->m_used += size;
 	LiveCounters::Add(LiveCounters::PieceBuffers);
 }
 

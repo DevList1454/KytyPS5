@@ -1883,7 +1883,7 @@ void BufferCache::DeleteBuffer(BufferId id, bool joined) {
 	}
 	std::erase(m_spilled, id);
 	Unregister(id);
-	if (buffer->Memory() != nullptr && !joined) buffer->Memory()->LetGo(m_scheduler.CommandSerial(), buffer->CpuAddress(), buffer->Size());
+	if (buffer->Memory() != nullptr) buffer->Memory()->Unused(joined, m_scheduler.CommandSerial(), buffer->CpuAddress(), buffer->Size());
 	// KYTY_READBACK_QUEUE: a copy on the transfer queue may still read it after the graphics timeline
 	// passes (it waits on that timeline only for the bytes' last writer). Freed then, its memory was
 	// in use again on GPUs short of VRAM (frequent GC): VK_ERROR_DEVICE_LOST.
@@ -5599,6 +5599,7 @@ void BufferCache::RunGarbageCollector(bool collect) {
 	TableUploadFrame(static_cast<uint32_t>(tick)); // (KYTY_TABLE_UPLOAD)
 	LightAheadFrame(tick); // (KYTY_LIGHT_AHEAD)
 	RetireStaleBuffers(tick);
+	PieceFrame(tick); // (KYTY_BUFFER_PIECES)
 	// The game buffers in system memory are looked at every 60 flips, collection or not (this game's frames all read
 	// guest memory through device addresses). At the end of a submission its command buffer still records
 	// (EndSubmission, before the flush).

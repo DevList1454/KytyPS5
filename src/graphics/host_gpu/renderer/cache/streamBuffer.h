@@ -62,6 +62,14 @@ public:
 		if (serial != m_let_go_serial) m_let_go.clear(), m_let_go_serial = serial;
 		m_let_go.emplace_back(address, size);
 	}
+	// One of its buffers is the cache's no more: `joined` into one over the same bytes, or let go.
+	void Unused(bool joined, uint64_t serial, uint64_t address, uint64_t size) {
+		m_users--, m_used -= size;
+		if (!joined) LetGo(serial, address, size);
+	}
+	// How many of its buffers the cache has. At 0 it goes once the GPU is done, and no new one is bound into it.
+	[[nodiscard]] uint32_t Users() const noexcept { return m_users; }
+	[[nodiscard]] uint64_t Used() const noexcept { return m_used; } // (their bytes)
 	[[nodiscard]] bool LetGoIn(uint64_t serial, uint64_t address, uint64_t size) const noexcept {
 		if (serial != m_let_go_serial) return false;
 		for (const auto& [begin, bytes]: m_let_go)
@@ -78,6 +86,8 @@ private:
 	VkBuffer          m_whole      = VK_NULL_HANDLE; // (over all of it: what the allocator made it for, and the device fault report's)
 	VmaAllocation     m_allocation = nullptr;
 	vk::DeviceAddress m_address    = 0;
+	uint32_t          m_users         = 0;
+	uint64_t          m_used          = 0;
 	uint64_t          m_let_go_serial = 0;
 	std::vector<std::pair<uint64_t, uint64_t>> m_let_go;
 };
