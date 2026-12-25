@@ -302,7 +302,7 @@ void BufferCache::BehindFrame() {
 	for (auto& one: m_behind) {
 		if (one.bytes == 0) continue;
 		if (auto* buffer = GetBufferIfLive(one.id); buffer != nullptr && buffer->past.exchange(0, std::memory_order_acq_rel) != 0) StampRegistration(one.edge, one.bytes);
-		if (!one.asked) one.bytes = 0, one.right = false;
+		if (!one.asked) one.bytes = one.span = 0, one.right = false;
 		one.asked = false;
 	}
 	BehindMask();
