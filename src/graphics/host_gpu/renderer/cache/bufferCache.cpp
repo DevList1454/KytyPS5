@@ -20,6 +20,7 @@
 #include "fresh-memory.h"
 #include "texture-offload.h"
 #include "weave.h"
+#include "spare-block.h"
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 #include "vulkan-recording.h"
 #endif
@@ -5287,8 +5288,10 @@ void BufferCache::RetireStaleBuffers(uint64_t tick) {
 	constexpr uint64_t StaleTicks          = 1800;
 	m_tick_clock.Begin(tick);
 	if (tick % 30 == 0) {
+		const auto held  = SpareBlock::Held(); // (KYTY_SPARE_BLOCK: given back before the caches need the room; read first, as in GetDeviceMemoryUsage)
 		uint64_t   video = 0, budget = 0;
 		const bool read  = m_graphics.QueryLocalVideoMemory(&video, &budget);
+		video -= std::min(video, held);
 		m_retire_pressure = read && video >= m_critical_gc_memory;
 		// (KYTY_TABLE_UPLOAD: no buffer made for the rule from a pressure reading until one under the trigger level,
 		// TableUploadFrame.)

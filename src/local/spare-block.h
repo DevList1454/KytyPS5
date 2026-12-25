@@ -7,8 +7,10 @@
 // The allocator (VMA) asks the driver for 256 MiB at a time, 64 on cards of less than 13 GiB, when a buffer or an image finds no room
 // in the blocks it has. On AMD's Windows driver that is 5 to 9 ms of the thread that asked: twice in the first 1.1 s after a new
 // player got control, frames of 17 ms between ones of 9 (KytyPS5 v3 S413), and ten times in eight walks through m02_01's hall.
-// - A thread of its own (asleep until a block was dear, then with a look every 250 ms, 25 while one is wanted) fetches a block just as the allocator last asked for one, 100 ms after anybody's last
-//   call for video memory. The allocator's next request of exactly that kind, by the GPU thread, gets it at once.
+// - A thread of its own fetches a block just as the allocator last asked for one, 100 ms after anybody's last call for video memory. The
+//   allocator's next request of exactly that kind, by the GPU thread, gets it at once. (It is woken by every call for memory, to have the
+//   driver's figure of what is in use read again 25 ms after it; once a block was dear it looks by itself every 250 ms, 25 while one is
+//   wanted.)
 // - The allocator keeps one empty block itself and gives a second back to the driver, 3 to 4 ms of the thread that freed it last; moments
 //   later the GPU thread needed one again: in 13 s of a walk at the Inner Ward six went back and six were fetched, once three in 13 ms,
 //   of which the one spare served one (KytyPS5 v3 S415). So a block given back that is of the very kind asked for last is kept, up to
