@@ -1,28 +1,43 @@
 // KYTY_BUFFER_PIECES (buffer_pieces, 1 with the weave, 0 without; `set` live; 2: compared): one memory of the card's for a piece of
-// guest memory the game mapped in one call, and the game buffers over it bound into that, each at its own place.
+// the game's memory, and the game buffers over it bound into that, each at its own place.
 //
 // A 16 KiB page has one buffer, so a buffer that meets another, or grows, is made anew over both (BufferCache::CreateBuffer), and each
-// had memory of its own: the old and the new at once, and a copy of all the old bytes. The game fills its arenas for a frame's data,
-// 120 MiB each and mapped in one call, piece by piece from several ends: in ten recorded walks through m02_01's hall 188 buffers of
-// 16 MiB and more were made anew, 8,074 MiB of memory asked for, 86 of them for bytes that weren't there before (KytyPS5 v3 S416). On
-// a card with 256 MiB blocks each second or third of them had the GPU thread fetch a block from the driver, 5 to 10 ms on AMD's Windows
-// driver, while another was given back; where blocks are 64 MiB (cards under 13 GiB) every one over 32 MiB was a fetch of its own.
-// - The memory comes with the piece's first buffer of 16 MiB and an eighth of it; every buffer made there after that is bound into it.
-//   Joined there, a buffer takes no memory and copies nothing: the old bytes lie where the new one looks. One that has its own memory
-//   (made before the piece's came, or over its edge, or where the card was short) is copied as before.
+// had memory of its own: the old and the new at once, and a copy of all the old bytes. The game fills its areas for a frame's data,
+// 120 MiB each, piece by piece from several ends: in ten recorded walks through m02_01's hall 188 buffers of 16 MiB and more were made
+// anew, 8,074 MiB of memory asked for, 86 of them for bytes that weren't there before (KytyPS5 v3 S416). On a card with 256 MiB blocks
+// each second or third of them had the GPU thread fetch a block from the driver, 5 to 10 ms on AMD's Windows driver, while another was
+// given back; where blocks are 64 MiB (cards under 13 GiB) every one over 32 MiB was a fetch of its own.
+// - What a piece is: the memory mapped in one stretch round the buffer, up to the edges of the game's area there (m_areas), 16 to 256
+//   MiB. An area is what the game reserved in one call: its page allocator reserves each block so, then maps it with whatever runs of
+//   pages are free, in one call in the first world, in 100 to 1,300 later. (KytyPS5 v3 S418: its code; of 504 areas its code made at
+//   the desk 468 had a reservation of their very size, the others were cut from a freed one still mapped, whose rest the piece then
+//   holds too.) Where no such area is known: what it mapped in one call.
+// - The memory comes with the piece's first buffer of 16 MiB and an eighth of it; every buffer CreateBuffer makes there after that is
+//   bound into it, but for what follows. Joined there, a buffer takes no memory and copies nothing: the old bytes lie where the new one
+//   looks. One that has its own memory (made before the piece's came, or over its edge, or where the card was short, or by another road:
+//   SplitUnmappedBuffers, the hidden scenery's) is copied as before.
+// - Bytes unmapped since the memory was made take no new buffer (Piece::gone); the rest goes on. So memory the game unmaps and maps
+//   again never comes to lie on bytes the GPU may still read for what stood there before. They get another memory with the next large
+//   buffer over them once no older one has bytes of that stretch that may still take one.
 // - The same bytes through two buffers one after the other are as through one buffer that was large enough from the start: the page
 //   states, the guest's barriers and the readbacks go by guest address. But the open command buffer may use them through the old one: a
 //   full barrier then. One joined hands on whether a copy was recorded into it there (Buffer::written_serial: uploads into it stay in
 //   order in that command buffer); after one let go in it over the same bytes they stay in order whatever it was.
 // - It costs the piece's size from the start, where the buffers in it come to most of that in time (89 to 92 % in three recorded launches),
 //   and saves holding a growing buffer twice: over a walk 150 MiB less to 140 more. Not where the card is short: 256 MiB beside it must be
-//   free, and the caches not come by it to where they let go of everything unused (m_critical_gc_memory).
+//   free, where the driver says so, and the caches not come by it to where they let go of everything unused (m_critical_gc_memory). It
+//   goes with its last buffer
+//   only: what is unmapped or let go inside it before frees nothing.
 // - The room a growing buffer gets stops at the piece's edge. A buffer reaching past it all the same (a request over two pieces) gets
 //   its own memory, as without this.
+// What is mapped is GpuResourceManager's table. (An aperture, KernelSetPrtAperture, counts there as mapped whole until something is
+// placed in it; the game sets its one before it places anything there. A mistake there, or in the areas, costs video memory or a copy,
+// never a byte: a buffer is bound only where nothing was unmapped since.)
 
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
 
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/cache/gpuResourceManager.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "live-counters.h"
@@ -43,6 +58,10 @@ constexpr uint64_t Most     = uint64_t {256} << 20u; // a piece
 constexpr uint64_t Headroom = uint64_t {256} << 20u; // free on the card beside it (as BufferCache::MoveSpilledBufferBack leaves)
 constexpr uint64_t Looked   = uint64_t {4} << 20u;   // of each join compared at 2, from its end (so the place is shown, not the order)
 
+constexpr bool Fits(uint64_t bytes) {
+	return bytes >= Least && bytes <= Most;
+}
+
 int64_t Mode() {
 	static auto& mode = LiveSwitch::FindBase("buffer_pieces");
 	return mode.load(std::memory_order_relaxed);
@@ -50,52 +69,133 @@ int64_t Mode() {
 
 } // namespace
 
-void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size, uint64_t /*area*/, uint64_t /*area_size*/) {
-	PieceUnmapped(vaddr, size); // (mapped anew over what was there)
-	if (size >= Least && size <= Most) m_pieces[vaddr].size = size;
+// (Tens of thousands of these while a later world loads, nearly all for an area known already.)
+void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size, uint64_t area, uint64_t area_size) {
+	PieceGone(vaddr, size); // (mapped over what was there: as if unmapped first, which nearly every caller does)
+	if (Fits(area_size)) vaddr = area, size = area_size;
+	auto it = m_areas.upper_bound(vaddr);
+	if (it != m_areas.begin()) --it;
+	if (it != m_areas.end() && it->first == vaddr && it->second == vaddr + size) return;
+	// Older ones it lies over: what is left of each on either side stays one.
+	while (it != m_areas.end() && it->first < vaddr + size) {
+		const auto [from, to] = *it;
+		if (to <= vaddr) {
+			++it;
+			continue;
+		}
+		it = m_areas.erase(it);
+		if (from < vaddr && Fits(vaddr - from)) m_areas[from] = vaddr;
+		if (to > vaddr + size && Fits(to - vaddr - size)) m_areas[vaddr + size] = to;
+	}
+	if (Fits(size)) m_areas[vaddr] = vaddr + size;
 }
 
 void BufferCache::PieceUnmapped(uint64_t vaddr, uint64_t size) {
-	auto it = m_pieces.upper_bound(vaddr);
-	if (it != m_pieces.begin() && std::prev(it)->first + std::prev(it)->second.size > vaddr) --it;
-	while (it != m_pieces.end() && it->first < vaddr + size) it = m_pieces.erase(it);
+	PieceGone(vaddr, size);
+	for (auto it = m_areas.lower_bound(vaddr); it != m_areas.end() && it->first < vaddr + size;)
+		it = it->second <= vaddr + size ? m_areas.erase(it) : std::next(it);
+}
+
+void BufferCache::PieceGone(uint64_t vaddr, uint64_t size) {
+	for (auto& piece: m_pieces) {
+		const auto from = std::max(piece.begin, vaddr), to = std::min(piece.end, vaddr + size);
+		if (from >= to || piece.gone.Contains(from, to - from)) continue;
+		const auto memory = piece.memory.lock();
+		if (memory == nullptr) continue;
+		piece.gone.Add(from, to - from);
+	}
+}
+
+BufferCache::PieceRoom BufferCache::PieceThere(uint64_t vaddr, uint64_t size) const {
+	for (const auto& piece: m_pieces) {
+		if (vaddr < piece.begin || vaddr + size > piece.end) continue;
+		auto memory = piece.memory.lock();
+		if (memory == nullptr) continue;
+		auto begin = piece.begin, end = piece.end;
+		bool there = true;
+		piece.gone.ForEach([&](uint64_t from, uint64_t to) {
+			if (to <= vaddr) begin = std::max(begin, to);
+			else if (from >= vaddr + size) end = std::min(end, from);
+			else there = false;
+		});
+		if (there) return {begin, end, std::move(memory)};
+	}
+	return {};
+}
+
+BufferCache::PieceRoom BufferCache::PieceStretch(uint64_t vaddr, uint64_t size) const {
+	PieceRoom  none {.none = true};
+	const auto at = m_areas.upper_bound(vaddr);
+	if (at == m_areas.begin() || std::prev(at)->second <= vaddr) return none;
+	const auto [from, to] = *std::prev(at);
+	if (vaddr + size > to) return none;
+	if (m_resources == nullptr || m_resources->IsMapped(from, to - from)) return {from, to}; // (whole, as while the game uses it)
+	RangeSet mapped;
+	m_resources->MappedRanges(from, to - from, mapped);
+	mapped.ForEach([&](uint64_t begin, uint64_t end) {
+		begin = (begin + CACHING_PAGESIZE - 1) & ~(CACHING_PAGESIZE - 1), end &= ~(CACHING_PAGESIZE - 1); // (a buffer's place is a page's)
+		if (begin <= vaddr && vaddr + size <= end) none = {begin, end};
+	});
+	return none;
 }
 
 std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t size) const {
-	constexpr std::pair<uint64_t, uint64_t> none {0, UINT64_MAX};
-	if (Mode() == 0) return none;
-	auto it = m_pieces.upper_bound(vaddr);
-	if (it == m_pieces.begin()) return none;
-	--it;
-	const auto& piece = it->second;
-	return size > piece.size || vaddr - it->first > piece.size - size ? none : std::pair {it->first, it->first + piece.size};
+	if (Mode() == 0) return {0, UINT64_MAX};
+	auto room = PieceThere(vaddr, size);
+	if (room.memory != nullptr) return {room.begin, room.end};
+	room = PieceStretch(vaddr, size);
+	// Nor into a piece beside it, whose buffers would be copied out for it: up to the next of its bytes that may still take one.
+	for (const auto& piece: m_pieces) {
+		if (piece.memory.expired()) continue;
+		const auto keep_out = [&](uint64_t from, uint64_t to) {
+			if (from >= to) return;
+			if (to <= vaddr) room.begin = std::max(room.begin, to);
+			else if (from >= vaddr + size) room.end = std::min(room.end, from);
+		};
+		uint64_t at = piece.begin;
+		piece.gone.ForEach([&](uint64_t from, uint64_t to) {
+			keep_out(at, from);
+			at = to;
+		});
+		keep_out(at, piece.end);
+	}
+	return {room.begin, room.end};
 }
 
 std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t size) {
-	if (PieceEdges(begin, size).second == UINT64_MAX) return nullptr;
-	const auto it    = std::prev(m_pieces.upper_bound(begin));
-	auto&      piece = it->second;
-	if (auto memory = piece.memory.lock()) return memory;
-	if (size < std::max(Least, piece.size / 8)) return nullptr;
+	if (Mode() == 0) return nullptr;
+	if (auto there = PieceThere(begin, size); there.memory != nullptr) return std::move(there.memory);
+	if (size < Least) return nullptr;
+	auto room = PieceStretch(begin, size);
+	if (!room.none) {
+		for (const auto& piece: m_pieces) { // (one memory for the same bytes at a time: another once the older one is gone)
+			const auto from = std::max(piece.begin, room.begin), to = std::min(piece.end, room.end);
+			if (from < to && !piece.memory.expired() && !piece.gone.Contains(from, to - from)) room.none = true;
+		}
+	}
+	if (room.none) return nullptr;
+	const auto bytes = room.end - room.begin;
+	if (size < bytes / 8) return nullptr;
 	const auto start = std::chrono::steady_clock::now();
-	const auto takes = GraphicContext::VideoMemoryTaken(piece.size); // (for 120 MiB a block of 256, or these alone where blocks are 64)
+	const auto takes = GraphicContext::VideoMemoryTaken(bytes); // (for 120 MiB a block of 256, or these alone where blocks are 64)
 	auto       memory =
 	    m_retire_pressure || (m_graphics.CanReportMemoryUsage() && (m_graphics.GetVideoMemoryRoom() < takes + Headroom ||
 	                                                                m_graphics.GetDeviceMemoryUsage() + takes > m_critical_gc_memory))
 	              ? nullptr
-	              : BufferMemory::Make(m_graphics, it->first, AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress, piece.size);
+	              : BufferMemory::Make(m_graphics, room.begin, AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress, bytes);
 	const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
 	if (memory == nullptr) {
 		LiveCounters::Add(LiveCounters::PieceRefused);
 		return nullptr;
 	}
 	LiveCounters::Add(LiveCounters::PieceMemories);
-	LiveCounters::Add(LiveCounters::PieceMemoryBytes, piece.size);
+	LiveCounters::Add(LiveCounters::PieceMemoryBytes, bytes);
 	LiveCounters::Add(LiveCounters::PieceMemoryUs, static_cast<uint64_t>(us));
-	piece.memory = memory;
+	std::erase_if(m_pieces, [](const Piece& piece) { return piece.memory.expired(); });
+	m_pieces.push_back({room.begin, room.end, memory, {}});
 	if (static uint32_t lines = 0; lines++ < 200) { // (the GPU thread's)
 		std::printf("Buffer pieces: one memory of %" PRIu64 " MiB for the game's at 0x%" PRIx64 ", made in %.2f ms with a buffer of %.1f MiB, unix_ms=%lld\n",
-		            piece.size >> 20u, it->first, static_cast<double>(us) / 1000.0, static_cast<double>(size) / 1048576.0,
+		            bytes >> 20u, room.begin, static_cast<double>(us) / 1000.0, static_cast<double>(size) / 1048576.0,
 		            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
 		std::fflush(stdout);
 	}

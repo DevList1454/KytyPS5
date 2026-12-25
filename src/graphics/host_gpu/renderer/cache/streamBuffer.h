@@ -38,7 +38,7 @@ inline constexpr vk::BufferUsageFlags ReadFlags =
 inline constexpr vk::BufferUsageFlags AllFlags =
     ReadFlags | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer;
 
-// KYTY_BUFFER_PIECES (bufferPieces.cpp): the card's memory for a piece of guest memory the game mapped in one call. The game buffers
+// KYTY_BUFFER_PIECES (bufferPieces.cpp): the card's memory for a piece of the game's memory. The game buffers
 // over the piece are bound into it, each at its own place; it goes with the last of them, once the GPU is done (~Buffer). The GPU
 // thread's, but for ~BufferMemory, on whichever thread destroys that last one.
 class BufferMemory {

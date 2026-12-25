@@ -3748,7 +3748,7 @@ BufferCache::OverlapResult BufferCache::ResolveOverlaps(uint64_t vaddr, uint64_t
 	static auto& guest_edge   = LiveSwitch::Find("leap_guest_edge", 0);
 	bool         edges_known  = false;
 	bool         edge_clamped = false; // (a leap the edge shortened: one left with no bytes is no stream leap, below)
-	// (KYTY_BUFFER_PIECES: the edges of the piece the game mapped in one call that holds the request, else none.)
+	// (KYTY_BUFFER_PIECES: the edges of the piece that holds the request, else none.)
 	auto [edge_left, edge_right] = PieceEdges(vaddr, size);
 	const auto   guest_edges = [&] {
 		if (std::exchange(edges_known, true) || guest_edge.load(std::memory_order_relaxed) == 0) return;

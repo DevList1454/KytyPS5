@@ -519,15 +519,30 @@ private:
 	[[nodiscard]] OverlapResult ResolveOverlaps(uint64_t vaddr, uint64_t size);
 	void JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumulate_stream_score);
 	[[nodiscard]] BufferId CreateBuffer(uint64_t vaddr, uint64_t size);
-	// KYTY_BUFFER_PIECES (bufferPieces.cpp): the pieces of guest memory the game mapped in one call, by address, and the card's
-	// memory of those whose buffers are bound into one. The GPU thread's.
+	// KYTY_BUFFER_PIECES (bufferPieces.cpp), all the GPU thread's. The game's areas of 16 to 256 MiB, from -> to, disjoint: what it
+	// reserved in one call, or mapped in one where no reservation is known.
+	std::map<uint64_t, uint64_t> m_areas;
+	// The pieces that have a memory of the card's, and what of each was unmapped since that was made: no new buffer lies there. Of
+	// the other bytes no two pieces have the same.
 	struct Piece {
-		uint64_t                    size = 0;
+		uint64_t                    begin = 0, end = 0;
 		std::weak_ptr<BufferMemory> memory; // (held by its buffers)
+		RangeSet                    gone;
 	};
-	std::map<uint64_t, Piece> m_pieces;
+	std::vector<Piece> m_pieces;
+	// Where a buffer over some bytes may lie: its piece's memory and how far that reaches round them, or the stretch a memory could be
+	// made for (`memory` null), or neither (`none`).
+	struct PieceRoom {
+		uint64_t                      begin = 0, end = UINT64_MAX;
+		std::shared_ptr<BufferMemory> memory;
+		bool                          none = false;
+	};
+	[[nodiscard]] PieceRoom PieceThere(uint64_t vaddr, uint64_t size) const;
+	[[nodiscard]] PieceRoom PieceStretch(uint64_t vaddr, uint64_t size) const;
+	void                    PieceGone(uint64_t vaddr, uint64_t size);
 	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets
-	// (ResolveOverlaps) stays inside, else it would leave the piece's memory for a neighbour's first bytes. No piece: 0, UINT64_MAX.
+	// (ResolveOverlaps) stays inside, else it would leave the piece's memory for a neighbour's first bytes. No piece yet: those of the
+	// stretch one could be made for, or none, 0 and UINT64_MAX; and in either case not into a piece beside it.
 	[[nodiscard]] std::pair<uint64_t, uint64_t> PieceEdges(uint64_t vaddr, uint64_t size) const;
 	// The memory a new buffer over [begin, begin + size) is bound into; null: it gets its own.
 	[[nodiscard]] std::shared_ptr<BufferMemory> PieceMemory(uint64_t begin, uint64_t size);
