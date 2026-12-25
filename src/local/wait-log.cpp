@@ -348,7 +348,8 @@ void Holder(const std::atomic<uint32_t>& owner, int64_t ns) noexcept {
 	if (thread == 0) return;
 	Place      place;
 	const bool got   = LocalPlatform::SampleThread(thread, 0, 0, place.stack.data(), place.stack.size());
-	const bool still = owner.load(std::memory_order_relaxed) == holder; // (let go meanwhile, its stack may be from after that)
+	const bool still = owner.load(std::memory_order_relaxed) == holder; // (let go meanwhile, its stack may be from after that; let go and
+	                                                                            // taken again isn't told from kept)
 	LocalPlatform::CloseThreadForSampling(thread);
 	std::printf("[tsc %llu] Lock holder: thread %u, %.1f ms into a wait of thread %u for it, %s, at%s, unix_ms=%lld\n", static_cast<unsigned long long>(__rdtsc()),
 	            holder, static_cast<double>(ns) / 1e6, LocalPlatform::ThreadId(), still ? "had it still" : "had let go of it by then", got ? Said(place).c_str() : " (not seen)",
