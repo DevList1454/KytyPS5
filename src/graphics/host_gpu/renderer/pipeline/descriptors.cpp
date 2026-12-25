@@ -1340,7 +1340,7 @@ void RenderExecutor::FindBuffers(PreparedBindings& prepared) {
 			prepared.buffer_sources.push_back({});
 			continue;
 		}
-		prepared.buffer_sources.push_back({address, size, cache.FindBuffer(address, size)});
+		prepared.buffer_sources.push_back({address, size, cache.FindBufferFor(address, size, program.info.buffers[i].written)});
 	}
 }
 

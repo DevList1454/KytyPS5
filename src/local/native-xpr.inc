@@ -1570,7 +1570,7 @@ const char* RenderExecutor::NativeXprBindResources(NativeXprRecord& record,
 		record.images             = std::move(image_deps);
 		record.IndexImages();
 		record.mapping_epoch      = resources.MappingEpoch();
-		record.registration_epoch = buffers.RegistrationEpoch();
+		record.registration_epoch = buffers.ProofEpoch(record.buffers);
 		record.resolution_epoch   = textures.ResolutionEpoch();
 		record.start_epoch        = start_epoch;
 		uint64_t cpu_epoch        = 0;
@@ -1735,7 +1735,7 @@ bool RenderExecutor::NativeXprRebindSlots(NativeXprRecord& record,
 		if (address == 0 || requested == 0) return false;
 		const auto size  = Libs::LibKernel::Memory::ClampRangeSize(address, requested);
 		if (size == 0) return false;
-		const auto id    = buffers.FindBuffer(address, size);
+		const auto id    = buffers.FindBufferToRead(address, size);
 		const auto* owner = buffers.GetBufferIfLive(id);
 		if (owner == nullptr) return false;
 		if (buffers.IsRegionCpuModified(address, size)) {
@@ -3255,7 +3255,7 @@ bool RenderExecutor::NativeXprValidateResources(NativeXprRecord& record, uint64_
 		}
 	}
 	record.cpu_epoch          = cpu_epoch;
-	record.registration_epoch = buffers.RegistrationEpoch();
+	record.registration_epoch = buffers.ProofEpoch(record.buffers);
 	// Texel buffers: still no image starting at one (checked against the image
 	// starts logged since the record's proof).
 	if (const auto start_epoch = textures.StartEpoch(); record.start_epoch != start_epoch) {
@@ -3738,7 +3738,7 @@ bool RenderExecutor::NativeXprEmit(CommandBuffer& buffer, NativeXprRecord& recor
 		if (index_bytes <= BufferCache::CACHING_PAGESIZE && buffer_cache.IsRegionCpuModified(index_base, index_bytes) &&
 		    !buffer_cache.IsRegionGpuModified(index_base, index_bytes))
 			buffer_cache.EnsureBufferContents(index_base, index_bytes);
-		const auto [owner, offset] = buffer_cache.ObtainBuffer(index_base, index_bytes, false);
+		const auto [owner, offset] = buffer_cache.ObtainBuffer(index_base, index_bytes, false, false, BufferCache::ToRead);
 		if (owner == nullptr) return false;
 		indices = {owner, offset};
 	}

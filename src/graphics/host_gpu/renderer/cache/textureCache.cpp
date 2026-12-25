@@ -5317,10 +5317,13 @@ bool BufferCache::SynchronizeBufferFromImage(Buffer& buffer, uint64_t vaddr, uin
 			}
 		}
 	}
+	m_mirrored = true; // (MirrorImage, once they are there)
 	InvalidateCopyFeedback(image.info.data.address, copy_size);
+	m_mirrored = false;
 	m_table_verify.Changed(image.info.data.address, copy_size); // (KYTY_TABLE_UPLOAD=2: the image's bytes copied in)
 	NoteGpuWrite(image.info.data.address, copy_size);
 	m_texture_cache.DownloadImageData(image, buffer, buf_offset, copy_size, std::move(plan));
+	MirrorImage(image.info.data.address, copy_size); // (KYTY_BUFFER_PIECES)
 	return true;
 }
 

@@ -89,6 +89,28 @@ public:
 		return buffer != nullptr && !buffer->is_deleted ? buffer : nullptr;
 	}
 	[[nodiscard]] BufferId FindBuffer(uint64_t vaddr, uint64_t size);
+	// For a binding that only reads (KYTY_BUFFER_PIECES; the GPU thread's): FindBuffer's, but where the range runs over an edge of the game's
+	// areas the buffer up to there, with the bytes behind it as they are now (Buffer::Serves). For ObtainBuffer's `id`.
+	[[nodiscard]] BufferId FindBufferToRead(uint64_t vaddr, uint64_t size);
+	// ObtainBuffer's `id` for such a binding that wasn't looked up before: the null buffer holds no range, so it is looked up there.
+	static constexpr BufferId ToRead = NULL_BUFFER_ID;
+	[[nodiscard]] BufferId FindBufferFor(uint64_t vaddr, uint64_t size, bool written) {
+		return written ? FindBuffer(vaddr, size) : FindBufferToRead(vaddr, size);
+	}
+	// That buffer, the null id where the range runs over no edge, or can't be read so.
+	[[nodiscard]] BufferId PastEdge(uint64_t vaddr, uint64_t size);
+	// The registration epoch as a proof to keep with bindings just resolved: 0, which no epoch is, where one reads behind an edge what isn't
+	// told to others (Buffer::past): it is looked up at each use.
+	[[nodiscard]] uint64_t ProofEpoch(uint64_t vaddr, uint64_t size) const;
+	template <class Deps>
+	[[nodiscard]] uint64_t ProofEpoch(const Deps& deps) const {
+		for (const auto& dep: deps)
+			if (const auto epoch = ProofEpoch(dep.address, dep.size); epoch == 0) return 0;
+		return RegistrationEpoch();
+	}
+	// At the weave's turn, after the upload of a range a worker's draw reads: whether it can't be spliced as it is (the game wrote it since,
+	// or, as `unregistered` tells, a buffer was made anew meanwhile).
+	[[nodiscard]] bool NotAtTurn(uint64_t vaddr, uint64_t size, uint64_t unregistered);
 	// FindBuffer's speculative-translation form, out of line (bufferCache.cpp).
 	[[gnu::noinline]] [[nodiscard]] BufferId FindBufferSpec(uint64_t vaddr, uint64_t size);
 	// FindBuffer's registered buffer over the range, none registered: the null id (a speculative translation's
@@ -101,6 +123,8 @@ public:
 	// (LoadOwner), so the id names the buffer returned. A weave worker asks too, while the GPU thread alone registers
 	// (weave.h).
 	[[nodiscard]] std::pair<const Buffer*, BufferId> FindLiveBuffer(uint64_t vaddr, uint64_t size) const;
+	// The same for a binding that only reads: one that serves the range (Buffer::Serves) too.
+	[[nodiscard]] std::pair<const Buffer*, BufferId> FindLiveReader(uint64_t vaddr, uint64_t size) const;
 	// A pending guest readback holds pages of the range: what ObtainBuffer finishes first for a lookup that is no plain
 	// read (DrainGuestReadback). Read only. On a weave thread (Weave::OffGpuThread) it reads the copy the GPU thread
 	// publishes at each change of the readback slots (PublishGuestReadbacks); on the GPU thread, the slots.
@@ -385,7 +409,7 @@ public:
 	[[nodiscard]] bool TouchLiveBuffer(BufferId id, vk::Buffer handle, uint64_t vaddr,
 	                                   uint64_t size) {
 		auto* buffer = m_slot_buffers.try_get(id);
-		if (buffer == nullptr || buffer->is_deleted || !buffer->IsInBounds(vaddr, size) ||
+		if (buffer == nullptr || buffer->is_deleted || !buffer->Serves(vaddr, size) ||
 		    buffer->Handle() != handle) {
 			return false;
 		}
@@ -541,6 +565,36 @@ private:
 		std::shared_ptr<BufferMemory> memory;
 		uint32_t                      why = 0;
 	};
+	// What a claim behind an area's end is served from: buffer `id` ends at `edge`, and `bytes` behind it were copied since the card last
+	// changed any of them, as the draw or dispatch `at` was made ready (CommandScheduler::Actions). `right`: they are what the owners of
+	// those bytes hold; uploads keep them so (MirrorUpload). Buffer::past says it to others while the card owns none of them, or has left
+	// them alone for some frames. `span`: how many were ever copied there; `asked`: claimed since the last look (BehindFrame).
+	struct Behind {
+		BufferId id;
+		uint64_t edge = 0, bytes = 0, at = 0, span = 0;
+		bool     right = false, asked = false;
+	};
+	std::vector<Behind> m_behind;
+	uint64_t            m_behind_mask   = 0;     // the MiB they lie in, by their number modulo 64
+	uint64_t            m_room_wanted   = 0;     // for the buffer about to be made up to an edge (FindPast)
+	bool                m_bytes_watched = false; // m_snap_on, or m_behind isn't empty (InvalidateCopyFeedback)
+	bool                m_mirrored      = false; // the bytes told changed go behind the edges too: an upload's, an image's
+	[[nodiscard]] BufferId OwnerOf(uint64_t vaddr) const; // (the buffer registered over that page; the null id: none)
+	[[nodiscard]] BufferId FindPast(uint64_t vaddr, uint64_t size);
+	[[nodiscard]] bool     ImageOver(uint64_t vaddr, uint64_t size, uint64_t end);
+	[[nodiscard]] BufferId FindAgain(BufferId id, uint64_t vaddr, uint64_t size, bool is_written);
+	void                   KeepBehind(BufferId id, uint64_t edge, uint64_t bytes);
+	void                   CopyBehind(const Buffer& buffer, uint64_t from, uint64_t to);
+	void                   MirrorUpload(const Buffer& owner, vk::Buffer source, const std::vector<vk::BufferCopy>& copies, uint64_t last_dirty);
+	void                   CompareBehind(const Buffer& buffer, uint64_t bytes);
+	void                   BehindFrame();
+	void                   MirrorImage(uint64_t vaddr, uint64_t size);
+	void                   BehindChanged(uint64_t vaddr, uint64_t size);
+	void                   BehindMask();
+	void                   BytesChanged(uint64_t vaddr, uint64_t size);
+	// The room a new buffer that ends at `end` gets behind it, and a buffer made across an edge all the same, counted and told.
+	[[nodiscard]] uint64_t RoomBehind(uint64_t begin, uint64_t end, const BufferMemory* memory) const;
+	void                   NoteAcross(uint64_t vaddr, uint64_t size) const;
 	// The first edge of an area strictly inside [from, to), 0: none.
 	[[nodiscard]] uint64_t  EdgeIn(uint64_t from, uint64_t to) const;
 	[[nodiscard]] PieceRoom PieceThere(uint64_t vaddr, uint64_t size) const;

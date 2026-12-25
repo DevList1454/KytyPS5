@@ -132,6 +132,20 @@ public:
 		return address - m_cpu_address;
 	}
 	[[nodiscard]] bool IsInBounds(uint64_t address, uint64_t size) const noexcept;
+	[[nodiscard]] uint64_t End() const noexcept { return m_cpu_address + m_size; }
+	// KYTY_BUFFER_PIECES (BufferCache::FindPast): the last `bytes` of a buffer just made are none of its own: room behind its end for a copy
+	// of what the game's memory holds there, which other buffers own. `past`: how many of them are the same as those buffers' now (0: none;
+	// the GPU thread's to change, a weave worker reads it).
+	void                   KeepRoom(uint64_t bytes) noexcept;
+	[[nodiscard]] uint64_t Room() const noexcept { return m_room; }
+	// Whether a binding of the range may be made of this buffer: its own bytes, or, only read, bytes from its own on into those behind it.
+	[[nodiscard]] bool Serves(uint64_t address, uint64_t size, bool is_written = false) const noexcept {
+		return IsInBounds(address, size) || (!is_written && address >= m_cpu_address && address < End() &&
+		                                     address + size <= End() + past.load(std::memory_order_acquire));
+	}
+	// How much of a range that begins in it is its own.
+	[[nodiscard]] uint64_t OwnPart(uint64_t address, uint64_t size) const noexcept { return std::min(size, End() - address); }
+	std::atomic<uint64_t>  past {0};
 	void               IncreaseStreamScore(int score) noexcept { stream_score += score; }
 	[[nodiscard]] int  StreamScore() const noexcept { return stream_score; }
 	void               Write(uint64_t offset, const void* source, uint64_t size);
@@ -192,6 +206,7 @@ private:
 	bool                          m_in_system_memory = false;
 	std::span<uint8_t>            m_mapped;
 	std::shared_ptr<BufferMemory> m_memory;
+	uint64_t                      m_room = 0;
 };
 
 class StreamBuffer final: public Buffer {

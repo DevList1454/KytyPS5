@@ -31,8 +31,19 @@
 //   free, where the driver says so, and the caches not come by it to where they let go of everything unused (m_critical_gc_memory). It
 //   goes with its last buffer
 //   only: what is unmapped or let go inside it before frees nothing.
-// - The room a growing buffer gets stops at the piece's edge. A buffer reaching past it all the same (a request over two pieces) gets
-//   its own memory, as without this.
+// - The room a growing buffer gets stops at the piece's edge.
+// - A buffer reaching past it all the same gets its own memory, as without this, and so does every one that grows over it: one such buffer
+//   took the whole area out of its piece, with a copy of all of it and up to 15 MiB of padding (six of the first world's eight areas in a
+//   launch, S419). So what asks for one is served otherwise (S420):
+//   - What shaders read through pointers finds each page by itself: a buffer on each side of the edge (PagesToEdge).
+//   - A descriptor that only reads. The game's draws of a few points say 3,072 records whatever they draw (36 KiB, four thousand of them in
+//     a picture of its memory), and one near an area's end claims bytes behind it. A binding needs one buffer: the area's own, whose
+//     memory goes on for another 512 KiB behind the edge. There lie, once more, the bytes that the buffers behind the edge own (FindPast),
+//     copied when a binding first claims them. What the game writes there is sent to both (MirrorUpload), an image brought in too
+//     (MirrorImage); once the card has written there they are copied again (BehindChanged). The claim reads what it would have read, and
+//     each page keeps its one owner. Nobody asking, they are forgotten (BehindFrame).
+//   - What writes across an edge, claims more than that room, or starts with an image the card wrote that goes on behind the edge
+//     (ImageOver) is one buffer over both, as without this: counted, and told in the log.
 // What is mapped is GpuResourceManager's table. (An aperture, KernelSetPrtAperture, counts there as mapped whole until something is
 // placed in it; the game sets its one before it places anything there. A mistake there, or in the areas, costs video memory or a copy,
 // never a byte: a buffer is bound only where nothing was unmapped since.)
@@ -41,6 +52,7 @@
 
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/cache/gpuResourceManager.h"
+#include "graphics/host_gpu/renderer/cache/textureCache.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "live-counters.h"
@@ -60,6 +72,7 @@ constexpr uint64_t Least    = uint64_t {16} << 20u;  // a piece, and the buffer 
 constexpr uint64_t Most     = uint64_t {256} << 20u; // a piece
 constexpr uint64_t Headroom = uint64_t {256} << 20u; // free on the card beside it (as BufferCache::MoveSpilledBufferBack leaves)
 constexpr uint32_t Seldom   = 8;                     // looks in a row, 64 flips apart (some 6 s at 90 fps), at which hardly any of a piece was used
+constexpr uint64_t Past     = uint64_t {512} << 10u; // room behind an area's end for what a binding claims there (the most the game's claim is 440 KiB)
 constexpr uint64_t Looked   = uint64_t {4} << 20u;   // of each join compared at 2, from its end (so the place is shown, not the order)
 
 constexpr bool Fits(uint64_t bytes) {
@@ -117,6 +130,259 @@ uint64_t BufferCache::EdgeIn(uint64_t from, uint64_t to) const {
 	if (next != m_areas.begin())
 		if (const auto end = std::prev(next)->second; end > from) edge = std::min(edge, end);
 	return edge < to && edge % CACHING_PAGESIZE == 0 ? edge : 0; // (a buffer's place is a page's)
+}
+
+// (Nearly always the owner of the first page has it all, as in FindBuffer: one look answers both.)
+BufferId BufferCache::FindBufferToRead(uint64_t vaddr, uint64_t size) {
+	if (::kyty_local_speculate_mode.load(std::memory_order_relaxed) != 0) [[unlikely]] return FindBuffer(vaddr, size);
+	DrainGuestReadback(vaddr, size, true);
+	if (const auto owner = OwnerOf(vaddr); owner && m_slot_buffers[owner].IsInBounds(vaddr, size)) [[likely]] return owner;
+	const auto id = PastEdge(vaddr, size);
+	return id ? id : FindBuffer(vaddr, size);
+}
+
+// The buffer that serves [vaddr, vaddr + size) over an edge, if the owner of its first page doesn't already hold it all.
+BufferId BufferCache::PastEdge(uint64_t vaddr, uint64_t size) {
+	if (Mode() == 0 || ::kyty_local_speculate_mode.load(std::memory_order_relaxed) != 0 || vaddr == 0) return {};
+	if (const auto owner = OwnerOf(vaddr); owner) {
+		const auto& buffer = m_slot_buffers[owner];
+		if (buffer.IsInBounds(vaddr, size)) return {};
+		if (buffer.Serves(vaddr, size) && !m_memory_tracker.IsRegionCpuModified(buffer.End(), vaddr + size - buffer.End()) && !ImageOver(vaddr, size, buffer.End())) {
+			if (Mode() == 2) [[unlikely]] CompareBehind(buffer, vaddr + size - buffer.End());
+			return owner;
+		}
+	}
+	return FindPast(vaddr, size);
+}
+
+// ObtainBuffer's, where the buffer found before the draw doesn't serve the range any more, or none was: a binding that only reads brought an
+// id (ToRead).
+BufferId BufferCache::FindAgain(BufferId id, uint64_t vaddr, uint64_t size, bool is_written) {
+	return id && !is_written ? FindBufferToRead(vaddr, size) : FindBuffer(vaddr, size);
+}
+
+// Reading a claim brings an image the card wrote into its buffer if the image starts where the claim does (SynchronizeBufferFromImage), and
+// no other: one that starts there and goes on behind `end` needs one buffer over both.
+bool BufferCache::ImageOver(uint64_t vaddr, uint64_t size, uint64_t end) {
+	if (!m_texture_cache.HasImageStartingAt(vaddr)) return false; // (nearly always, without the lock)
+	const auto id = m_texture_cache.FindImageFromRange(vaddr, size);
+	if (!id) return false;
+	const std::scoped_lock lock(m_texture_cache.m_lock);
+	const auto&            data = m_texture_cache.m_slot_images[id].info.data;
+	return data.address + data.size > end;
+}
+
+BufferId BufferCache::FindPast(uint64_t vaddr, uint64_t size) {
+	if (!GuestRange {vaddr, size}.Valid()) return {};
+	const auto edge = EdgeIn(vaddr, vaddr + size);
+	if (edge == 0) return {};
+	const auto bytes = ((vaddr + size + CACHING_PAGESIZE - 1) & ~(CACHING_PAGESIZE - 1)) - edge;
+	if (bytes > Past || ImageOver(vaddr, size, edge)) return {};
+	// One buffer over the edge already: that one, made larger if it must.
+	if (const auto over = OwnerOf(edge - 1); over && over == OwnerOf(edge)) return {};
+	m_room_wanted = bytes;
+	auto id       = FindBuffer(vaddr, edge - vaddr);
+	if (m_slot_buffers[id].End() == edge && m_slot_buffers[id].Room() < bytes) id = CreateBuffer(edge - CACHING_PAGESIZE, CACHING_PAGESIZE);
+	m_room_wanted = 0;
+	if (m_slot_buffers[id].End() != edge || m_slot_buffers[id].Room() < bytes) return {};
+	for (auto at = edge; at < edge + bytes;) { // (each stretch between two edges in buffers of its own)
+		const auto next = EdgeIn(at, edge + bytes), to = next != 0 ? next : edge + bytes;
+		const auto owner = FindBuffer(at, to - at);
+		TouchBuffer(m_slot_buffers[owner]);
+		(void)SynchronizeBuffer(m_slot_buffers[owner], at, to - at, false, false);
+		at = to;
+	}
+	KeepBehind(id, edge, bytes);
+	return id;
+}
+
+void BufferCache::KeepBehind(BufferId id, uint64_t edge, uint64_t bytes) {
+	std::erase_if(m_behind, [&](const Behind& one) { return one.id != id && GetBufferIfLive(one.id) == nullptr; });
+	auto at = std::ranges::find(m_behind, id, &Behind::id);
+	if (at == m_behind.end()) at = m_behind.insert(m_behind.end(), {.id = id, .edge = edge});
+	auto&      one    = *at;
+	auto&      buffer = m_slot_buffers[id];
+	const auto now    = m_scheduler.Actions();
+	const bool copied = one.bytes >= bytes;
+	one.asked         = true;
+	// Bytes the card writes: a write noted before a copy may be the very draw's that is being made ready, and come after it. So a copy is
+	// right only if one was made for an earlier draw and nothing was noted since; and one is enough for a draw.
+	if (!copied || (!one.right && one.at != now)) {
+		one.right = copied || !m_memory_tracker.IsRegionGpuModified(edge, bytes);
+		one.bytes = std::max(one.bytes, bytes), one.at = now, one.span = std::max(one.span, one.bytes);
+		CopyBehind(buffer, edge, edge + one.bytes);
+		BehindMask();
+	}
+	// Told to the workers and to what is kept, which each change then has to take back (StampRegistration): bytes the card writes only once
+	// they have stood still for some frames.
+	constexpr uint64_t Still = uint64_t {1} << 14u; // draws and dispatches
+	if (one.right && (now - one.at > Still || !m_memory_tracker.IsRegionGpuModified(edge, one.bytes))) buffer.past.store(one.bytes, std::memory_order_release);
+}
+
+void BufferCache::CopyBehind(const Buffer& buffer, uint64_t from, uint64_t to) {
+	// (Not Buffer::CopyFrom: uploads into the buffer's own bytes, the area's, needn't stay behind this copy.)
+	auto& command = m_scheduler.Current();
+	command.EndRendering();
+	const auto          native = command.Handle();
+	VulkanMemoryBarrier barrier {};
+	barrier.srcAccessMask = vk::AccessFlagBits::eMemoryWrite;
+	barrier.dstAccessMask = vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite;
+	native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eTransfer, {}, 1, &barrier, 0, nullptr, 0, nullptr);
+	for (auto at = from; at < to;) {
+		const auto&          owner = m_slot_buffers[OwnerOf(at)];
+		const vk::BufferCopy copy {owner.Offset(at), at - buffer.CpuAddress(), owner.OwnPart(at, to - at)};
+		native.copyBuffer(owner.Handle(), buffer.Handle(), 1, &copy);
+		at += copy.size;
+	}
+	barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+	barrier.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+	native.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands, {}, 1, &barrier, 0, nullptr, 0, nullptr);
+	LiveCounters::Add(LiveCounters::PieceBehindCopies);
+	LiveCounters::Add(LiveCounters::PieceBehindBytes, to - from);
+}
+
+// An upload into `owner` (UploadDirtyRanges): what of it is also kept behind an edge goes there out of the same staging memory, ahead of the
+// command buffer or in its order as the upload itself. (Behind one of the game's three areas for a frame's data bytes change in every
+// frame, S420: a copy after each change would end a pass and wait for the card each time.) Until `m_mirrored` falls again, the
+// changes told are this upload's.
+void BufferCache::MirrorUpload(const Buffer& owner, vk::Buffer source, const std::vector<vk::BufferCopy>& copies, uint64_t last_dirty) {
+	m_mirrored = true;
+	for (const auto& one: m_behind) {
+		if (one.edge >= owner.End() || owner.CpuAddress() >= one.edge + one.bytes) continue;
+		const auto* buffer = GetBufferIfLive(one.id);
+		if (buffer == nullptr) continue;
+		thread_local std::vector<vk::BufferCopy> mine;
+		mine.clear();
+		for (const auto& copy: copies) {
+			const auto at = owner.CpuAddress() + copy.dstOffset, from = std::max(at, one.edge), to = std::min(at + copy.size, one.edge + one.bytes);
+			if (from < to) mine.emplace_back(copy.srcOffset + (from - at), buffer->Size() + (from - one.edge), to - from);
+		}
+		if (mine.empty()) continue;
+		LiveCounters::Add(LiveCounters::PieceBehindUploads);
+		if (const auto prologue = m_scheduler.UploadPrologue(last_dirty, owner.written_serial)) {
+			prologue.copyBuffer(source, buffer->Handle(), static_cast<uint32_t>(mine.size()), mine.data());
+			continue;
+		}
+		auto& command = m_scheduler.Current();
+		command.EndRendering();
+		const auto          native = command.Handle();
+		VulkanMemoryBarrier barrier {};
+		barrier.srcAccessMask = vk::AccessFlagBits::eMemoryWrite;
+		barrier.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
+		native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eTransfer, {}, 1, &barrier, 0, nullptr, 0, nullptr);
+		native.copyBuffer(source, buffer->Handle(), static_cast<uint32_t>(mine.size()), mine.data());
+		barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+		barrier.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+		native.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands, {}, 1, &barrier, 0, nullptr, 0, nullptr);
+	}
+}
+
+// Bytes of the card's changed, or their buffer went (InvalidateCopyFeedback's callers): copies of them behind an edge count no more, but an
+// upload's, which went there too. What was proven with them (a held table entry, a worker's strand) is proven anew.
+void BufferCache::BytesChanged(uint64_t vaddr, uint64_t size) {
+	constexpr uint64_t Large = uint64_t {1} << 20u;
+	if (size > Large ? m_behind_mask != 0 : ((m_behind_mask >> (vaddr >> 20u & 63u) | m_behind_mask >> ((vaddr + size - 1) >> 20u & 63u)) & 1u) != 0) [[unlikely]]
+		BehindChanged(vaddr, size);
+	if (m_snap_on) InvalidateResultSnapshots(vaddr, size); // (last: a jump, no call)
+}
+
+// An image the card wrote, just brought into the buffer that owns its bytes (SynchronizeBufferFromImage), for a binding of the draw being
+// made ready: another of its bindings may have claimed them behind an edge already, and a third be about to write beside them.
+void BufferCache::MirrorImage(uint64_t vaddr, uint64_t size) {
+	for (const auto& one: m_behind) {
+		const auto from = std::max(vaddr, one.edge), to = std::min(vaddr + size, one.edge + one.span);
+		if (from >= to) continue;
+		if (const auto* buffer = GetBufferIfLive(one.id); buffer != nullptr) CopyBehind(*buffer, from, to);
+	}
+}
+
+// Every 512 flips: what no draw claimed since the last look needn't be sent twice any more. (Who holds a proof made with it doesn't ask:
+// so all are taken back here, and the next claim tells the bytes again, without a copy.)
+void BufferCache::BehindFrame() {
+	for (auto& one: m_behind) {
+		if (one.bytes == 0) continue;
+		if (auto* buffer = GetBufferIfLive(one.id); buffer != nullptr && buffer->past.exchange(0, std::memory_order_acq_rel) != 0) StampRegistration(one.edge, one.bytes);
+		if (!one.asked) one.bytes = 0, one.right = false;
+		one.asked = false;
+	}
+	BehindMask();
+}
+
+void BufferCache::BehindChanged(uint64_t vaddr, uint64_t size) {
+	if (m_mirrored) return;
+	for (auto& one: m_behind) {
+		if (vaddr >= one.edge + one.bytes || one.edge >= vaddr + size) continue;
+		if (auto* buffer = GetBufferIfLive(one.id); buffer != nullptr && buffer->past.exchange(0, std::memory_order_acq_rel) != 0) StampRegistration(one.edge, one.bytes);
+		one.bytes = 0, one.right = false;
+	}
+	BehindMask();
+}
+
+uint64_t BufferCache::ProofEpoch(uint64_t vaddr, uint64_t size) const {
+	return m_behind.empty() || FindLiveReader(vaddr, size).first != nullptr ? RegistrationEpoch() : 0;
+}
+
+bool BufferCache::NotAtTurn(uint64_t vaddr, uint64_t size, uint64_t unregistered) {
+	return IsRegionCpuModified(vaddr, size) || (m_unregister_epoch != unregistered && Mode() != 0);
+}
+
+void BufferCache::BehindMask() {
+	m_behind_mask = 0;
+	for (const auto& one: m_behind)
+		if (one.bytes != 0)
+			for (const auto at: {one.edge, one.edge + one.bytes - 1}) m_behind_mask |= uint64_t {1} << (at >> 20u & 63u);
+	m_bytes_watched = m_snap_on || !m_behind.empty();
+}
+
+uint64_t BufferCache::RoomBehind(uint64_t begin, uint64_t end, const BufferMemory* memory) const {
+	if (Mode() == 0 || EdgeIn(end - 1, end + 1) != end) return 0;
+	if (memory != nullptr) return memory->CpuAddress() + memory->Size() == end + Past ? Past : 0; // (behind an edge inside an older piece are its own buffers' bytes)
+	return end - begin >= (uint64_t {1} << 20u) ? Past : m_room_wanted; // (a large one isn't made anew for it, a small one gets no more than asked for)
+}
+
+void BufferCache::NoteAcross(uint64_t vaddr, uint64_t size) const {
+	const auto edge = Mode() == 0 ? 0 : EdgeIn(vaddr, vaddr + size);
+	if (edge == 0) return;
+	LiveCounters::Add(vaddr + size - edge > Past ? LiveCounters::PieceAcrossFar : LiveCounters::PieceAcross);
+	if (static uint32_t lines = 0; lines++ < 100) { // (the GPU thread's)
+		std::printf("Buffer pieces: %" PRIu64 " KiB asked for in one across the edge of the game's area at 0x%" PRIx64 ", from %" PRIu64 " KiB before it\n", size >> 10u, edge,
+		            (edge - vaddr) >> 10u);
+		std::fflush(stdout);
+	}
+}
+
+// At 2: the copy behind `buffer` against the bytes of the buffers that own them, as PieceJoin compares.
+void BufferCache::CompareBehind(const Buffer& buffer, uint64_t bytes) {
+	static uint32_t asked = 0; // (the GPU thread's; one binding in eight)
+	if (asked++ % 8 != 0) return;
+	const auto edge  = buffer.End();
+	const auto owner = OwnerOf(edge);
+	if (!owner) return;
+	const auto& from = m_slot_buffers[owner];
+	bytes            = from.OwnPart(edge, bytes) & ~uint64_t {3};
+	if (bytes == 0) return;
+	const auto look = std::make_shared<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0, vk::BufferUsageFlagBits::eTransferDst, 2 * bytes);
+	auto&      command = m_scheduler.Current();
+	command.EndRendering();
+	const auto           native = command.Handle();
+	VulkanMemoryBarrier  barrier {};
+	barrier.srcAccessMask = vk::AccessFlagBits::eMemoryWrite;
+	barrier.dstAccessMask = vk::AccessFlagBits::eTransferRead;
+	const vk::BufferCopy own {from.Offset(edge), 0, bytes}, copied {buffer.Size(), bytes, bytes};
+	native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eTransfer, {}, 1, &barrier, 0, nullptr, 0, nullptr);
+	native.copyBuffer(from.Handle(), look->Handle(), 1, &own);
+	native.copyBuffer(buffer.Handle(), look->Handle(), 1, &copied);
+	barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+	barrier.dstAccessMask = vk::AccessFlagBits::eHostRead;
+	native.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost | vk::PipelineStageFlagBits::eAllCommands, {}, 1, &barrier, 0, nullptr, 0, nullptr);
+	m_scheduler.DeferOperation([look, bytes, edge] {
+		look->Invalidate(0, 2 * bytes);
+		LiveCounters::Add(LiveCounters::PieceBehindCompared);
+		if (std::memcmp(look->Mapped().data(), look->Mapped().data() + bytes, bytes) == 0) return;
+		LiveCounters::Add(LiveCounters::PieceBehindMismatch);
+		std::printf("Buffer pieces: MISMATCH in the %" PRIu64 " bytes behind the edge at 0x%" PRIx64 " (KYTY_BUFFER_PIECES=2)\n", bytes, edge);
+		std::fflush(stdout);
+	});
 }
 
 uint64_t BufferCache::PagesToEdge(uint64_t page, uint64_t end) const {
@@ -186,6 +452,7 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 }
 
 void BufferCache::PieceFrame(uint64_t tick) {
+	if (tick % 512 == 0) BehindFrame();
 	constexpr uint64_t Look = 64, Report = 2048; // flips
 	if (tick % Look != 0 || m_pieces.empty()) return;
 	uint64_t held = 0, used = 0, count = 0;
@@ -193,7 +460,7 @@ void BufferCache::PieceFrame(uint64_t tick) {
 		const auto memory = piece.memory.lock();
 		if (memory == nullptr) continue;
 		held += memory->Size(), used += memory->Used(), count++;
-		if (memory->Used() >= memory->Size() / 8) {
+		if (memory->Used() >= (piece.end - piece.begin) / 8) {
 			piece.seldom = 0;
 		} else if (piece.seldom < Seldom && ++piece.seldom == Seldom) {
 			LiveCounters::Add(LiveCounters::PieceSeldom);
@@ -222,8 +489,8 @@ std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t 
 		LiveCounters::Add(static_cast<LiveCounters::Id>(room.why));
 		return nullptr;
 	}
-	const auto bytes = room.end - room.begin;
-	if (size < bytes / 8) return nullptr;
+	if (size < (room.end - room.begin) / 8) return nullptr;
+	const auto bytes = room.end - room.begin + Past;
 	const auto start = std::chrono::steady_clock::now();
 	const auto takes = GraphicContext::VideoMemoryTaken(bytes); // (for 120 MiB a block of 256, or these alone where blocks are 64)
 	auto       memory =

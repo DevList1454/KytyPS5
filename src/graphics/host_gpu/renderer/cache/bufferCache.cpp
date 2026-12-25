@@ -1015,7 +1015,7 @@ struct BufferCache::CopyFeedback {
 };
 
 void BufferCache::InvalidateCopyFeedback(uint64_t vaddr, uint64_t size) {
-	if (m_snap_on) [[unlikely]] InvalidateResultSnapshots(vaddr, size); // (KYTY_RESULT_SNAPSHOTS: the same sites)
+	if (m_bytes_watched) [[unlikely]] BytesChanged(vaddr, size); // (KYTY_RESULT_SNAPSHOTS, KYTY_BUFFER_PIECES: the same sites)
 	if (!m_copy_feedback || m_copy_feedback->index.empty()) return;
 	auto& feedback = *m_copy_feedback;
 	if (!feedback.MayOverlap(vaddr, size)) return;
@@ -1347,6 +1347,7 @@ void BufferCache::SnapshotFrameSlow() {
 		if (m_snap_on) {
 			m_result_snapshots->Reset();
 			m_snap_on   = m_snap_pending = false;
+			m_bytes_watched = !m_behind.empty();
 			m_snap_mode = 0;
 		}
 		return;
@@ -1366,6 +1367,7 @@ void BufferCache::SnapshotFrameSlow() {
 	}
 	m_snap_mode  = mode;
 	m_snap_on    = true;
+	m_bytes_watched = true;
 	m_result_snapshots->NewFrame();
 }
 
@@ -3650,6 +3652,19 @@ std::pair<const Buffer*, BufferId> BufferCache::FindLiveBuffer(uint64_t vaddr, u
 	return {buffer, owner};
 }
 
+BufferId BufferCache::OwnerOf(uint64_t vaddr) const {
+	return LoadOwner(m_page_table.Find(vaddr >> PageTable::kPageBits));
+}
+
+std::pair<const Buffer*, BufferId> BufferCache::FindLiveReader(uint64_t vaddr, uint64_t size) const {
+	if (vaddr == 0 || !GuestRange {vaddr, size}.Valid()) return {nullptr, BufferId {}};
+	const BufferId owner = LoadOwner(m_page_table.Find(vaddr >> PageTable::kPageBits)); // (one read: LoadOwner; as FindLiveBuffer)
+	if (!owner) return {nullptr, BufferId {}};
+	const auto* buffer = m_slot_buffers.try_get(owner);
+	if (buffer == nullptr || buffer->is_deleted || !buffer->Serves(vaddr, size)) return {nullptr, BufferId {}};
+	return {buffer, owner};
+}
+
 BufferId BufferCache::FindBufferSpec(uint64_t vaddr, uint64_t size) {
 	if (vaddr == 0) {
 		return NULL_BUFFER_ID;
@@ -3909,16 +3924,19 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 	const auto end = (vaddr + size + CACHING_PAGESIZE - 1) & ~(CACHING_PAGESIZE - 1);
 	vaddr &= ~(CACHING_PAGESIZE - 1);
 	size               = end - vaddr;
+	NoteAcross(vaddr, size);
 	const auto overlap = ResolveOverlaps(vaddr, size);
 
 	constexpr auto flags  = AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress;
 	auto           memory = PieceMemory(overlap.begin, overlap.end - overlap.begin); // (KYTY_BUFFER_PIECES)
+	const auto     room   = RoomBehind(overlap.begin, overlap.end, memory.get());
 	const auto     id     = memory != nullptr
 	                            ? m_slot_buffers.insert(m_graphics, m_scheduler, overlap.begin, flags,
-	                                                    overlap.end - overlap.begin, std::move(memory))
+	                                                    overlap.end - overlap.begin + room, std::move(memory))
 	                            : m_slot_buffers.insert(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, overlap.begin,
-	                                                    flags, overlap.end - overlap.begin);
+	                                                    flags, overlap.end - overlap.begin + room);
 	auto& buffer = m_slot_buffers[id];
+	buffer.KeepRoom(room);
 	if (buffer.Memory() != nullptr) PieceTakeOver(buffer, overlap);
 	SetVulkanObjectNameF(m_graphics.device, buffer.Handle(),
 	                     "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", overlap.begin,
@@ -3960,6 +3978,7 @@ BufferCache::RelocUpload BufferCache::UploadRelocated(BufferId id, uint64_t vadd
 
 bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t size, bool is_written,
                                     bool is_texel_buffer) {
+	size = buffer.OwnPart(vaddr, size); // (KYTY_BUFFER_PIECES: the bytes behind its end are other buffers', FindPast's)
 	if (!is_written && !m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
 		// CPU cleanliness does not prove that an aliased image is current.
 		return is_texel_buffer && SynchronizeBufferFromImage(buffer, vaddr, size);
@@ -4069,10 +4088,12 @@ void BufferCache::UploadDirtyRanges(Buffer& buffer, uint64_t vaddr, uint64_t siz
 			}
 		}
 		copies.resize(merged);
+		MirrorUpload(buffer, source, copies, last_dirty); // (KYTY_BUFFER_PIECES)
 		for (const auto& copy: copies) {
 			InvalidateCopyFeedback(buffer.CpuAddress() + copy.dstOffset, copy.size);
 			NoteGpuWrite(buffer.CpuAddress() + copy.dstOffset, copy.size);
 		}
+		m_mirrored = false;
 		// Pages dirty since before the open command buffer began: copied ahead of all its commands.
 		if (const auto prologue = m_scheduler.UploadPrologue(last_dirty, buffer.written_serial)) {
 			// By device address, all of the prologue's as one command (FlushPrologueCopies): a copy command per buffer
@@ -4213,11 +4234,13 @@ void BufferCache::UploadDirtyRangesExcept(Buffer& buffer, uint64_t vaddr, uint64
 			}
 		}
 		copies.resize(merged);
+		MirrorUpload(buffer, source, copies, last_dirty); // (KYTY_BUFFER_PIECES)
 		for (const auto& copy: copies) {
 			InvalidateCopyFeedback(buffer.CpuAddress() + copy.dstOffset, copy.size);
 			NoteGpuWrite(buffer.CpuAddress() + copy.dstOffset, copy.size);
 			m_hot.NoteUpload(buffer.CpuAddress() + copy.dstOffset, copy.size, buffer.bda_read);
 		}
+		m_mirrored = false;
 		// Pages dirty since before the open command buffer began: copied ahead of all its commands.
 		if (const auto prologue = m_scheduler.UploadPrologue(last_dirty, buffer.written_serial)) {
 			// By device address, all of the prologue's as one command (FlushPrologueCopies): a copy command per buffer
@@ -4494,7 +4517,7 @@ void BufferCache::EnsureBufferContents(uint64_t vaddr, uint64_t size) {
 			spec->NoteCurrent(vaddr, size);
 		return;
 	}
-	const auto id     = FindBuffer(vaddr, size);
+	const auto id     = FindBufferToRead(vaddr, size);
 	auto&      buffer = m_slot_buffers[id];
 	TouchBuffer(buffer);
 	(void)SynchronizeBuffer(buffer, vaddr, size, false, false);
@@ -4526,7 +4549,7 @@ void BufferCache::EnsureTexelContents(uint64_t vaddr, uint64_t size) {
 	EXIT_IF(Spec::Current() != nullptr);
 	// (As ObtainBuffer's for a texel buffer read.)
 	DrainGuestReadback(vaddr, size, false, false);
-	const auto id     = FindBuffer(vaddr, size);
+	const auto id     = FindBufferToRead(vaddr, size);
 	auto&      buffer = m_slot_buffers[id];
 	TouchBuffer(buffer);
 	(void)SynchronizeBuffer(buffer, vaddr, size, false, true);
@@ -4703,8 +4726,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	}
 
 	auto* buffer = m_slot_buffers.try_get(id);
-	if (buffer == nullptr || buffer->is_deleted || !buffer->IsInBounds(vaddr, size)) {
-		id     = FindBuffer(vaddr, size);
+	if (buffer == nullptr || buffer->is_deleted || !buffer->Serves(vaddr, size, is_written)) {
+		id     = FindAgain(id, vaddr, size, is_written);
 		buffer = &m_slot_buffers[id];
 	}
 	TouchBuffer(*buffer);
@@ -5057,7 +5080,8 @@ void BufferCache::CopyBuffer(uint64_t dst_vaddr, uint64_t src_vaddr, uint64_t si
 	}
 	const auto src_id      = src_memory ? FindBuffer(src_vaddr, size) : BufferId {};
 	const auto dst_id      = dst_memory ? FindBuffer(dst_vaddr, size) : BufferId {};
-	auto [src, src_offset] = src_memory ? ObtainBuffer(src_vaddr, size, false, true, src_id)
+	(void)src_id; // (found first, before the destination's; ObtainBuffer looks again: with its id it could give one that only serves a binding)
+	auto [src, src_offset] = src_memory ? ObtainBuffer(src_vaddr, size, false, true)
 	                                    : std::pair {&m_gds_buffer, src_vaddr};
 	auto [dst, dst_offset] = dst_memory ? ObtainBuffer(dst_vaddr, size, true, true, dst_id)
 	                                    : std::pair {&m_gds_buffer, dst_vaddr};

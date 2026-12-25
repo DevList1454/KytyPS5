@@ -939,7 +939,8 @@ bool RenderExecutor::WeaveTurnAt(const uint32_t* packet, const uint32_t*& until)
 		// Its CPU-written index ranges, uploaded now into the buffers its draws bound, as ObtainBuffer would make them
 		// current; one still CPU-modified after (not uploaded, or the guest's write since) ends the part before its
 		// draw.
-		auto& buffers = m_context.GetBufferCache();
+		auto&      buffers      = m_context.GetBufferCache();
+		const auto unregistered = buffers.UnregisterEpoch();
 		for (const auto& upload: o.uploads) {
 			if (upload.made < begin) continue;
 			if (upload.made >= end) break;
@@ -947,7 +948,7 @@ bool RenderExecutor::WeaveTurnAt(const uint32_t* packet, const uint32_t*& until)
 				buffers.EnsureTexelContents(upload.address, upload.size); // (a formatted held V#)
 			else
 				buffers.SynchronizeAtTurn(upload.address, upload.size);
-			if (buffers.IsRegionCpuModified(upload.address, upload.size)) {
+			if (buffers.NotAtTurn(upload.address, upload.size, unregistered)) {
 				end = upload.made;
 				break;
 			}

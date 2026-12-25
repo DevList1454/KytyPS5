@@ -206,7 +206,12 @@ CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graph
 	      }
       }) {}
 
+void CommandScheduler::NoteAction() noexcept {
+	if (Rec() == nullptr) ++m_actions;
+}
+
 void CommandScheduler::CompleteDispatch() {
+	NoteAction();
 	// Expose command-processor/GPU overlap without a host fence. Bound the
 	// recording batch; resource retirement still uses the submission timeline.
 	// The boundary costs one all-commands dependency, which lets no part of the
@@ -240,6 +245,7 @@ void CommandScheduler::CompleteDispatch() {
 // translated. Whole, the GPU idled through its translation (3-4.5 ms for the big passes) and ran it after, late into the
 // next frame, where the next frame's culling readbacks waited for it.
 void CommandScheduler::CompleteDraws(uint32_t draws) {
+	NoteAction();
 	if (Rec() == nullptr && FlushedDeferred(draws)) return;
 	const auto batch = kyty_local_draw_batch.load(std::memory_order_relaxed);
 	if (Rec() != nullptr || batch == 0 || (m_recorded_draws += draws) < batch) {

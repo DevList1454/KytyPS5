@@ -36,6 +36,8 @@ public:
 	void           Finish();
 	// Finish a complete dispatch; may submit, but never waits for the GPU.
 	void           CompleteDispatch();
+	// How many draws and dispatches of the game were completed (these two): what two lookups for the same one have alike.
+	[[nodiscard]] uint64_t Actions() const noexcept { return m_actions; }
 	// Finish `draws` complete draws; may submit (KYTY_DRAW_BATCH), but never waits for the GPU.
 	void           CompleteDraws(uint32_t draws);
 	// A flush nothing waits on: deferred while the GPU has KYTY_FLUSH_DEFER submissions to run.
@@ -206,6 +208,8 @@ private:
 
 	// The open buffer's upload prologue (UploadPrologue), ended and put ahead of it in its submission.
 	[[nodiscard]] SubmitEntry ClosePrologue();
+	void     NoteAction() noexcept;
+	uint64_t m_actions = 0;
 	// The GPU still runs work of this scheduler's the driver has (CompleteDispatch, CompleteDraws).
 	[[nodiscard]] bool GpuBusy();
 	// A deferred flush done once the GPU is down to its last submission, asked every 16 units of `weight`

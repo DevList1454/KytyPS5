@@ -521,6 +521,11 @@ vk::DeviceAddress Buffer::BufferDeviceAddress() const noexcept {
 	return m_device_address;
 }
 
+void Buffer::KeepRoom(uint64_t bytes) noexcept {
+	m_size -= bytes, m_room = bytes;
+	if (m_memory != nullptr) m_memory->m_used -= bytes;
+}
+
 bool Buffer::IsInBounds(uint64_t address, uint64_t size) const noexcept {
 	return address >= m_cpu_address && size <= Size() && address - m_cpu_address <= Size() - size;
 }

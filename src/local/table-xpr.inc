@@ -3436,7 +3436,7 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 					// (The epochs before the lookup and before the clean check.)
 						const auto registration_before = buffer_cache.RegistrationEpoch();
 						const auto epoch               = buffer_cache.CpuModificationEpoch(address, size);
-						const auto [found, id]         = buffer_cache.FindLiveBuffer(address, size);
+						const auto [found, id]         = buffer_cache.FindLiveReader(address, size);
 						if (found == nullptr) return false;
 						bool taken_dirty = false;
 						if (t_weave_keep == 0) {
@@ -3484,7 +3484,7 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 						Spec::t_pending_ok  = pending_ok;
 						Spec::t_pending_hit = false;
 					}
-					const auto [owner, offset] = buffer_cache.ObtainBuffer(address, size, false, formatted);
+					const auto [owner, offset] = buffer_cache.ObtainBuffer(address, size, false, formatted, BufferCache::ToRead);
 					if (spec_here) Spec::t_pending_ok = false;
 					region_epochs.fill({UINT64_MAX, 0});
 					if (spec_here && owner == nullptr && Spec::t_pending_hit) {
@@ -3501,7 +3501,7 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 					}
 					// (The epoch before the dirty check: a write after it moves the epoch.)
 					fresh.cpu_epoch = buffer_cache.CpuModificationEpoch(address, size);
-					if (owner == nullptr || buffer_cache.GetBufferIfLive(buffer_cache.FindBuffer(address, size)) != owner ||
+					if (owner == nullptr || buffer_cache.GetBufferIfLive(buffer_cache.FindBufferToRead(address, size)) != owner ||
 					    buffer_cache.IsRegionCpuModified(address, size))
 						return false;
 					if (Spec::Current() != nullptr && buffer_cache.IsRegionCpuDirty(address, size)) fresh.cpu_epoch = 0;
@@ -3511,7 +3511,7 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 					fresh.size         = size;
 					// (The owner's: after ObtainBuffer's own registrations. A speculation's: before its lookup, which the
 					// render thread's registrations may pass.)
-					fresh.registration = Spec::Current() != nullptr ? registration_before : buffer_cache.RegistrationEpoch();
+					fresh.registration = Spec::Current() != nullptr ? registration_before : buffer_cache.ProofEpoch(address, size);
 				}
 				held = fresh;
 			}
@@ -4395,7 +4395,7 @@ RenderExecutor::TableResult RenderExecutor::TableDraw(CommandBuffer& buffer, Tab
 			const bool args                = &held == &table.args;
 			const auto registration_before = buffer_cache.RegistrationEpoch();
 			const auto epoch               = buffer_cache.CpuModificationEpoch(address, size);
-			const auto [found, id]         = buffer_cache.FindLiveBuffer(address, size);
+			const auto [found, id]         = buffer_cache.FindLiveReader(address, size);
 			if (found == nullptr) return {};
 			// (KYTY_WEAVE_KEEP_DIRTY bit 2, F: judged by its own pages; one proven so while a protection is queued
 			// in its regions (its epoch read 0) is noted with Weave::UnprovenEpoch, no entry kept. Dirty with that
@@ -4430,11 +4430,11 @@ RenderExecutor::TableResult RenderExecutor::TableDraw(CommandBuffer& buffer, Tab
 		std::optional<BufferCache::AheadSite> ahead_site; // (the lookup's site: read by a speculation's lookup only)
 		if (spec_state != nullptr) ahead_site.emplace(&held == &table.args ? 4 : 3);
 		// (Relocation on: these lookups' references are recorded relocatable, not noted as other references: RelocScope.)
-		const auto lookup = [&] { return buffer_cache.ObtainBuffer(address, size, false); };
+		const auto lookup = [&] { return buffer_cache.ObtainBuffer(address, size, false, false, BufferCache::ToRead); };
 		const auto result = reloc ? (RelocScope(&held == &table.args ? Spec::RelocArgs : Spec::RelocIndex), lookup()) : lookup();
 		region_epochs.fill({UINT64_MAX, 0}); // (its uploads may have moved them)
 		const auto owner  = spec_state != nullptr ? buffer_cache.RegisteredBuffer(address, size)
-		                                               : buffer_cache.FindBuffer(address, size);
+		                                               : buffer_cache.FindBufferToRead(address, size);
 		if (result.first != nullptr && buffer_cache.GetBufferIfLive(owner) == result.first) {
 			// The buffer within the tracker region of the address (one region's epoch proves it) when none of it is
 			// CPU-dirty, else the range. (The epoch before the dirty check: a write after it moves the epoch.)
