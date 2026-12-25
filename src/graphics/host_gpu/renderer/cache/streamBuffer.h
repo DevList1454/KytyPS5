@@ -139,9 +139,11 @@ public:
 	void                   KeepRoom(uint64_t bytes) noexcept;
 	[[nodiscard]] uint64_t Room() const noexcept { return m_room; }
 	// Whether a binding of the range may be made of this buffer: its own bytes, or, only read, bytes from its own on into those behind it.
+	// (Nearly always its own: asked for every binding, so written out here; `at` wraps round for an address before it.)
 	[[nodiscard]] bool Serves(uint64_t address, uint64_t size, bool is_written = false) const noexcept {
-		return IsInBounds(address, size) || (!is_written && address >= m_cpu_address && address < End() &&
-		                                     address + size <= End() + past.load(std::memory_order_acquire));
+		const auto at = address - m_cpu_address;
+		if (size <= m_size && at <= m_size - size) [[likely]] return true;
+		return !is_written && at < m_size && at + size <= m_size + past.load(std::memory_order_acquire);
 	}
 	// How much of a range that begins in it is its own.
 	[[nodiscard]] uint64_t OwnPart(uint64_t address, uint64_t size) const noexcept { return std::min(size, End() - address); }
