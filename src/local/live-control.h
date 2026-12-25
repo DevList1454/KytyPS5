@@ -149,6 +149,7 @@ inline void Flip() {
 		                                     // (The draws the weave's workers made or left to this thread: KytyPS5 v3 S416. The holes are
 		                                     // counted as a worker ends a parcel: of this frame's parcels, or of the next one's.)
 		                                     C::WeaveParcels, C::WeaveParcelsOpened, C::WeaveParcelsEmpty, C::WeaveParcelsRefusedLate,
+		                                     C::WeaveParcelsDistrusted, C::WeaveParcelsBehind,
 		                                     C::WeaveParcelsRefusedRegisters, C::WeaveParcelsRefusedMapping, C::WeaveParcelsRefusedShaders,
 		                                     C::WeaveParcelsRefusedImageStart, C::WeaveParcelsRefusedBda, C::WeaveParcelsRefusedCopies,
 		                                     C::WeaveParcelsRefusedRing, C::WeaveParcelsRefusedFreed, C::WeaveParcelsRefusedCapture,

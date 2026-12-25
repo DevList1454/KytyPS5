@@ -67,6 +67,11 @@ void WeaveOutOfStep() {
 	Weave::WakeReader();
 }
 
+// A parcel passed without a look, counted (a function of its own: its caller keeps its shape).
+[[gnu::noinline]] void WeavePassedUnseen(bool distrusted) {
+	LiveCounters::Add(distrusted ? LiveCounters::WeaveParcelsDistrusted : LiveCounters::WeaveParcelsBehind);
+}
+
 // A parcel a worker is still on (Taken): waited for only when its pace so far (the time since it took the parcel over
 // the dwords it has reached) says it is done within Weave::WaitBudgetUs, and at most that long. Its state then.
 [[nodiscard]] uint32_t WeaveWait(const Weave::Parcel& parcel) {
@@ -505,6 +510,7 @@ int64_t CommandProcessor::WeaveFind(const Pm4Execution::BufferCursor& cursor) {
 		    parcel.sequence < g_weave_order.sequence ||
 		    (parcel.sequence == g_weave_order.sequence && (parcel.guest != base || parcel.first < packet));
 		if (!behind && !distrusted) break;
+		WeavePassedUnseen(distrusted);
 		Weave::PassParcel(parcel);
 	}
 	if (order.cursor < published) {

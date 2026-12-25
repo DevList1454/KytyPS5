@@ -697,6 +697,8 @@ enum Id : uint32_t {
 	WeaveHoleOther,
 	WeaveAsksDeclined,   // questions of the weave's threads to the texture cache given up after 5 us: its lock was held (textureCache.cpp, LockToAsk)
 	WeaveParcelsEmpty,   // parcels with nothing to open: their walk spoiled or lost, no draw made, no slab, or a pipeline evicted since
+	WeaveParcelsDistrusted, // parcels passed without a look: cut from registers found not to be the GPU thread's (WeaveOutOfStep), until the reader's next sync
+	WeaveParcelsBehind,     // ... that the GPU thread was past already
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
@@ -742,7 +744,7 @@ inline constexpr const char* Names[Count] = {
     "piece_taken_over", "piece_compared", "piece_mismatch",
     "weave_hole_packet", "weave_hole_pair", "weave_hole_shaders", "weave_hole_variant", "weave_hole_state", "weave_hole_targets",
     "weave_hole_tables", "weave_hole_set", "weave_hole_buffer", "weave_hole_ring_room", "weave_hole_memory", "weave_hole_other",
-    "weave_asks_declined", "weave_parcels_empty",
+    "weave_asks_declined", "weave_parcels_empty", "weave_parcels_distrusted", "weave_parcels_behind",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed"};
 
