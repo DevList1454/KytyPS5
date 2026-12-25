@@ -447,7 +447,7 @@ std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint6
 	}
 	VkMemoryRequirements needs {};
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferMemoryRequirements(static_cast<VkDevice>(graphics.device), memory->m_whole, &needs);
-	if (needs.alignment > Placed) {
+	if (needs.alignment > Placed || needs.size > size) {
 		g_fit = 0;
 		vmaDestroyBuffer(graphics.allocator, std::exchange(memory->m_whole, VK_NULL_HANDLE), std::exchange(memory->m_allocation, nullptr));
 		return nullptr;
