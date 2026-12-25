@@ -31,7 +31,7 @@
 //   free, where the driver says so, and the caches not come by it to where they let go of everything unused (m_critical_gc_memory). It
 //   goes with its last buffer
 //   only: what is unmapped or let go inside it before frees nothing.
-// - The room a growing buffer gets stops at the piece's edge.
+// - The room a growing buffer gets stops at the piece's edge, and that of one beside an area at the area's.
 // - A buffer reaching past it all the same gets its own memory, as without this, and so does every one that grows over it: one such buffer
 //   took the whole area out of its piece, with a copy of all of it and up to 15 MiB of padding (six of the first world's eight areas in a
 //   launch, S419). So what asks for one is served otherwise (S420):
@@ -433,6 +433,12 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 	auto room = PieceThere(vaddr, size);
 	if (room.memory != nullptr) return {room.begin, room.end};
 	room = PieceStretch(vaddr, size);
+	if (room.why != 0) { // (in no area, or over an edge: up to the next edge on either side, else its room would run into an area from outside)
+		const auto after = m_areas.lower_bound(vaddr + size), from = m_areas.upper_bound(vaddr);
+		if (after != m_areas.end()) room.end = after->first;
+		if (after != m_areas.begin() && std::prev(after)->second >= vaddr + size) room.end = std::min(room.end, std::prev(after)->second);
+		if (from != m_areas.begin()) room.begin = std::prev(from)->second <= vaddr ? std::prev(from)->second : std::prev(from)->first;
+	}
 	// Nor into a piece beside it, whose buffers would be copied out for it: up to the next of its bytes that may still take one.
 	for (const auto& piece: m_pieces) {
 		if (piece.memory.expired()) continue;

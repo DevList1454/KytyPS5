@@ -604,7 +604,7 @@ private:
 	void PieceFrame(uint64_t tick);
 	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets
 	// (ResolveOverlaps) stays inside, else it would leave the piece's memory for a neighbour's first bytes. No piece yet: those of the
-	// stretch one could be made for, or none, 0 and UINT64_MAX; and in either case not into a piece beside it.
+	// stretch one could be made for, or, in no area or over an edge, the next edges on either side; and in any case not into a piece beside it.
 	[[nodiscard]] std::pair<uint64_t, uint64_t> PieceEdges(uint64_t vaddr, uint64_t size) const;
 	// The memory a new buffer over [begin, begin + size) is bound into; null: it gets its own.
 	[[nodiscard]] std::shared_ptr<BufferMemory> PieceMemory(uint64_t begin, uint64_t size);
