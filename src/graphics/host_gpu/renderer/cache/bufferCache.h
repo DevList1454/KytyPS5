@@ -441,8 +441,9 @@ public:
 		uint64_t written_bytes = 0, refused_bytes = 0, older_bytes = 0;
 	};
 	[[nodiscard]] FreedReadbackCounts TakeFreedReadbackCounts() { return std::exchange(m_freed_counts, {}); }
-	// The game mapped, or unmapped, [vaddr, vaddr + size) in one call (GpuResourceManager; KYTY_BUFFER_PIECES).
-	void PieceMapped(uint64_t vaddr, uint64_t size);
+	// The game mapped [vaddr, vaddr + size), a part of its area [area, area + area_size) (0, 0: none known), or unmapped it
+	// (GpuResourceManager; KYTY_BUFFER_PIECES).
+	void PieceMapped(uint64_t vaddr, uint64_t size, uint64_t area, uint64_t area_size);
 	void PieceUnmapped(uint64_t vaddr, uint64_t size);
 	// The mapped parts of registered buffers in [begin, end), adjacent ones merged.
 	// The mapped parts of guest [vaddr, vaddr + size) (GpuResourceManager::MappedRanges), added to `out`.

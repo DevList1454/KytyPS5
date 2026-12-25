@@ -1307,15 +1307,18 @@ static constexpr uint64_t GUEST_DEFAULT_MAP_BASE = 0x200000000ull;
 // mapping inside one placement is a part of it (a pool or reservation the game maps piece by piece). Its own lock, a
 // leaf: taken under the memory operations' lock by the guest's calls, and by the GPU thread's lookups.
 // Kept only with KYTY_LEAP_GUEST_EDGE set non-zero at start-up (read once, before any guest memory call): otherwise,
-// the default, nothing here runs on any guest call (no lock, no insert or erase) and GuestPlacement knows no placement.
+// the default, no guest call locks, inserts or erases here and GuestPlacement knows no placement. (g_guest_areas below, the few
+// large ones, is always kept.)
 static const bool g_guest_placements_kept = [] {
 	const char* value = std::getenv("KYTY_LEAP_GUEST_EDGE");
 	return value != nullptr && *value != '\0' && std::strtoll(value, nullptr, 10) != 0;
 }();
+// `least`: the smallest placement noted (a part left of one too); smaller ones only end what they lie over.
 class GuestPlacements {
 public:
+	explicit GuestPlacements(bool kept, uint64_t least = 1): m_kept(kept), m_least(least) {}
 	void Place(uint64_t start, uint64_t size) {
-		if (!g_guest_placements_kept || size == 0 || UINT64_MAX - start < size) return;
+		if (!m_kept || size == 0 || UINT64_MAX - start < size) return;
 		const auto      end = start + size;
 		std::lock_guard lock(m_mutex);
 		auto            it = m_by_start.upper_bound(start);
@@ -1327,13 +1330,13 @@ public:
 				continue;
 			}
 			it = m_by_start.erase(it);
-			if (from < start) m_by_start.emplace(from, start);
-			if (to > end) m_by_start.emplace(end, to);
+			if (from < start && start - from >= m_least) m_by_start.emplace(from, start);
+			if (to > end && to - end >= m_least) m_by_start.emplace(end, to);
 		}
-		m_by_start.emplace(start, end);
+		if (size >= m_least) m_by_start.emplace(start, end);
 	}
 	void PlaceFixed(uint64_t start, uint64_t size) {
-		if (!g_guest_placements_kept || size == 0 || UINT64_MAX - start < size) return;
+		if (!m_kept || size == 0 || UINT64_MAX - start < size) return;
 		{
 			std::lock_guard lock(m_mutex);
 			if (const auto it = m_by_start.upper_bound(start); it != m_by_start.begin() && std::prev(it)->second >= start + size)
@@ -1342,14 +1345,14 @@ public:
 		Place(start, size);
 	}
 	void RemoveWithin(uint64_t start, uint64_t size) {
-		if (!g_guest_placements_kept || size == 0 || UINT64_MAX - start < size) return;
+		if (!m_kept || size == 0 || UINT64_MAX - start < size) return;
 		const auto      end = start + size;
 		std::lock_guard lock(m_mutex);
 		for (auto it = m_by_start.lower_bound(start); it != m_by_start.end() && it->first < end;)
 			it = it->second <= end ? m_by_start.erase(it) : std::next(it);
 	}
 	bool Find(uint64_t address, uint64_t* base, uint64_t* size) {
-		if (!g_guest_placements_kept) return false;
+		if (!m_kept) return false;
 		std::lock_guard lock(m_mutex);
 		auto            it = m_by_start.upper_bound(address);
 		if (it == m_by_start.begin()) return false;
@@ -1361,11 +1364,38 @@ public:
 	}
 
 private:
+	const bool                   m_kept;
+	const uint64_t               m_least;
 	std::mutex                   m_mutex;
 	std::map<uint64_t, uint64_t> m_by_start; // start -> end, disjoint
 };
 // (Never freed: the GPU thread may look one up while statics are destroyed at exit.)
-static GuestPlacements& g_guest_placements = *new GuestPlacements;
+static GuestPlacements& g_guest_placements = *new GuestPlacements(g_guest_placements_kept);
+
+// KYTY_BUFFER_PIECES (bufferPieces.cpp): the placements of 16 MiB and more, among them the game's large areas. Its page allocator
+// reserves one in one call (sceKernelReserveVirtualRange) and maps it at once with whatever runs of pages are free: whole in the first
+// world, in hundreds of mappings later (Demon's Souls, PlatformPageAllocator::RequestVirtualPages, eboot 0x80d9a0; KytyPS5 v3 S418).
+// Always kept (some 0.03 us a call): whether the switch is on is decided on another thread, and it can be set live. Read by the game's
+// own threads only (GuestArea), who take each mapping's area along to the GPU thread: that one never waits for its lock.
+static GuestPlacements& g_guest_areas = *new GuestPlacements(true, uint64_t {16} << 20u);
+
+bool GuestArea(uint64_t vaddr, uint64_t* base, uint64_t* size) {
+	return g_guest_areas.Find(vaddr, base, size);
+}
+
+// The game placed [start, start + size) where the kernel chose (Placed), or at an address of its own (PlacedFixed); unmapped it.
+static void Placed(uint64_t start, uint64_t size) {
+	g_guest_placements.Place(start, size);
+	g_guest_areas.Place(start, size);
+}
+static void PlacedFixed(uint64_t start, uint64_t size) {
+	g_guest_placements.PlaceFixed(start, size);
+	g_guest_areas.PlaceFixed(start, size);
+}
+static void Unplaced(uint64_t start, uint64_t size) {
+	g_guest_placements.RemoveWithin(start, size);
+	g_guest_areas.RemoveWithin(start, size);
+}
 
 bool GuestPlacement(uint64_t vaddr, uint64_t* base, uint64_t* size) {
 	return base != nullptr && size != nullptr && g_guest_placements.Find(vaddr, base, size);
@@ -3523,9 +3553,9 @@ int32_t KYTY_SYSV_ABI KernelMapNamedFlexibleMemory(void** addr_in_out, size_t le
 	     Common::EnumName(gpu_mode).c_str());
 
 	if ((flags & GUEST_MAP_FIXED) != 0) {
-		g_guest_placements.PlaceFixed(out_addr, len);
+		PlacedFixed(out_addr, len);
 	} else {
-		g_guest_placements.Place(out_addr, len);
+		Placed(out_addr, len);
 	}
 
 	residency_lock.unlock();
@@ -3781,7 +3811,7 @@ int KYTY_SYSV_ABI KernelMunmap(uint64_t vaddr, size_t len) {
 	if (result != OK) {
 		RestoreGpuRangeProtection(vaddr, len);
 	} else {
-		g_guest_placements.RemoveWithin(vaddr, len);
+		Unplaced(vaddr, len);
 	}
 	return result;
 }
@@ -4098,7 +4128,7 @@ static int ReleaseDirectMemoryInternal(int64_t start, size_t len) {
 
 	for (const auto& alias: mapped_aliases) {
 		EXIT_IF(!g_virtual_ranges->Remove(alias.map_vaddr, alias.map_size));
-		g_guest_placements.RemoveWithin(alias.map_vaddr, alias.map_size);
+		Unplaced(alias.map_vaddr, alias.map_size);
 	}
 
 	for (const auto& block: allocated_span) {
@@ -4337,9 +4367,9 @@ int KYTY_SYSV_ABI KernelMapDirectMemory(void** addr, size_t len, int prot, int f
 	}
 
 	if (fixed || consumed_reservation) {
-		g_guest_placements.PlaceFixed(out_addr, len);
+		PlacedFixed(out_addr, len);
 	} else {
-		g_guest_placements.Place(out_addr, len);
+		Placed(out_addr, len);
 	}
 
 	residency_lock.unlock();
@@ -4701,9 +4731,9 @@ int KYTY_SYSV_ABI KernelReserveVirtualRange(void** addr, size_t len, int flags, 
 		return KERNEL_ERROR_EBUSY;
 	}
 	if ((flags & GUEST_MAP_FIXED) != 0) {
-		g_guest_placements.PlaceFixed(out_addr, len);
+		PlacedFixed(out_addr, len);
 	} else {
-		g_guest_placements.Place(out_addr, len);
+		Placed(out_addr, len);
 	}
 
 	*addr = reinterpret_cast<void*>(out_addr);
@@ -4920,9 +4950,9 @@ static uint64_t AllocateGuestRuntimeMemory(uint64_t search_addr, uint64_t size,
 		return 0;
 	}
 	if (fixed) {
-		g_guest_placements.PlaceFixed(vaddr, mapped_size);
+		PlacedFixed(vaddr, mapped_size);
 	} else {
-		g_guest_placements.Place(vaddr, mapped_size);
+		Placed(vaddr, mapped_size);
 	}
 	MapGpuRange(vaddr, mapped_size);
 	return vaddr;
@@ -5007,7 +5037,7 @@ bool FreeGuestMemory(uint64_t vaddr, uint64_t size) {
 	if (!freed) {
 		RestoreGpuRangeProtection(vaddr, mapped_size);
 	} else {
-		g_guest_placements.RemoveWithin(vaddr, mapped_size);
+		Unplaced(vaddr, mapped_size);
 	}
 	return freed;
 }

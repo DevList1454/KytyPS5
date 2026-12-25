@@ -217,6 +217,9 @@ bool                   TryReadPrtBacking(uint64_t vaddr, void* data, uint64_t si
 // The guest's own placement `vaddr` lies in (the range one hint-less mapping or reservation got, or a fixed one outside
 // any: memory.cpp GuestPlacements), mapped or not; false when none. Takes a leaf lock of its own only (any thread).
 bool                   GuestPlacement(uint64_t vaddr, uint64_t* base, uint64_t* size);
+// The guest's large area `vaddr` lies in (KYTY_BUFFER_PIECES: a placement of 16 MiB and more, memory.cpp g_guest_areas); false when
+// none. For the guest's threads, at a mapping: the GPU thread is told with it (GpuResourceManager::MapMemory).
+bool                   GuestArea(uint64_t vaddr, uint64_t* base, uint64_t* size);
 // Whether placements are kept this boot (KYTY_LEAP_GUEST_EDGE non-zero at start-up); else GuestPlacement knows none.
 bool                   GuestPlacementsKept();
 // Whether guest mappings cover all of [vaddr, vaddr + size), and the parts they cover (as

@@ -50,7 +50,7 @@ int64_t Mode() {
 
 } // namespace
 
-void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size) {
+void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size, uint64_t /*area*/, uint64_t /*area_size*/) {
 	PieceUnmapped(vaddr, size); // (mapped anew over what was there)
 	if (size >= Least && size <= Most) m_pieces[vaddr].size = size;
 }

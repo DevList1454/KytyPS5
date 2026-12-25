@@ -233,7 +233,13 @@ bool GpuResourceManager::IsMapped(uint64_t vaddr, uint64_t size) const noexcept 
 }
 
 void GpuResourceManager::MapMemory(uint64_t vaddr, uint64_t size) {
-	const auto map = [this, vaddr, size] { MapOnGpuThread(vaddr, size); };
+	// (KYTY_BUFFER_PIECES: the game's area the mapping is a part of, looked up here, on the game's thread.)
+	uint64_t area = 0, area_size = 0;
+	(void)LibKernel::Memory::GuestArea(vaddr, &area, &area_size);
+	const auto map = [this, vaddr, size, area, area_size] {
+		m_buffer_cache.PieceMapped(vaddr, size, area, area_size);
+		MapOnGpuThread(vaddr, size);
+	};
 	if (m_gpu) {
 		// A pending readback writes its backing when it finishes, which a new mapping aliasing
 		// mapped memory would show; memory nothing else maps has no readback pending.
@@ -249,7 +255,6 @@ void GpuResourceManager::MapMemory(uint64_t vaddr, uint64_t size) {
 
 void GpuResourceManager::MapOnGpuThread(uint64_t vaddr, uint64_t size) {
 	m_texture_cache.MapMemory(vaddr, size);
-	m_buffer_cache.PieceMapped(vaddr, size); // (KYTY_BUFFER_PIECES)
 	{
 		const WaitLog::Taken lock(m_mapped_ranges_mutex, "the table of mapped memory");
 		m_mapped_ranges.Add(vaddr, size);
@@ -269,10 +274,17 @@ void GpuResourceManager::MapOnGpuThread(uint64_t vaddr, uint64_t size) {
 void GpuResourceManager::MapMemoryBatch(const std::vector<std::pair<uint64_t, uint64_t>>& ranges) {
 	if (ranges.empty()) return;
 	bool aliased = false;
-	for (const auto& [vaddr, size]: ranges) aliased |= !LibKernel::Memory::IsUniqueGuestBackingRange(vaddr, size);
-	const auto map = [this, &ranges, aliased] {
+	std::vector<std::pair<uint64_t, uint64_t>> areas(ranges.size()); // (as MapMemory's)
+	for (size_t i = 0; i < ranges.size(); ++i) {
+		aliased |= !LibKernel::Memory::IsUniqueGuestBackingRange(ranges[i].first, ranges[i].second);
+		(void)LibKernel::Memory::GuestArea(ranges[i].first, &areas[i].first, &areas[i].second);
+	}
+	const auto map = [this, &ranges, &areas, aliased] {
 		if (aliased) m_buffer_cache.DrainGuestReadback();
-		for (const auto& [vaddr, size]: ranges) MapOnGpuThread(vaddr, size);
+		for (size_t i = 0; i < ranges.size(); ++i) {
+			m_buffer_cache.PieceMapped(ranges[i].first, ranges[i].second, areas[i].first, areas[i].second);
+			MapOnGpuThread(ranges[i].first, ranges[i].second);
+		}
 	};
 	if (m_gpu) m_gpu->SendCommandSync(map);
 	else map();
