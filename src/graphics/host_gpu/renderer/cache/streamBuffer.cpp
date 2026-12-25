@@ -411,11 +411,11 @@ static vk::DeviceAddress AddressOf(const GraphicContext& graphics, vk::Buffer bu
 	return graphics.device.getBufferAddress(info);
 }
 
-// Whether this driver has buffers lie by the guest's 16 KiB pages, side by side: asked once, of one page's (the GPU thread's). No driver
-// is known that wants more, or rounds a buffer's size up past that.
+// Whether this driver has buffers lie by the guest's 16 KiB pages, side by side: asked once, of one page's (the GPU thread's), and of each
+// piece's own (Make). No driver is known that wants more, or rounds a buffer's size up past that.
+static int  g_fit = -1; // (not asked yet)
 static bool FitByPages(const GraphicContext& graphics, vk::BufferUsageFlags flags) {
-	static int fit = -1;
-	if (fit >= 0) return fit != 0;
+	if (g_fit >= 0) return g_fit != 0;
 	uint32_t             families[2] {};
 	const auto           info   = static_cast<VkBufferCreateInfo>(GameBufferInfo(graphics, flags, Placed, families));
 	const auto           device = static_cast<VkDevice>(graphics.device);
@@ -424,8 +424,8 @@ static bool FitByPages(const GraphicContext& graphics, vk::BufferUsageFlags flag
 	if (VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateBuffer(device, &info, nullptr, &page) != VK_SUCCESS) return false;
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferMemoryRequirements(device, page, &needs);
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyBuffer(device, page, nullptr);
-	fit = needs.alignment <= Placed && needs.size <= Placed ? 1 : 0;
-	return fit != 0;
+	g_fit = needs.alignment <= Placed && needs.size <= Placed ? 1 : 0;
+	return g_fit != 0;
 }
 
 std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint64_t cpu_address, vk::BufferUsageFlags flags, uint64_t size) {
@@ -443,6 +443,13 @@ std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint6
 	if (vmaCreateBuffer(graphics.allocator, &info, &allocation, &memory->m_whole, &memory->m_allocation, nullptr) != VK_SUCCESS) {
 		memory->m_whole      = VK_NULL_HANDLE;
 		memory->m_allocation = nullptr;
+		return nullptr;
+	}
+	VkMemoryRequirements needs {};
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferMemoryRequirements(static_cast<VkDevice>(graphics.device), memory->m_whole, &needs);
+	if (needs.alignment > Placed) {
+		g_fit = 0;
+		vmaDestroyBuffer(graphics.allocator, std::exchange(memory->m_whole, VK_NULL_HANDLE), std::exchange(memory->m_allocation, nullptr));
 		return nullptr;
 	}
 	memory->m_address = AddressOf(graphics, memory->m_whole);
