@@ -122,6 +122,9 @@ public:
 	void                   EnsureBdaReadable(std::span<const GuestRange> ranges);
 	// Every page EnsureBdaReadable looks at for `range` (its head) held by a buffer now.
 	[[nodiscard]] bool     BdaHeadHeld(const GuestRange& range) const;
+	// Pages shaders read through the address table, [page, end): up to where one of the game's areas ends or begins between them, or all.
+	// A buffer across that edge would keep the area's own out of its piece (KYTY_BUFFER_PIECES).
+	[[nodiscard]] uint64_t PagesToEdge(uint64_t page, uint64_t end) const;
 	[[nodiscard]] std::pair<Buffer*, uint64_t> ObtainBuffer(uint64_t vaddr, uint64_t size,
 	                                                        bool     is_written,
 	                                                        bool     is_texel_buffer = false,
@@ -538,6 +541,8 @@ private:
 		std::shared_ptr<BufferMemory> memory;
 		uint32_t                      why = 0;
 	};
+	// The first edge of an area strictly inside [from, to), 0: none.
+	[[nodiscard]] uint64_t  EdgeIn(uint64_t from, uint64_t to) const;
 	[[nodiscard]] PieceRoom PieceThere(uint64_t vaddr, uint64_t size) const;
 	[[nodiscard]] PieceRoom PieceStretch(uint64_t vaddr, uint64_t size) const;
 	void                    PieceGone(uint64_t vaddr, uint64_t size);

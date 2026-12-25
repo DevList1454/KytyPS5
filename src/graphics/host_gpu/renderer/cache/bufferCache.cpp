@@ -4458,9 +4458,10 @@ void BufferCache::EnsureBdaReadable(std::span<const GuestRange> ranges) {
 				++page;
 				continue;
 			}
-			// (One buffer for a run of such pages.)
+			// (One buffer for a run of such pages, but none across the edge of an area of the game's: the shader finds each page by itself.)
 			auto end = page + 1;
 			while (end <= last && !held(end)) ++end;
+			end = PagesToEdge(page, end); // (KYTY_BUFFER_PIECES)
 			const auto begin = page << PageTable::kPageBits, bytes = (end - page) << PageTable::kPageBits;
 			if (IsGpuMapped(begin, bytes) && LibKernel::Memory::IsFullyMapped(begin, bytes)) {
 				auto& buffer    = m_slot_buffers[FindBuffer(begin, bytes)];

@@ -111,6 +111,22 @@ void BufferCache::PieceGone(uint64_t vaddr, uint64_t size) {
 	}
 }
 
+uint64_t BufferCache::EdgeIn(uint64_t from, uint64_t to) const {
+	const auto next = m_areas.upper_bound(from);
+	uint64_t   edge = next != m_areas.end() ? next->first : to;
+	if (next != m_areas.begin())
+		if (const auto end = std::prev(next)->second; end > from) edge = std::min(edge, end);
+	return edge < to && edge % CACHING_PAGESIZE == 0 ? edge : 0; // (a buffer's place is a page's)
+}
+
+uint64_t BufferCache::PagesToEdge(uint64_t page, uint64_t end) const {
+	if (Mode() == 0) return end;
+	const auto edge = EdgeIn(page << CACHING_PAGEBITS, end << CACHING_PAGEBITS);
+	if (edge == 0) return end;
+	LiveCounters::Add(LiveCounters::PieceRunsCut);
+	return edge >> CACHING_PAGEBITS;
+}
+
 BufferCache::PieceRoom BufferCache::PieceThere(uint64_t vaddr, uint64_t size) const {
 	for (const auto& piece: m_pieces) {
 		if (vaddr < piece.begin || vaddr + size > piece.end || (piece.seldom == Seldom && size < (piece.end - piece.begin) / 8)) continue;

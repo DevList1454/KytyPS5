@@ -187,10 +187,13 @@ void FaultManager::ProcessFaultBuffer() {
 			EXIT_IF(end - start > std::numeric_limits<uint32_t>::max());
 			// KYTY_HOT_CONSTANTS: a fault on a hole bans its page and lifts it (hot-constants.h).
 			m_buffer_cache.HotNoteFault(start, end - start);
-			// Unmapped since the GPU recorded the access (GpuResourceManager::UnmapMemory no
-			// longer waits for this processing): no buffer over memory that is gone.
-			if (!m_buffer_cache.IsGpuMapped(start, end - start)) return;
-			m_buffer_cache.GetBuffer(m_buffer_cache.FindBuffer(start, end - start)).bda_read = true;
+			for (uint64_t to = 0; start < end; start = to) {
+				to = m_buffer_cache.PagesToEdge(start >> BufferCache::CACHING_PAGEBITS, end >> BufferCache::CACHING_PAGEBITS) << BufferCache::CACHING_PAGEBITS;
+				// Unmapped since the GPU recorded the access (GpuResourceManager::UnmapMemory no
+				// longer waits for this processing): no buffer over memory that is gone.
+				if (!m_buffer_cache.IsGpuMapped(start, to - start)) continue;
+				m_buffer_cache.GetBuffer(m_buffer_cache.FindBuffer(start, to - start)).bda_read = true;
+			}
 		});
 		m_fault_areas[area] = 0;
 	});
