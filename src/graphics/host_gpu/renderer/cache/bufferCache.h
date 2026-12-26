@@ -602,8 +602,11 @@ private:
 	[[nodiscard]] PieceRoom PieceThere(uint64_t vaddr, uint64_t size) const;
 	[[nodiscard]] PieceRoom PieceStretch(uint64_t vaddr, uint64_t size) const;
 	void                    PieceGone(uint64_t vaddr, uint64_t size);
-	void                    PlaceArea(uint64_t vaddr, uint64_t size); // one area from now on, or none (too small or large), whatever stood there
+	bool                    PlaceArea(uint64_t vaddr, uint64_t size); // one area from now on (true: a new one), or none (too small or large), whatever stood there
 	void                    RemoveAreas(uint64_t vaddr, uint64_t size); // those that lie in it whole
+	// The buffers left over the edges of an area just placed, cut there; one in two at `at`, which lies inside it.
+	void                    CutAtEdges(uint64_t vaddr, uint64_t size);
+	void                    CutBuffer(BufferId id, uint64_t at, GuestRange area);
 	// Each flip (RunGarbageCollector): now and then a look at how much of each piece its buffers use.
 	void PieceFrame(uint64_t tick);
 	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets

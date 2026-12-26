@@ -93,13 +93,15 @@ int64_t Mode() {
 void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size, uint64_t area, uint64_t area_size) {
 	PieceGone(vaddr, size); // (mapped over what was there: as if unmapped first, which nearly every caller does)
 	if (Fits(area_size)) vaddr = area, size = area_size;
-	PlaceArea(vaddr, size);
+	if (!PlaceArea(vaddr, size) || Mode() == 0) return;
+	(void)DeleteUnmappedBuffers(vaddr, size);
+	CutAtEdges(vaddr, size);
 }
 
-void BufferCache::PlaceArea(uint64_t vaddr, uint64_t size) {
+bool BufferCache::PlaceArea(uint64_t vaddr, uint64_t size) {
 	auto it = m_areas.upper_bound(vaddr);
 	if (it != m_areas.begin()) --it;
-	if (it != m_areas.end() && it->first == vaddr && it->second == vaddr + size) return;
+	if (it != m_areas.end() && it->first == vaddr && it->second == vaddr + size) return false;
 	// Older ones it lies over: what is left of each on either side stays one.
 	while (it != m_areas.end() && it->first < vaddr + size) {
 		const auto [from, to] = *it;
@@ -111,7 +113,9 @@ void BufferCache::PlaceArea(uint64_t vaddr, uint64_t size) {
 		if (from < vaddr && Fits(vaddr - from)) m_areas[from] = vaddr;
 		if (to > vaddr + size && Fits(to - vaddr - size)) m_areas[vaddr + size] = to;
 	}
-	if (Fits(size)) m_areas[vaddr] = vaddr + size;
+	if (!Fits(size)) return false;
+	m_areas[vaddr] = vaddr + size;
+	return true;
 }
 
 void BufferCache::PieceUnmapped(uint64_t vaddr, uint64_t size) {
@@ -119,9 +123,11 @@ void BufferCache::PieceUnmapped(uint64_t vaddr, uint64_t size) {
 	RemoveAreas(vaddr, size);
 }
 
-// (What is given back keeps its buffers until the free itself lets them go, BufferCache::DropFreedRange. A block handed out takes none of
-// the memory older pieces have there, as after an unmap: theirs ends elsewhere, and goes once the GPU is done. But where this very block
-// was given back a moment ago and buffers are left in its piece, that goes on.)
+// (What is given back keeps its buffers until the free itself lets them go, BufferCache::DropFreedRange. Those that hold bytes the GPU wrote
+// stay until these are read back, and a new block is often cut from that ground before: its first buffer over an old one that reaches past
+// its edge would be made over both, and its area be out of its piece for good. So what is left there of older ones goes, or is cut.)
+// A block handed out takes none of the memory older pieces have there, as after an unmap: theirs ends elsewhere, and goes once the GPU is
+// done. But where this very block was given back a moment ago and buffers are left in its piece, that goes on.
 void BufferCache::PieceBlock(uint64_t vaddr, uint64_t size, bool handed_out) {
 	if (!handed_out) {
 		LiveCounters::Add(LiveCounters::PieceAreasFreed);
@@ -129,12 +135,56 @@ void BufferCache::PieceBlock(uint64_t vaddr, uint64_t size, bool handed_out) {
 		return;
 	}
 	LiveCounters::Add(LiveCounters::PieceAreasTold);
+	const bool placed = PlaceArea(vaddr, size) && Mode() != 0;
+	if (placed) (void)DeleteUnmappedBuffers(vaddr, size);
 	if (std::ranges::none_of(m_pieces, [&](const Piece& piece) {
 		    const auto memory = piece.memory.lock();
 		    return piece.begin == vaddr && piece.end == vaddr + size && memory != nullptr && memory->Users() != 0 && piece.gone.Empty();
 	    }))
 		PieceGone(vaddr, size);
-	PlaceArea(vaddr, size);
+	if (placed) CutAtEdges(vaddr, size);
+}
+
+void BufferCache::CutAtEdges(uint64_t vaddr, uint64_t size) {
+	for (const auto edge: {vaddr, vaddr + size})
+		if (const auto id = OwnerOf(edge); id && m_slot_buffers[id].CpuAddress() < edge) CutBuffer(id, edge, {vaddr, size});
+}
+
+// As SplitUnmappedBuffers: the parts' buffers first, then the copies, the old one out, the new ones in. A part in the area that holds
+// nothing of the GPU's isn't made: the ground was nobody's until now. (One in the old one's own memory finds its bytes there.)
+void BufferCache::CutBuffer(BufferId id, uint64_t at, GuestRange area) {
+	const uint64_t                                  begin = m_slot_buffers[id].CpuAddress(), end = m_slot_buffers[id].End();
+	std::vector<std::pair<BufferId, GuestRange>> parts;
+	for (const auto& [from, to]: {std::pair {begin, at}, std::pair {at, end}}) {
+		if (from >= area.address && to <= area.address + area.size && !m_memory_tracker.IsRegionGpuModified(from, to - from)) {
+			m_memory_tracker.UntrackMemory(from, to - from); // (as DeleteUnmappedBuffers: whatever is made there next sends these pages anew)
+			continue;
+		}
+		constexpr auto flags  = AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress;
+		auto           memory = PieceMemory(from, to - from);
+		const auto     room   = RoomBehind(from, to, memory.get());
+		const auto     part   = memory != nullptr ? m_slot_buffers.insert(m_graphics, m_scheduler, from, flags, to - from + room, std::move(memory))
+		                                          : m_slot_buffers.insert(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, from, flags, to - from + room);
+		m_slot_buffers[part].KeepRoom(room);
+		parts.emplace_back(part, GuestRange {from, to - from});
+	}
+	const auto& old = m_slot_buffers[id];
+	for (const auto& [part, range]: parts) {
+		auto& buffer      = m_slot_buffers[part];
+		buffer.bda_read   = old.bda_read;
+		buffer.table_kept = old.table_kept;
+		SetVulkanObjectNameF(m_graphics.device, buffer.Handle(), "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", range.address, range.size);
+		if (buffer.Memory() != nullptr) {
+			const auto here = m_buffers.find(begin);
+			PieceTakeOver(buffer, {.first = here, .last = std::next(here), .begin = begin, .end = end});
+			if (buffer.Memory() == old.Memory()) continue;
+		}
+		buffer.CopyFrom(m_scheduler.Current(), old, range.address - begin, 0, range.size);
+		NoteGpuWrite(range.address, range.size); // (as JoinOverlap)
+	}
+	LiveCounters::Add(LiveCounters::PieceOldCut);
+	DeleteBuffer(id);
+	for (const auto& [part, range]: parts) Register(part);
 }
 
 void BufferCache::RemoveAreas(uint64_t vaddr, uint64_t size) {
