@@ -95,6 +95,7 @@ void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size, uint64_t area, uint
 	PieceGone(vaddr, size); // (mapped over what was there: as if unmapped first, which nearly every caller does)
 	if (Fits(area_size)) vaddr = area, size = area_size;
 	if (!PlaceArea(vaddr, size) || Mode() == 0) return;
+	NoteFreedTaken(vaddr, size);
 	(void)DeleteUnmappedBuffers(vaddr, size);
 	TakeGround(vaddr, size);
 }
@@ -137,7 +138,7 @@ void BufferCache::PieceBlock(uint64_t vaddr, uint64_t size, bool handed_out) {
 	}
 	LiveCounters::Add(LiveCounters::PieceAreasTold);
 	const bool placed = PlaceArea(vaddr, size) && Mode() != 0;
-	if (placed) (void)DeleteUnmappedBuffers(vaddr, size);
+	if (placed) NoteFreedTaken(vaddr, size), (void)DeleteUnmappedBuffers(vaddr, size);
 	if (std::ranges::none_of(m_pieces, [&](const Piece& piece) {
 		    const auto memory = piece.memory.lock();
 		    return piece.begin == vaddr && piece.end == vaddr + size && memory != nullptr && memory->Users() != 0 && piece.gone.Empty();
@@ -212,6 +213,32 @@ void BufferCache::CutBuffer(BufferId id, GuestRange area) {
 	LiveCounters::Add(LiveCounters::PieceOldCut);
 	DeleteBuffer(id);
 	for (const auto& [part, range]: parts) Register(part);
+}
+
+// What is still free goes as ever. In what the game took again the buffers are its new owner's, and with the last of them would go the area's
+// memory (the next draw would fetch it anew and send every byte again): there only those go that nobody used since, nor made ahead of a use.
+uint64_t BufferCache::LetGoUntaken(GuestRange freed, const RangeSet& taken, uint64_t taken_tick, FreeBlocksQuery free_blocks, FreeBlockSplits* splits) {
+	uint64_t gone = 0;
+	RangeSet left;
+	left.Add(freed.address, freed.size);
+	taken.ForEach([&](uint64_t from, uint64_t to) {
+		left.Subtract(from, to - from);
+		std::vector<GuestRange> old;
+		for (auto it = m_buffers.lower_bound(from); it != m_buffers.end() && it->first < to; ++it)
+			if (const auto& buffer = m_slot_buffers[it->second]; buffer.End() <= to && buffer.used_tick < taken_tick && m_lru_cache.TickOf(buffer.lru_id) <= taken_tick) old.push_back({buffer.CpuAddress(), buffer.Size()});
+		for (const auto& range: old) gone += DeleteUnmappedBuffers(range.address, range.size);
+	});
+	left.ForEach([&](uint64_t from, uint64_t to) {
+		const auto first = (from + TRACKER_PAGE_SIZE - 1) & ~(TRACKER_PAGE_SIZE - 1), last = to & ~(TRACKER_PAGE_SIZE - 1);
+		if (first < last && m_memory_tracker.IsRegionGpuModified(first, last - first)) {
+			m_freed_counts.kept++;
+			return;
+		}
+		m_memory_tracker.InvalidateRegion(from, to - from, [] {});
+		gone += DeleteUnmappedBuffers(from, to - from);
+		gone += SplitUnmappedBuffers(from, to - from, free_blocks, splits, false);
+	});
+	return gone;
 }
 
 void BufferCache::RemoveAreas(uint64_t vaddr, uint64_t size) {

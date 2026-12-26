@@ -1032,6 +1032,10 @@ private:
 	FreedReadbackCounts                        m_freed_counts;
 	[[nodiscard]] bool                         BeginFreedReadback(uint64_t vaddr, uint64_t size);
 	void                                       NoteFreedWrite(uint64_t vaddr, uint64_t size);
+	void                                       NoteFreedTaken(uint64_t vaddr, uint64_t size);
+	// ServiceFreedReadback's end for a freed range the game handed out again in part, `taken`, before its bytes were read back
+	// (bufferPieces.cpp): the bytes of buffers let go.
+	[[nodiscard]] uint64_t                     LetGoUntaken(GuestRange freed, const RangeSet& taken, uint64_t taken_tick, FreeBlocksQuery free_blocks, FreeBlockSplits* splits);
 	void                                       UpdateFreedBounds();
 
 	// Last member: destroyed (queue idle) before the buffers its copies use.

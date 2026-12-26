@@ -227,6 +227,8 @@ struct BufferCache::FreedReadback {
 	uint64_t                         tick        = 0;
 	RangeSet                         stale;
 	RangeSet                         older_written; // (KYTY_FREED_READBACK_BYTE_GATE's counts: an older one's bytes written back)
+	RangeSet                         taken;          // (KYTY_BUFFER_PIECES) handed out again meanwhile, the last time at this flip
+	uint64_t                         taken_tick = 0;
 };
 
 // A value kept between calls on this thread for its storage (a vector's capacity): a call takes it out of `home` and
@@ -2865,6 +2867,17 @@ void BufferCache::NoteFreedWrite(uint64_t vaddr, uint64_t size) {
 	}
 }
 
+// (KYTY_BUFFER_PIECES) The game handed [vaddr, vaddr + size) out again.
+void BufferCache::NoteFreedTaken(uint64_t vaddr, uint64_t size) {
+	const auto end = vaddr + size;
+	for (auto& entry: m_freed_readbacks) {
+		const auto from = std::max(vaddr, entry->begin), to = std::min(end, entry->begin + entry->size);
+		if (from >= to) continue;
+		entry->taken.Add(from, to - from);
+		entry->taken_tick = m_gc_tick;
+	}
+}
+
 void BufferCache::UpdateFreedBounds() {
 	m_freed_lo = UINT64_MAX;
 	m_freed_hi = 0;
@@ -3055,6 +3068,10 @@ bool BufferCache::ServiceFreedReadback(FreeBlocksQuery free_blocks, FreeBlockSpl
 	}
 	// (Unmapped since: UnmapMemory let its buffers go.)
 	if (m_resources == nullptr || !m_resources->IsMapped(entry->begin, entry->size)) return true;
+	if (!entry->taken.Empty()) {
+		*let_go += LetGoUntaken({entry->begin, entry->size}, entry->taken, entry->taken_tick, free_blocks, splits);
+		return true;
+	}
 	// GPU-written bytes left inside it (not only on a page it shares with its neighbours): GPU work wrote it again, it is in
 	// use again.
 	const auto inner_first = (entry->begin + TRACKER_PAGE_SIZE - 1) & ~(TRACKER_PAGE_SIZE - 1);
