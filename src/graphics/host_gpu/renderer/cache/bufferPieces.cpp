@@ -66,6 +66,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace Libs::Graphics {
 
@@ -95,7 +96,7 @@ void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size, uint64_t area, uint
 	if (Fits(area_size)) vaddr = area, size = area_size;
 	if (!PlaceArea(vaddr, size) || Mode() == 0) return;
 	(void)DeleteUnmappedBuffers(vaddr, size);
-	CutAtEdges(vaddr, size);
+	TakeGround(vaddr, size);
 }
 
 bool BufferCache::PlaceArea(uint64_t vaddr, uint64_t size) {
@@ -142,37 +143,60 @@ void BufferCache::PieceBlock(uint64_t vaddr, uint64_t size, bool handed_out) {
 		    return piece.begin == vaddr && piece.end == vaddr + size && memory != nullptr && memory->Users() != 0 && piece.gone.Empty();
 	    }))
 		PieceGone(vaddr, size);
-	if (placed) CutAtEdges(vaddr, size);
+	if (placed) TakeGround(vaddr, size);
 }
 
-void BufferCache::CutAtEdges(uint64_t vaddr, uint64_t size) {
-	for (const auto edge: {vaddr, vaddr + size})
-		if (const auto id = OwnerOf(edge); id && m_slot_buffers[id].CpuAddress() < edge) CutBuffer(id, edge, {vaddr, size});
+// The older buffers left in an area just placed (all hold bytes of the GPU's, or reach over an edge): one over an edge is cut there, and none
+// stays in an older piece's memory, which it would hold whole, and which might cover the area for good.
+void BufferCache::TakeGround(uint64_t vaddr, uint64_t size) {
+	if ((vaddr | size) % CACHING_PAGESIZE != 0) return; // (a buffer's place is a page's)
+	std::vector<BufferId> old;
+	auto                  it = m_buffers.upper_bound(vaddr);
+	if (it != m_buffers.begin()) --it;
+	for (; it != m_buffers.end() && it->first < vaddr + size; ++it) {
+		const auto&       buffer = m_slot_buffers[it->second];
+		const auto* const memory = buffer.Memory();
+		if (buffer.End() <= vaddr) continue;
+		if (buffer.CpuAddress() < vaddr || buffer.End() > vaddr + size || (memory != nullptr && (memory->CpuAddress() != vaddr || memory->Size() != size + Past))) old.push_back(it->second);
+	}
+	for (const auto id: old) CutBuffer(id, {vaddr, size});
 }
 
 // As SplitUnmappedBuffers: the parts' buffers first, then the copies, the old one out, the new ones in. A part in the area that holds
-// nothing of the GPU's isn't made: the ground was nobody's until now. (One in the old one's own memory finds its bytes there.)
-void BufferCache::CutBuffer(BufferId id, uint64_t at, GuestRange area) {
-	const uint64_t                                  begin = m_slot_buffers[id].CpuAddress(), end = m_slot_buffers[id].End();
+// nothing of the GPU's isn't made: the ground was nobody's until now. (One in the old one's own memory finds its bytes there.) Not where the
+// card is short of room for them beside the old one: that stays as it is, and the area's first buffer is made over both.
+void BufferCache::CutBuffer(BufferId id, GuestRange area) {
+	const uint64_t begin = m_slot_buffers[id].CpuAddress(), end = m_slot_buffers[id].End(), from = area.address, to = area.address + area.size;
+	if (const auto takes = GraphicContext::VideoMemoryTaken(end - begin);
+	    m_retire_pressure || (m_graphics.CanReportMemoryUsage() && (m_graphics.GetVideoMemoryRoom() < takes + Headroom || m_graphics.GetDeviceMemoryUsage() + takes > m_critical_gc_memory)))
+		return;
 	std::vector<std::pair<BufferId, GuestRange>> parts;
-	for (const auto& [from, to]: {std::pair {begin, at}, std::pair {at, end}}) {
-		if (from >= area.address && to <= area.address + area.size && !m_memory_tracker.IsRegionGpuModified(from, to - from)) {
-			m_memory_tracker.UntrackMemory(from, to - from); // (as DeleteUnmappedBuffers: whatever is made there next sends these pages anew)
+	for (const auto& [first, last]: {std::pair {begin, std::min(end, from)}, std::pair {std::max(begin, from), std::min(end, to)}, std::pair {std::max(begin, to), end}}) {
+		if (first >= last) continue;
+		const auto bytes = last - first;
+		if (first >= from && last <= to && !m_memory_tracker.IsRegionGpuModified(first, bytes)) {
+			m_memory_tracker.UntrackMemory(first, bytes); // (as DeleteUnmappedBuffers: whatever is made there next sends these pages anew)
 			continue;
 		}
-		constexpr auto flags  = AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress;
-		auto           memory = PieceMemory(from, to - from);
-		const auto     room   = RoomBehind(from, to, memory.get());
-		const auto     part   = memory != nullptr ? m_slot_buffers.insert(m_graphics, m_scheduler, from, flags, to - from + room, std::move(memory))
-		                                          : m_slot_buffers.insert(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, from, flags, to - from + room);
+		constexpr auto flags = AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress;
+		// (What lies outside stays where it is: no copy, no memory fetched for ground that is mostly free.)
+		std::shared_ptr<BufferMemory> memory;
+		if (first < from || last > to)
+			for (const auto& piece: m_pieces)
+				if (auto one = piece.memory.lock(); one != nullptr && one.get() == m_slot_buffers[id].Memory()) memory = std::move(one);
+		if (memory == nullptr) memory = PieceMemory(first, bytes);
+		const auto room = RoomBehind(first, last, memory.get());
+		const auto part = memory != nullptr ? m_slot_buffers.insert(m_graphics, m_scheduler, first, flags, bytes + room, std::move(memory))
+		                                    : m_slot_buffers.insert(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, first, flags, bytes + room);
 		m_slot_buffers[part].KeepRoom(room);
-		parts.emplace_back(part, GuestRange {from, to - from});
+		parts.emplace_back(part, GuestRange {first, bytes});
 	}
 	const auto& old = m_slot_buffers[id];
 	for (const auto& [part, range]: parts) {
 		auto& buffer      = m_slot_buffers[part];
 		buffer.bda_read   = old.bda_read;
 		buffer.table_kept = old.table_kept;
+		buffer.used_tick  = old.used_tick;
 		SetVulkanObjectNameF(m_graphics.device, buffer.Handle(), "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", range.address, range.size);
 		if (buffer.Memory() != nullptr) {
 			const auto here = m_buffers.find(begin);
@@ -180,7 +204,10 @@ void BufferCache::CutBuffer(BufferId id, uint64_t at, GuestRange area) {
 			if (buffer.Memory() == old.Memory()) continue;
 		}
 		buffer.CopyFrom(m_scheduler.Current(), old, range.address - begin, 0, range.size);
-		NoteGpuWrite(range.address, range.size); // (as JoinOverlap)
+		// (As JoinOverlap, but the bytes are the same: a freed range's copies under way are still right, and go home.)
+		const auto low = std::exchange(m_freed_lo, UINT64_MAX), high = std::exchange(m_freed_hi, 0);
+		NoteGpuWrite(range.address, range.size);
+		m_freed_lo = low, m_freed_hi = high;
 	}
 	LiveCounters::Add(LiveCounters::PieceOldCut);
 	DeleteBuffer(id);

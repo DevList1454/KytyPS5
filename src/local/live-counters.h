@@ -698,7 +698,7 @@ enum Id : uint32_t {
 	PieceAcrossFar,      // ... more than 512 KiB over it
 	PieceAreasTold,      // blocks of 16 MiB and more the game's allocator handed out from ground it had back, told as areas (no call of the kernel's does)
 	PieceAreasFreed,     // ... and those it got back
-	PieceOldCut,         // older buffers over the edge of an area just placed, cut there
+	PieceOldCut,         // older buffers left in an area just placed, cut at its edges or taken out of an older piece's memory
 	PieceSeldom,         // pieces of which less than an eighth was used for some seconds: they take no small buffer until a large one comes
 	WeaveHolePacket,     // the draws the weave's workers left to the GPU thread, by what they lacked (Weave::Miss, in its order): a draw
 	WeaveHolePair,       // no worker makes, no table pair, its shaders, its variant, its state, its targets, its tables, its set, a buffer, room in
