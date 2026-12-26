@@ -100,6 +100,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"weave_touch_once", 1},  {"weave_region_epochs", 1}, {"weave_turn_cuts", 15},  {"weave_turn_lists", 2},
     {"weave_draw_indirect", 1}, {"weave_contract", 1},    {"weave_secondaries", 0}, {"weave_lean_make", 5},
     {"hot_constants", 1},     {"result_snapshots", 2},    {"args_upload", 1},       {"self_serve", 1},
+    {"hot_ban_frames", 1024},
     {"table_upload", 1},      {"plan_preload_use", 1},    {"pipeline_key_ids", 1},
     {"prefetch_forms", 1},    {"prefetch_pieces", 1},
     {"table_needed_only", 1}, {"light_ahead", 1},         {"file_follow_loads", 1},
