@@ -3340,6 +3340,7 @@ bool BufferCache::AnswerShared(SharedPageReads::Fault& fault) {
 	const uint64_t tick = InflightWriteTick(page, page + TRACKER_PAGE_SIZE, completed, true);
 	if (tick == 0) return false; // (nothing in flight there: today's read takes the page back at once)
 	const auto& load = fault.load;
+	fault.epoch      = m_memory_tracker.RegionEpoch(page); // (before the bytes are read)
 	if (!m_memory_tracker.IsRegionGpuModified(page, TRACKER_PAGE_SIZE) ||
 	    m_gpu_modified_ranges.Intersects(load.address, load.size) ||
 	    m_texture_cache.HasTrackedDataOverlap(page, TRACKER_PAGE_SIZE) ||
@@ -3358,23 +3359,22 @@ bool BufferCache::AnswerGuestRead(SharedPageReads::Fault* shared, uint64_t vaddr
 }
 
 void BufferCache::NoteShared(SharedPageReads::Fault* shared) {
-	if (shared == nullptr || shared->tick == 0) return;
+	if (shared == nullptr || !shared->answered) return;
+	if (t_shared.questions == 0) t_shared.left = SharedPageReads::Again;
+	t_shared.pages[t_shared.questions++] = {shared->address & ~(TRACKER_PAGE_SIZE - 1), shared->tick};
+	t_shared.tick                        = std::max(t_shared.tick, shared->tick);
+}
+
+// (Value 2.) Today's bytes have arrived and the page isn't given back yet: until then no thread of the game's can have written
+// it. A difference counts where nothing of the page's region was given back or written since the answer (its epoch): else
+// the game's next write, or a later one of the GPU's read back by another thread, may be what differs.
+void BufferCache::CompareShared(const SharedPageReads::Fault* shared) {
+	if (shared == nullptr || shared->tick == 0 || shared->answered) return;
 	const auto& load = shared->load;
-	const auto  page = shared->address & ~(TRACKER_PAGE_SIZE - 1);
-	if (shared->answered) {
-		if (t_shared.questions == 0) t_shared.left = SharedPageReads::Again;
-		t_shared.pages[t_shared.questions++] = {page, shared->tick};
-		t_shared.tick                        = std::max(t_shared.tick, shared->tick);
-		return;
-	}
-	// (Value 2: today's read has run.)
-	uint64_t now = 0;
+	uint64_t    now  = 0;
 	if (!LibKernel::Memory::TryReadBackingToHost(load.address, &now, load.size)) return;
 	if (now == shared->value) return void(LiveCounters::Add(LiveCounters::SharedPageCompared));
-	// (Today's read gave the page back clean. Written since by the game, or taken by the GPU again, which uploads what the
-	// game wrote and leaves the page clean of it: the difference may be the game's own.)
-	if (m_memory_tracker.IsRegionCpuModifiedNoCreate(page, TRACKER_PAGE_SIZE) ||
-	    m_memory_tracker.IsRegionGpuModified(page, TRACKER_PAGE_SIZE))
+	if (shared->epoch == 0 || m_memory_tracker.RegionEpoch(load.address) != shared->epoch)
 		return void(LiveCounters::Add(LiveCounters::SharedPageUnsettled));
 	LiveCounters::Add(LiveCounters::SharedPageMismatch);
 	static std::atomic<uint32_t> logged {0};
@@ -3459,6 +3459,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		});
 		if (request) {
 			CopyGuestReadback(request);
+			CompareShared(shared);
 			gpu.SendCommandSync([this, request, vaddr, size, is_write] {
 				// An overlapping access may already have retired this request.
 				if (m_guest_readbacks[request->slot] == request) FinishGuestReadback(request->slot, false, true);

@@ -660,11 +660,12 @@ private:
 	// KYTY_SHARED_PAGE_READS (shared-page-reads.h). SharedPageFault, on the game thread: its fault when the instruction is
 	// a load of bytes no GPU work wrote, else null. AnswerShared, on the GPU thread: whether today's read would wait for a
 	// GPU write on their page, and then the bytes (true: answered). NoteShared, on the game thread, after the read: an
-	// answer remembered for its next reads of the page; at value 2 the answer compared with what today's read left.
+	// answer remembered for its next reads of the page. CompareShared, at value 2: the answer against today's bytes.
 	[[nodiscard]] SharedPageReads::Fault*          SharedPageFault(uint64_t vaddr, bool is_write);
 	[[nodiscard]] bool                             AnswerShared(SharedPageReads::Fault& fault);
 	[[nodiscard]] bool                             AnswerGuestRead(SharedPageReads::Fault* shared, uint64_t vaddr, uint64_t size, bool is_write);
 	void                                           NoteShared(SharedPageReads::Fault* shared);
+	void                                           CompareShared(const SharedPageReads::Fault* shared);
 	std::atomic<int64_t>*                          m_shared_page_switch = nullptr; // (live shared_page_reads)
 	bool                                           m_self_serve_on     = false;   // (armed by the last packet's look)
 	// S299 (KYTY_SELF_SERVE) guard 1: per tracker region (4 MiB, hashed into SelfServeRegions counters), the write-backs

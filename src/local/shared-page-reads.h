@@ -32,8 +32,8 @@
 // seen or not, as on the console.
 //
 // Value 2, the verify value: the answer is made and kept, today's path runs, and the bytes it leaves are compared with the
-// answer (shared_page_mismatch; not where the game wrote the page or the GPU took it again meanwhile:
-// shared_page_unsettled). It doesn't try the answers without the GPU thread, nor loader/guestLoad.h.
+// answer before the page is given back (shared_page_mismatch; shared_page_unsettled where the page's region changed
+// meanwhile). It doesn't try the answers without the GPU thread, nor loader/guestLoad.h.
 #include "loader/guestLoad.h"
 
 #include <cstdint>
@@ -50,6 +50,7 @@ struct Fault {
 	bool              answered = false;   // `value` stands for the read: the handler finishes the instruction with it
 	uint64_t          value    = 0;
 	uint64_t          tick     = 0;       // the write in flight on the page (at most the tick open then)
+	uint64_t          epoch    = 0;       // (value 2) the change count of the page's tracker region at the answer
 	Loader::GuestLoad load;
 };
 

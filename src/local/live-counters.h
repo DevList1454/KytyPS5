@@ -593,7 +593,7 @@ enum Id : uint32_t {
 	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
 	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
 	SharedPageCompared,  // value 2: answers that are what today's read left
-	SharedPageUnsettled, // ... that differ on a page the game wrote or the GPU took again meanwhile
+	SharedPageUnsettled, // ... that differ where the page's region changed meanwhile
 	SharedPageMismatch,  // ... that differ otherwise (a verify count: must read 0)
 	Count
 };
