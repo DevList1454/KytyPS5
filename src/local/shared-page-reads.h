@@ -17,12 +17,16 @@
 // - None of its bytes is GPU-written (HasGpuDirtyBytes, under the ranges' lock). Else today's path: a result of the GPU's.
 // - The GPU thread, at the guest command today's read makes too, finds a GPU write in flight on the page (InflightWriteTick:
 //   the question that sends today's readback behind the graphics queue; it dates the writes noted since the last such
-//   question, as there), no image over it, and the bytes still not GPU-written. No write in flight: today's path, which reads the page back at once and opens it.
+//   question, as there), no image over it or on its way back to it, and the bytes still not GPU-written. No write in
+//   flight: today's path, which reads the page back at once and opens it.
 // - Then the load is done with the bytes of the guest memory's backing, and the thread goes on. The page stays as it is:
 //   GPU-owned, protected, its GPU-written bytes neither read nor given back.
-// - The thread's next reads of the page, while that write is in flight, are answered without the GPU thread: at most
-//   Again of them (some 2.4 us each), then today's path, which opens the page to it. So a loop over such a page takes at
-//   most 0.08 ms longer than today's one wait.
+// - The thread's next reads of the page, while that write is in flight, are answered without the GPU thread.
+// - A thread gets Questions answers from the GPU thread (some 15 us each) and Again without it (some 2.4 us) while the
+//   writes it was answered about are in flight, whatever the pages; then today's path, which waits and opens a window of
+//   pages. So a loop over such pages takes at most some 0.14 ms longer than today's one wait.
+// - Not with guard pages (KYTY_READ_GUARD, on by default on Windows PCs of 20 GiB of RAM or less) or KYTY_WRITE_GUARD: as
+//   today there (SharedPageFault).
 // Why the bytes are right: the CPU's writes reach a GPU-owned page only after a readback gives it back, so no byte of it
 // that GPU work did not write is newer anywhere than in the backing; and a GPU write recorded after the question may be
 // seen or not, as on the console.
@@ -35,7 +39,8 @@
 
 namespace SharedPageReads {
 
-constexpr uint32_t Again = 32; // reads of one page by one thread answered on one question to the GPU thread
+constexpr uint32_t Questions = 4;  // a thread's reads answered by the GPU thread while the writes they were about are in flight
+constexpr uint32_t Again     = 32; // ... and its other reads of those pages, answered without it
 
 // A read fault being handled on this thread: its registers (the exception handler's scope).
 struct Fault {

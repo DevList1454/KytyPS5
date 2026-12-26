@@ -3293,15 +3293,19 @@ void BufferCache::SelfServeBetweenPacketsSlow() {
 	DrainSelfServed();
 }
 
-// KYTY_SHARED_PAGE_READS (shared-page-reads.h). The pages this thread's reads were answered on, each with the GPU write
-// that was in flight there.
+// KYTY_SHARED_PAGE_READS (shared-page-reads.h). What this thread was answered while the GPU writes it was answered about are
+// in flight: the pages, each with its write's tick, the latest of the ticks, and the reads left without the GPU thread.
 namespace {
-struct SharedPageAnswer {
-	uint64_t page = 0, tick = 0, mapping_epoch = 0; // (page 0: none)
-	uint32_t left = 0;                              // reads still answered on it; at 0 the next takes today's path
+struct SharedPageAnswers {
+	struct Page {
+		uint64_t page = 0, tick = 0;
+	};
+	uint64_t                                    tick      = 0;
+	uint32_t                                    questions = 0; // answered by the GPU thread: the pages held
+	uint32_t                                    left      = 0;
+	std::array<Page, SharedPageReads::Questions> pages {};
 };
-thread_local std::array<SharedPageAnswer, 4> t_shared_answers {};
-thread_local uint32_t                        t_shared_next = 0;
+thread_local SharedPageAnswers t_shared {};
 } // namespace
 
 SharedPageReads::Fault* BufferCache::SharedPageFault(uint64_t vaddr, bool is_write) {
@@ -3312,11 +3316,14 @@ SharedPageReads::Fault* BufferCache::SharedPageFault(uint64_t vaddr, bool is_wri
 	const auto first = fault->load.address, last = first + fault->load.size - 1;
 	if (vaddr < first || vaddr > last || first / TRACKER_PAGE_SIZE != last / TRACKER_PAGE_SIZE) return nullptr;
 	if (HasGpuDirtyBytes(first, fault->load.size)) return nullptr;
-	// (A page this thread has had all its answers on: read back now, as today, and open to it from then on.)
-	for (auto& answer: t_shared_answers) {
-		if (answer.page != (vaddr & ~(TRACKER_PAGE_SIZE - 1)) || answer.left != 0) continue;
-		answer.page = 0;
-		return nullptr;
+	// (Guard pages, KYTY_READ_GUARD: a guard is gone from its page between a fault and its return, and other threads read
+	// the page without one meanwhile; a page left as it is would fault again and again. KYTY_WRITE_GUARD: a page may hold
+	// a write of the command processor's that is not to be seen yet.)
+	if (LibKernel::Memory::ReadGuardsOn() || WriteGuard::Enabled()) return nullptr;
+	if (t_shared.questions != 0) {
+		// (All its answers had: read back as today, which opens the page, until those writes are done.)
+		if (m_scheduler.GetMasterSemaphore().IsFree(t_shared.tick)) t_shared = {};
+		else if (t_shared.questions == SharedPageReads::Questions || t_shared.left == 0) return nullptr;
 	}
 	return fault;
 }
@@ -3336,6 +3343,8 @@ bool BufferCache::AnswerShared(SharedPageReads::Fault& fault) {
 	if (!m_memory_tracker.IsRegionGpuModified(page, TRACKER_PAGE_SIZE) ||
 	    m_gpu_modified_ranges.Intersects(load.address, load.size) ||
 	    m_texture_cache.HasTrackedDataOverlap(page, TRACKER_PAGE_SIZE) ||
+	    // (An image let go whose bytes are still on their way to guest memory.)
+	    m_texture_cache.PendingDownloadTick(page, TRACKER_PAGE_SIZE) != 0 ||
 	    !LibKernel::Memory::TryReadBackingToHost(load.address, &fault.value, load.size))
 		return false;
 	fault.tick = tick;
@@ -3353,8 +3362,9 @@ void BufferCache::NoteShared(SharedPageReads::Fault* shared) {
 	const auto& load = shared->load;
 	const auto  page = shared->address & ~(TRACKER_PAGE_SIZE - 1);
 	if (shared->answered) {
-		t_shared_answers[t_shared_next++ % t_shared_answers.size()] = {
-		    page, shared->tick, m_resources != nullptr ? m_resources->MappingEpoch() : 0, SharedPageReads::Again};
+		if (t_shared.questions == 0) t_shared.left = SharedPageReads::Again;
+		t_shared.pages[t_shared.questions++] = {page, shared->tick};
+		t_shared.tick                        = std::max(t_shared.tick, shared->tick);
 		return;
 	}
 	// (Value 2: today's read has run.)
@@ -3373,19 +3383,19 @@ void BufferCache::NoteShared(SharedPageReads::Fault* shared) {
 }
 
 bool BufferCache::AnswerSharedAgain(uint64_t vaddr) {
+	if (t_shared.questions == 0 || t_shared.left == 0) return false;
 	const auto page = vaddr & ~(TRACKER_PAGE_SIZE - 1);
-	for (auto& answer: t_shared_answers) {
-		if (answer.page != page || answer.left == 0) continue;
-		if (m_shared_page_switch->load(std::memory_order_relaxed) != 1 || m_resources == nullptr ||
-		    m_resources->MappingEpoch() != answer.mapping_epoch || m_scheduler.GetMasterSemaphore().IsFree(answer.tick)) {
-			answer.page = 0;
+	for (uint32_t i = t_shared.questions; i-- > 0;) { // (the page's latest question)
+		if (t_shared.pages[i].page != page) continue;
+		if (m_shared_page_switch->load(std::memory_order_relaxed) != 1 ||
+		    m_scheduler.GetMasterSemaphore().IsFree(t_shared.pages[i].tick))
 			return false;
-		}
 		auto* const fault = SharedPageFault(vaddr, false);
-		if (fault == nullptr ||
-		    !LibKernel::Memory::TryReadBackingToHost(fault->load.address, &fault->value, fault->load.size))
+		if (fault == nullptr || m_texture_cache.PendingDownloadTick(page, TRACKER_PAGE_SIZE) != 0 ||
+		    !LibKernel::Memory::TryReadBackingToHost(fault->load.address, &fault->value, fault->load.size) ||
+		    !m_memory_tracker.IsRegionGpuModified(page, TRACKER_PAGE_SIZE)) // (given back or unmapped since)
 			return false;
-		--answer.left;
+		--t_shared.left;
 		fault->answered = true;
 		LiveCounters::Add(LiveCounters::SharedPageAgain);
 		return true;
