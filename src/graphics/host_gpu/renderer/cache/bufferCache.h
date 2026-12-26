@@ -309,8 +309,8 @@ public:
 	};
 	void SynchronizeRegionRequest(SyncRegionRequest& request);
 	// KYTY_HOT_CONSTANTS (live hot_constants, 1 with the weave; src/local/hot-constants.h), the GPU thread's BDA preparations.
-	// HotOpen: a bounded preparation's ranges, and the pointers' own where some were merged (the faults on holes applied,
-	// their heads banned, the lifts owed written);
+	// HotOpen: a bounded preparation's ranges, and the pointers' that begin inside one (the faults on holes applied, their
+	// heads banned, the lifts owed written);
 	// true when its syncs leave holed pages dirty (value 1), HotClose after them. HotFull: an unbounded preparation's,
 	// before its syncs (the faults applied, regions with skipped pages given back, every hole lifted). At 0: one relaxed
 	// load each.

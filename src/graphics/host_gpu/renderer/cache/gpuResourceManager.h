@@ -129,7 +129,7 @@ public:
 	// the log doesn't reach back to `epoch` (UnmappedSince answers then).
 	[[nodiscard]] int UnmappedSinceLogged(uint64_t epoch, uint64_t vaddr, uint64_t size) const noexcept;
 
-	// `starts`: the pointers' own ranges where `ranges` merged some (EvaluateBdaReadPlan's), for the hot constants' bans.
+	// `starts`: the pointers' ranges that begin inside one of `ranges` (EvaluateBdaReadPlan's), for the hot constants' bans.
 	bool PrepareBdaReadRanges(std::span<const GuestRange> ranges, std::span<const GuestRange> starts = {});
 	// (KYTY_SPECULATE=4: EnsureBdaReadable for the ranges not known held at the registration epoch that stands.)
 	void EnsureBdaReadableMemo(std::span<const GuestRange> ranges);

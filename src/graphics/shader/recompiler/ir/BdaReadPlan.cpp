@@ -195,7 +195,15 @@ static thread_local std::vector<GuestRange> t_span_ranges;
 bool EvaluateBdaReadPlan(const BdaReadPlan& plan, const ResourceSnapshot& snapshot,
                          std::vector<GuestRange>& output, std::vector<GuestRange>& starts) {
 	if (!EvaluateBdaReadPlan(plan, snapshot, output)) return false;
-	if (t_span_ranges.size() != output.size()) starts.insert(starts.end(), t_span_ranges.begin(), t_span_ranges.end());
+	if (t_span_ranges.size() == output.size()) return true;
+	size_t next = 0; // (both by address)
+	for (const auto& range: t_span_ranges) {
+		if (next < output.size() && output[next].address == range.address) {
+			++next;
+		} else {
+			starts.push_back(range);
+		}
+	}
 	return true;
 }
 

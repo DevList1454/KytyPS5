@@ -38,12 +38,12 @@
 // - Heads: a page within 64 KiB above a BDA range's base (the head EnsureBdaReadable trusts) is banned: not hot, and given
 //   back at once if it was, before that preparation's syncs, which then upload it. (A per-preparation exception alone
 //   would not hold: a region proven by an earlier preparation isn't visited again.)
-// - A ban's end: KYTY_HOT_BAN_FRAMES (live hot_ban_frames N; 0: none, a ban lasts until the page is forgotten). Once no
-//   pointer has begun within 64 KiB below the page for N frames (between 7/8 N and N: a ban's end is written again only
-//   once an eighth of its frames has passed), it may be hot again by the streak's rule. It is asked only where a streak
-//   makes the page due (BanOver): a ban on a page that nothing rewrites costs nothing. A pointer that begins there later
-//   bans it again as the first one did: given back, its hole lifted before that preparation's syncs and draw. A page a
-//   pointer read faulted on (Faults) is banned for good.
+// - A ban's end: KYTY_HOT_BAN_FRAMES (live hot_ban_frames N, 1,024 with the weave, LiveSwitch::BaseValues; 0: none, a ban
+//   lasts until the page is forgotten). Once no pointer has begun within 64 KiB below the page for N frames (between 7/8
+//   N and N: a head's pages are looked at once in N/8 frames, Heads), it may be hot again by the streak's rule. It is
+//   asked only where a streak makes the page due (BanOver): a ban on a page that nothing rewrites costs nothing. A
+//   pointer that begins there later bans it again as the first one did: given back, its hole lifted before that
+//   preparation's syncs and draw. A page a pointer read faulted on (Faults) is banned for good.
 //   The game moves its data between its 120 MiB blocks without a free: a block its pointers have left holds per-frame data
 //   next, which the rule takes as any other once the bans are over.
 //   Set while the game runs: to 0, bans that ended don't come back (0 is the rule without an end only from the start, or
@@ -81,8 +81,8 @@ public:
 	static constexpr uint32_t HotStreak    = 3;
 	static constexpr uint32_t StreakGap    = 2;
 	static constexpr uint32_t LeaseFrames  = 128;
-	static constexpr uint32_t BanRenewal   = 8;  // (a ban's end is written again once an eighth of its frames has passed)
-	static constexpr size_t   SeenHeads    = 64; // (heads looked at this frame already: Heads)
+	static constexpr uint32_t BanRenewal   = 8;   // (a head's pages looked at again once an eighth of a ban's frames has passed)
+	static constexpr size_t   SeenHeads    = 512; // (heads looked at already: Heads)
 	static constexpr uint64_t HeadBytes    = uint64_t {64} << 10u; // (EnsureBdaReadable's)
 	static constexpr uint32_t ReportRuns   = 24;
 	static constexpr uint32_t ReportFaults = 8;
@@ -144,9 +144,11 @@ public:
 		for (const auto& range: ranges) {
 			const auto     end   = range.address + std::min(range.size, HeadBytes);
 			const uint64_t first = range.address >> PageBits, last = (end - 1) >> PageBits;
-			// (The same pages this frame already, as most are: banned then, and no page is made hot in the frame of its ban.)
-			auto& seen = m_seen[first % SeenHeads];
-			if (seen.first == first && seen.last == last && seen.tick == m_tick) continue;
+			// (The same pages looked at this frame already, or within the last N/8, as most are: banned then for N frames, and
+			// what ends a ban sooner, Forget, Clear and another N, empties this. A page isn't made hot in the frame of its ban.)
+			const auto key  = first * (HeadBytes / PageSize + 1) + (last - first);
+			auto&      seen = m_seen[(first ^ (first >> 9u)) % SeenHeads];
+			if (seen.key == key && m_tick - seen.tick <= m_ban_seen) continue;
 			bool known = true;
 			for (uint64_t page = first; page <= last; ++page) {
 				const uint64_t at = page << PageBits;
@@ -159,9 +161,7 @@ public:
 				const auto index = static_cast<uint32_t>((at % TRACKER_REGION_SIZE) >> PageBits);
 				auto&      p     = region->pages[index];
 				if (p.banned) {
-					// (Its end written again when fewer than 7/8 of the frames are left, or more than all: a `set` made them
-					// fewer. Never at 0.)
-					if (p.until - m_tick - m_ban_renew > m_ban_slack) p.until = m_tick + m_ban_frames;
+					p.until = m_tick + m_ban_frames; // (N frames from now)
 					continue;
 				}
 				p.banned = true;
@@ -175,7 +175,7 @@ public:
 				}
 				p.until = m_tick + m_ban_frames;
 			}
-			if (known) seen = {first, last, m_tick};
+			if (known) seen = {key, m_tick};
 		}
 	}
 
@@ -198,9 +198,11 @@ public:
 
 	// How long a head's ban outlasts the last pointer that began there, in frames (hot_ban_frames; 0: until forgotten).
 	void SetBanFrames(int64_t frames) {
-		m_ban_frames = static_cast<uint32_t>(std::clamp<int64_t>(frames, 0, 1 << 24));
-		m_ban_renew  = m_ban_frames - m_ban_frames / BanRenewal;
-		m_ban_slack  = m_ban_frames != 0 ? m_ban_frames - m_ban_renew : UINT32_MAX;
+		const auto now = static_cast<uint32_t>(std::clamp<int64_t>(frames, 0, 1 << 24));
+		if (now == m_ban_frames) return;
+		m_ban_frames = now;
+		m_ban_seen   = now >= BanRenewal ? now / BanRenewal - 1 : 0;
+		m_seen.fill({}); // (every head's bans written anew, for these frames)
 	}
 	[[nodiscard]] bool BansEnd() const { return m_ban_frames != 0; }
 
@@ -227,11 +229,12 @@ public:
 	template <typename Back>
 	void Forget(uint64_t vaddr, uint64_t size, Back&& back) {
 		if (m_regions.empty() || size == 0 || vaddr >= TRACKER_ADDRESS_SIZE) return;
-		m_seen.fill({});
-		const uint64_t end = std::min(vaddr + size, TRACKER_ADDRESS_SIZE);
+		const uint64_t end   = std::min(vaddr + size, TRACKER_ADDRESS_SIZE);
+		bool           known = false;
 		for (uint64_t base = vaddr & ~(TRACKER_REGION_SIZE - 1); base < end; base += TRACKER_REGION_SIZE) {
 			const auto slot = SlotOf(base);
 			if (slot == 0) continue;
+			known = true;
 			auto&          region = *m_regions[slot - 1];
 			const uint64_t from = std::max(vaddr, base), to = std::min(end, base + TRACKER_REGION_SIZE);
 			const auto     first = static_cast<uint32_t>((from - base) >> PageBits);
@@ -251,6 +254,7 @@ public:
 			m_changed = true;
 			if (first == 0 && last == RegionPages - 1 && region.hot == 0 && !region.skipped) Release(slot - 1);
 		}
+		if (known) m_seen.fill({}); // (heads looked at may lie in it: looked at again)
 	}
 
 	// Value 0: every region with skipped pages given back, every hole lifted (Lifts, at once), and the table emptied.
@@ -578,13 +582,12 @@ private:
 	uint32_t                             m_hot   = 0;
 	uint32_t                             m_holed = 0;
 	uint32_t                             m_ban_frames = 0; // (SetBanFrames)
-	uint32_t                             m_ban_renew  = 0;          // a ban with fewer frames left is written again,
-	uint32_t                             m_ban_slack  = UINT32_MAX; // or with more than this many over that (none at 0)
+	uint32_t                             m_ban_seen   = 0; // the frames after which a head's pages are looked at again (0: each)
 	struct Seen {
-		uint64_t first = 0, last = 0;
+		uint64_t key  = 0; // (its first page and how many follow; 0: none)
 		uint32_t tick = 0;
 	};
-	std::array<Seen, SeenHeads>          m_seen {}; // the heads looked at, their regions all known, by their first page
+	std::array<Seen, SeenHeads>          m_seen {}; // the heads looked at, their regions all known
 	bool                                 m_due   = false; // a region with a hole due
 	bool                                 m_changed = false;
 	std::vector<uint64_t>                m_lifts;  // 16 KiB page numbers whose holes are to be lifted
