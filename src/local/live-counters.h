@@ -439,7 +439,7 @@ enum Id : uint32_t {
 	HotNew,         // made hot
 	HotLapsed,      // leases ended
 	HotSkipped,     // 4 KiB tracker pages a BDA sync left dirty (at 2: would have left)
-	HotHeadKept,    // banned: within 64 KiB of a BDA range's base (once each)
+	HotHeadKept,    // banned: within 64 KiB of a BDA range's base (once each; again after a ban's end, KYTY_HOT_BAN_FRAMES)
 	HotFullKept,    // hot pages in regions an unbounded BDA preparation gave back
 	HotBdaRead,     // made hot in a buffer marked pointer-read
 	HotRegionsFull, // uploads not noted: the table had no room for their region
@@ -723,6 +723,7 @@ enum Id : uint32_t {
 	SharedPageMismatch,  // ... that differ otherwise (a verify count: must read 0)
 	SharedPageJoined,    // of shared_page_reads: no GPU write in flight on the page, another thread's request waiting over it
 	SharedPageNarrowed,  // reads of the game's own bytes that left the snapshot window's later pages out (value 2: that would)
+	HotBansEnded,        // KYTY_HOT_BAN_FRAMES: hot constants' banned pages made hot by their streak, their ban over
 	Count
 };
 
@@ -763,7 +764,7 @@ inline constexpr const char* Names[Count] = {
     "weave_hole_tables", "weave_hole_set", "weave_hole_buffer", "weave_hole_ring_room", "weave_hole_memory", "weave_hole_other",
     "weave_asks_declined", "weave_parcels_empty", "weave_parcels_distrusted", "weave_parcels_behind",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
-    "shared_page_joined", "shared_page_narrowed"};
+    "shared_page_joined", "shared_page_narrowed", "hot_bans_ended"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked

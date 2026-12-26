@@ -727,6 +727,7 @@ private:
 	std::atomic<int64_t>*              m_light_ahead_switch = nullptr; // (made in the constructor, as m_hot_switch)
 	HotConstants          m_hot;
 	std::atomic<int64_t>* m_hot_switch = nullptr; // (made in the constructor, so a `set` reaches it from the start)
+	std::atomic<int64_t>* m_hot_ban_switch = nullptr; // KYTY_HOT_BAN_FRAMES (the same; read once a flip, HotFrame)
 	std::atomic<int64_t>* m_args_switch = nullptr; // KYTY_ARGS_UPLOAD (made in the constructor, as m_hot_switch)
 	int64_t               m_hot_mode   = 0;
 	bool                  m_hot_scope  = false; // inside HotOpen's scope

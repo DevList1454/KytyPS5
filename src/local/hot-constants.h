@@ -35,9 +35,19 @@
 //   (MemoryTracker::NoteHostWrite) and the region marked for the BDA syncs (BdaDirtyRegions::Mark), when a sync left
 //   pages of the region dirty since it was last given back: a request or sync stamp proven meanwhile proves nothing
 //   more, and the next sync uploads what is dirty.
-// - Heads: a page within 64 KiB of a BDA range's base (the head EnsureBdaReadable trusts) is banned: never hot, and given
-//   back at once if it was, before that preparation's syncs, which then upload it. A ban lasts until the page is forgotten.
-//   (A per-preparation exception alone would not hold: a region proven by an earlier preparation isn't visited again.)
+// - Heads: a page within 64 KiB above a BDA range's base (the head EnsureBdaReadable trusts) is banned: not hot, and given
+//   back at once if it was, before that preparation's syncs, which then upload it. (A per-preparation exception alone
+//   would not hold: a region proven by an earlier preparation isn't visited again.)
+// - A ban's end: KYTY_HOT_BAN_FRAMES (live hot_ban_frames N; 0: none, a ban lasts until the page is forgotten). Once no
+//   pointer has begun within 64 KiB below the page for N frames (between 7/8 N and N: a ban's end is written again only
+//   once an eighth of its frames has passed), it may be hot again by the streak's rule. It is asked only where a streak
+//   makes the page due (BanOver): a ban on a page that nothing rewrites costs nothing. A pointer that begins there later
+//   bans it again as the first one did: given back, its hole lifted before that preparation's syncs and draw. A page a
+//   pointer read faulted on (Faults) is banned for good.
+//   The game moves its data between its 120 MiB blocks without a free: a block its pointers have left holds per-frame data
+//   next, which the rule takes as any other once the bans are over.
+//   Set while the game runs: to 0, bans that ended don't come back (0 is the rule without an end only from the start, or
+//   once the table was emptied, hot_constants 0); from 0, the bans made at 0 are over at once where no pointer begins.
 // - An unbounded preparation (PrepareBda, no bases) gives back every region with skipped pages and lifts every hole
 //   before its syncs, which sync as before; its pages stay hot, holed again at the next flip.
 // - Forgotten at a free and an unmap (BufferCache::DropFreedRange, DeleteUnmappedBuffers): given back, then unknown.
@@ -69,6 +79,8 @@ public:
 	static constexpr uint32_t HotStreak    = 3;
 	static constexpr uint32_t StreakGap    = 2;
 	static constexpr uint32_t LeaseFrames  = 128;
+	static constexpr uint32_t BanRenewal   = 8;  // (a ban's end is written again once an eighth of its frames has passed)
+	static constexpr size_t   SeenHeads    = 64; // (heads looked at this frame already: Heads)
 	static constexpr uint64_t HeadBytes    = uint64_t {64} << 10u; // (EnsureBdaReadable's)
 	static constexpr uint32_t ReportRuns   = 24;
 	static constexpr uint32_t ReportFaults = 8;
@@ -81,10 +93,11 @@ public:
 	}
 
 	// KYTY_TABLE_UPLOAD (table-uploads.h): whether a 16 KiB page of [address, address + size) is this rule's at `tick`
-	// (the flip's, after Frame and the holes: BufferCache::HotFrame): hot (holed, or its hole due), or not banned with a
-	// streak of 2 or more within StreakGap of its last noted upload (given back at a lapse, or rising), which one more
-	// BDA sync's upload makes hot. Another reader's upload of such a page write-protects it in the middle of the rule's
-	// count: a fault and an upload more, and the next sync finds it clean. (Its keep mask, Keep, is its holed pages'.)
+	// (the flip's, after Frame and the holes: BufferCache::HotFrame): hot (holed, or its hole due), or not banned (or its
+	// ban over) with a streak of 2 or more within StreakGap of its last noted upload (given back at a lapse, or rising),
+	// which one more BDA sync's upload makes hot. Another reader's upload of such a page write-protects it in the middle of
+	// the rule's count: a fault and an upload more, and the next sync finds it clean. (Its keep mask, Keep, is its holed
+	// pages'.)
 	[[nodiscard]] bool Claims(uint64_t address, uint64_t size, uint32_t tick) const {
 		if (m_regions.empty() || size == 0) return false;
 		for (uint64_t page = address >> PageBits, last = (address + size - 1) >> PageBits; page <= last; ++page) {
@@ -93,7 +106,7 @@ public:
 			const auto* region = Find(at & ~(TRACKER_REGION_SIZE - 1));
 			if (region == nullptr) continue;
 			const auto& p = region->pages[static_cast<uint32_t>((at % TRACKER_REGION_SIZE) >> PageBits)];
-			if (p.hot || (!p.banned && p.streak >= 2 && tick - p.last <= StreakGap)) return true;
+			if (p.hot || (p.streak >= 2 && tick - p.last <= StreakGap && (!p.banned || BanOver(p, tick)))) return true;
 		}
 		return false;
 	}
@@ -118,7 +131,7 @@ public:
 			p.streak = p.streak != 0 && m_tick - p.last <= StreakGap ? static_cast<uint8_t>(std::min<uint32_t>(p.streak + 1u, 255u))
 			                                                         : uint8_t {1};
 			p.last   = m_tick;
-			if (p.streak >= HotStreak && !p.hot && !p.banned) MakeHot(*region, index, bda_read);
+			if (p.streak >= HotStreak && !p.hot && (!p.banned || EndBan(*region, p))) MakeHot(*region, index, bda_read);
 		}
 	}
 
@@ -127,15 +140,28 @@ public:
 	void Heads(std::span<const GuestRange> ranges, Back&& back) {
 		if (m_regions.empty()) return;
 		for (const auto& range: ranges) {
-			const auto end = range.address + std::min(range.size, HeadBytes);
-			for (uint64_t page = range.address >> PageBits, last = (end - 1) >> PageBits; page <= last; ++page) {
+			const auto     end   = range.address + std::min(range.size, HeadBytes);
+			const uint64_t first = range.address >> PageBits, last = (end - 1) >> PageBits;
+			// (The same pages this frame already, as most are: banned then, and no page is made hot in the frame of its ban.)
+			auto& seen = m_seen[first % SeenHeads];
+			if (seen.first == first && seen.last == last && seen.tick == m_tick) continue;
+			bool known = true;
+			for (uint64_t page = first; page <= last; ++page) {
 				const uint64_t at = page << PageBits;
 				if (at >= TRACKER_ADDRESS_SIZE) break;
 				auto* region = Find(at & ~(TRACKER_REGION_SIZE - 1));
-				if (region == nullptr) continue;
+				if (region == nullptr) {
+					known = false;
+					continue;
+				}
 				const auto index = static_cast<uint32_t>((at % TRACKER_REGION_SIZE) >> PageBits);
 				auto&      p     = region->pages[index];
-				if (p.banned) continue;
+				if (p.banned) {
+					// (Its end written again when fewer than 7/8 of the frames are left, or more than all: a `set` made them
+					// fewer. Never at 0.)
+					if (p.until - m_tick - m_ban_renew > m_ban_slack) p.until = m_tick + m_ban_frames;
+					continue;
+				}
 				p.banned = true;
 				region->banned++;
 				m_report.banned++;
@@ -145,7 +171,9 @@ public:
 					Unhot(*region, index);
 					GiveBack(*region, back);
 				}
+				p.until = m_tick + m_ban_frames;
 			}
+			if (known) seen = {first, last, m_tick};
 		}
 	}
 
@@ -164,6 +192,13 @@ public:
 			region->due = true;
 			m_due       = true;
 		}
+	}
+
+	// How long a head's ban outlasts the last pointer that began there, in frames (hot_ban_frames; 0: until forgotten).
+	void SetBanFrames(int64_t frames) {
+		m_ban_frames = static_cast<uint32_t>(std::clamp<int64_t>(frames, 0, 1 << 24));
+		m_ban_renew  = m_ban_frames - m_ban_frames / BanRenewal;
+		m_ban_slack  = m_ban_frames != 0 ? m_ban_frames - m_ban_renew : UINT32_MAX;
 	}
 
 	// At each flip (the collector's tick): the hot count, the leases that end, idle regions let go.
@@ -189,6 +224,7 @@ public:
 	template <typename Back>
 	void Forget(uint64_t vaddr, uint64_t size, Back&& back) {
 		if (m_regions.empty() || size == 0 || vaddr >= TRACKER_ADDRESS_SIZE) return;
+		m_seen.fill({});
 		const uint64_t end = std::min(vaddr + size, TRACKER_ADDRESS_SIZE);
 		for (uint64_t base = vaddr & ~(TRACKER_REGION_SIZE - 1); base < end; base += TRACKER_REGION_SIZE) {
 			const auto slot = SlotOf(base);
@@ -224,6 +260,7 @@ public:
 				if (region->pages[index].holed) Unhole(*region, index);
 		}
 		while (!m_regions.empty()) Release(m_regions.size() - 1);
+		m_seen.fill({});
 		m_hot = 0;
 		m_due = false;
 		m_faults.clear();
@@ -294,6 +331,7 @@ public:
 				p.banned = true;
 				region->banned++;
 			}
+			p.for_good = true;
 			if (p.hot) {
 				Unhot(*region, index);
 				GiveBack(*region, back);
@@ -390,13 +428,15 @@ public:
 		}
 		std::printf("Hot constants (hot_constants=%lld): %u pages of 16 KiB hot in %u regions, %u holed (%zu regions known, "
 		            "%u pages banned in heads); since the last report %llu made hot, %llu lapsed, %llu banned, %llu known "
-		            "regions under frees or unmaps, %llu holes made, %llu lifted (%llu mid-frame writes), %llu hole faults%s%s; "
+		            "regions under frees or unmaps, %llu holes made, %llu lifted (%llu mid-frame writes), %llu bans ended, "
+		            "%llu hole faults%s%s; "
 		            "%u runs:%s%s\n",
 		            static_cast<long long>(mode), m_hot, hot_regions, m_holed, m_regions.size(), banned,
 		            static_cast<unsigned long long>(m_report.made), static_cast<unsigned long long>(m_report.lapsed),
 		            static_cast<unsigned long long>(m_report.banned), static_cast<unsigned long long>(m_report.forgotten),
 		            static_cast<unsigned long long>(m_report.holes), static_cast<unsigned long long>(m_report.lifts),
-		            static_cast<unsigned long long>(m_report.mid_frame), static_cast<unsigned long long>(m_report.faults),
+		            static_cast<unsigned long long>(m_report.mid_frame), static_cast<unsigned long long>(m_report.ended),
+		            static_cast<unsigned long long>(m_report.faults),
 		            faults.empty() ? "" : ":", faults.c_str(), count, runs.c_str(), count > shown ? " ..." : "");
 		std::fflush(stdout);
 		m_report = {};
@@ -406,12 +446,13 @@ public:
 private:
 	struct Page {
 		uint32_t last      = 0; // the tick of its last noted upload
-		uint32_t lease_end = 0;
+		uint32_t until     = 0; // hot: its lease's end; banned: its ban's (hot_ban_frames)
 		uint8_t  streak    = 0;
 		bool     hot       = false;
 		bool     banned    = false;
 		bool     holed     = false; // skipped: its BDA entries 0 (as recorded), its tracker pages in the keep mask
 		bool     was_holed = false; // holed since it was last forgotten: a fault on it is a hole's
+		bool     for_good  = false; // a pointer read faulted on it: its ban doesn't end
 	};
 	struct Region {
 		uint64_t                       base       = 0;
@@ -456,13 +497,27 @@ private:
 		}
 		m_regions.pop_back();
 	}
+	// Whether a banned page's ban is over: no pointer has begun within 64 KiB below it for hot_ban_frames frames. (Its end
+	// passed, or further away than the frames as they stand: a `set` made them fewer since.)
+	[[nodiscard]] bool BanOver(const Page& p, uint32_t tick) const {
+		return m_ban_frames != 0 && !p.for_good && p.until - tick - 1u >= m_ban_frames;
+	}
+	// A banned page's ban ended when it is over; false when it stands.
+	[[nodiscard]] bool EndBan(Region& region, Page& p) {
+		if (!BanOver(p, m_tick)) return false;
+		p.banned = false;
+		region.banned--;
+		m_report.ended++;
+		LiveCounters::Add(LiveCounters::HotBansEnded);
+		return true;
+	}
 	// Hot from now; skipped only once holed, at the next flip (Holes).
 	void MakeHot(Region& region, uint32_t index, bool bda_read) {
-		auto& p     = region.pages[index];
-		p.hot       = true;
-		p.lease_end = m_tick + LeaseFrames;
+		auto& p = region.pages[index];
+		p.hot   = true;
+		p.until = m_tick + LeaseFrames;
 		region.hot++;
-		region.next_lease = std::min(region.next_lease, p.lease_end);
+		region.next_lease = std::min(region.next_lease, p.until);
 		region.due        = true;
 		m_due             = true;
 		m_hot++;
@@ -499,7 +554,7 @@ private:
 		for (uint32_t index = 0; index < RegionPages; ++index) {
 			auto& p = region.pages[index];
 			if (!p.hot) continue;
-			if (p.lease_end <= m_tick) {
+			if (p.until <= m_tick) {
 				Unhot(region, index);
 				p.streak = 2;
 				p.last   = m_tick;
@@ -507,7 +562,7 @@ private:
 				m_report.lapsed++;
 				LiveCounters::Add(LiveCounters::HotLapsed);
 			} else {
-				next = std::min(next, p.lease_end);
+				next = std::min(next, p.until);
 			}
 		}
 		region.next_lease = next;
@@ -519,12 +574,20 @@ private:
 	uint32_t                             m_tick  = 0;
 	uint32_t                             m_hot   = 0;
 	uint32_t                             m_holed = 0;
+	uint32_t                             m_ban_frames = 0; // (SetBanFrames)
+	uint32_t                             m_ban_renew  = 0;          // a ban with fewer frames left is written again,
+	uint32_t                             m_ban_slack  = UINT32_MAX; // or with more than this many over that (none at 0)
+	struct Seen {
+		uint64_t first = 0, last = 0;
+		uint32_t tick = 0;
+	};
+	std::array<Seen, SeenHeads>          m_seen {}; // the heads looked at, their regions all known, by their first page
 	bool                                 m_due   = false; // a region with a hole due
 	bool                                 m_changed = false;
 	std::vector<uint64_t>                m_lifts;  // 16 KiB page numbers whose holes are to be lifted
 	std::vector<uint64_t>                m_faults; // 16 KiB page numbers a pointer read faulted on, not yet applied
 	struct {
-		uint64_t made = 0, lapsed = 0, banned = 0, forgotten = 0, holes = 0, lifts = 0, mid_frame = 0, faults = 0;
+		uint64_t made = 0, lapsed = 0, banned = 0, ended = 0, forgotten = 0, holes = 0, lifts = 0, mid_frame = 0, faults = 0;
 	} m_report;
 	std::vector<uint64_t>                 m_report_faults;
 	std::chrono::steady_clock::time_point m_report_next {};

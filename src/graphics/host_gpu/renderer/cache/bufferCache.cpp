@@ -2346,6 +2346,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	m_snap_verify = &LiveSwitch::Find("result_snapshots_verify", 0);
 	m_gpu_modified_ranges.AllowFastPath();
 	m_hot_switch = &LiveSwitch::FindBase("hot_constants"); // (KYTY_HOT_CONSTANTS: made here, so a `set` reaches it at once)
+	m_hot_ban_switch = &LiveSwitch::FindBase("hot_ban_frames"); // (KYTY_HOT_BAN_FRAMES: the same)
 	m_args_switch = &LiveSwitch::FindBase("args_upload"); // (KYTY_ARGS_UPLOAD: the same)
 	m_table_upload_switch = &LiveSwitch::FindBase("table_upload"); // (KYTY_TABLE_UPLOAD: the same)
 	m_light_ahead_switch = &LiveSwitch::FindBase("light_ahead"); // (KYTY_LIGHT_AHEAD: the same)
@@ -6035,6 +6036,7 @@ void BufferCache::HotApply(bool flip) {
 void BufferCache::HotFrame(uint32_t tick) {
 	if (HotMode() == 0) return;
 	const auto back = [this](uint64_t base) { HotGiveBack(base); };
+	m_hot.SetBanFrames(m_hot_ban_switch->load(std::memory_order_relaxed));
 	m_hot.Faults(back);
 	m_hot.Frame(tick, back);
 	HotApply(true); // (the lifts owed, then the holes due: recorded after every draw of this frame)
