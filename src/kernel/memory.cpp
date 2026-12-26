@@ -1942,6 +1942,10 @@ bool InRemapWindow(uint64_t vaddr) noexcept {
 	return begin != 0 && vaddr >= begin && vaddr < g_remap_window_end.load(std::memory_order_relaxed);
 }
 
+bool AnswerSharedAgain(uint64_t fault_vaddr) noexcept {
+	return g_gpu_resources != nullptr && g_gpu_resources->GetBufferCache().AnswerSharedAgain(fault_vaddr);
+}
+
 bool HandleGpuFault(Graphics::PageFaultAccess access, uint64_t fault_vaddr, uint64_t rip, uint64_t rsp) noexcept {
 	if (g_gpu_resources == nullptr) return false;
 	// (spec_thread_gpu_faults, a mode-4 tripwire: noted only under KYTY_SPECULATE != 0; mode 0 runs the base's fault path.)

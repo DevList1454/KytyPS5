@@ -590,6 +590,11 @@ enum Id : uint32_t {
 	FilesAheadPlay,  // ... of them, those opened past a load (LocalPlatform::FollowLoad; KYTY_FILE_FOLLOW_LOADS=1: none)
 	FilesAheadHeld,  // KYTY_FILE_FOLLOW_LOADS: the game's first reads that queued nothing, no load under way
 	FilesAheadLetGo, // ... files a load had queued and not reached, let go at its end
+	SharedPageReads,     // KYTY_SHARED_PAGE_READS: reads answered on a page with a GPU write in flight (value 2: that would be)
+	SharedPageAgain,     // ... the thread's next reads of such a page, answered without the GPU thread
+	SharedPageCompared,  // value 2: answers that are what today's read left
+	SharedPageUnsettled, // ... that differ on a page the game wrote meanwhile
+	SharedPageMismatch,  // ... that differ otherwise (a verify count: must read 0)
 	Count
 };
 
@@ -604,7 +609,7 @@ inline constexpr const char* Names[Count] = {
     "light_ahead_late", "light_ahead_late_bytes", "light_ahead_refused", "light_ahead_short", "light_ahead_lost", "light_ahead_again",
     "light_ahead_gone", "light_ahead_verified_bytes", "light_ahead_unjudged_bytes", "light_ahead_mismatch", "light_ahead_planted",
     "light_ahead_caught",
-    "files_ahead", "files_ahead_play", "files_ahead_held", "files_ahead_let_go"};
+    "files_ahead", "files_ahead_play", "files_ahead_held", "files_ahead_let_go", "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked

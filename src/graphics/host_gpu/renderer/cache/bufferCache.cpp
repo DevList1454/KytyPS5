@@ -15,6 +15,7 @@
 #include "parallel-pages.h"
 #include "readback-queue.h"
 #include "result-snapshots.h"
+#include "shared-page-reads.h"
 #include "local-platform.h"
 #include "fresh-memory.h"
 #include "texture-offload.h"
@@ -2319,6 +2320,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	m_table_upload_switch = &LiveSwitch::FindBase("table_upload"); // (KYTY_TABLE_UPLOAD: the same)
 	m_light_ahead_switch = &LiveSwitch::FindBase("light_ahead"); // (KYTY_LIGHT_AHEAD: the same)
 	m_self_serve_switch = &LiveSwitch::FindBase("self_serve"); // (KYTY_SELF_SERVE: the same)
+	m_shared_page_switch = &LiveSwitch::FindBase("shared_page_reads"); // (KYTY_SHARED_PAGE_READS: the same)
 	g_sync_cache = this;
 	LiveCounters::g_sync_report = [] {
 		if (g_sync_cache != nullptr) g_sync_cache->PrintSyncState();
@@ -3291,6 +3293,106 @@ void BufferCache::SelfServeBetweenPacketsSlow() {
 	DrainSelfServed();
 }
 
+// KYTY_SHARED_PAGE_READS (shared-page-reads.h). The pages this thread's reads were answered on, each with the GPU write
+// that was in flight there.
+namespace {
+struct SharedPageAnswer {
+	uint64_t page = 0, tick = 0, mapping_epoch = 0; // (page 0: none)
+	uint32_t left = 0;                              // reads still answered on it; at 0 the next takes today's path
+};
+thread_local std::array<SharedPageAnswer, 4> t_shared_answers {};
+thread_local uint32_t                        t_shared_next = 0;
+} // namespace
+
+SharedPageReads::Fault* BufferCache::SharedPageFault(uint64_t vaddr, bool is_write) {
+	auto* const fault = SharedPageReads::t_fault;
+	if (fault == nullptr || is_write || fault->address != vaddr || m_shared_page_switch->load(std::memory_order_relaxed) == 0)
+		return nullptr;
+	if (!Loader::DecodeGuestLoad(fault->context, &fault->load)) return nullptr;
+	const auto first = fault->load.address, last = first + fault->load.size - 1;
+	if (vaddr < first || vaddr > last || first / TRACKER_PAGE_SIZE != last / TRACKER_PAGE_SIZE) return nullptr;
+	if (HasGpuDirtyBytes(first, fault->load.size)) return nullptr;
+	// (A page this thread has had all its answers on: read back now, as today, and open to it from then on.)
+	for (auto& answer: t_shared_answers) {
+		if (answer.page != (vaddr & ~(TRACKER_PAGE_SIZE - 1)) || answer.left != 0) continue;
+		answer.page = 0;
+		return nullptr;
+	}
+	return fault;
+}
+
+bool BufferCache::AnswerShared(SharedPageReads::Fault& fault) {
+	// (As BeginGuestReadback's question: no log of the writes, or one that began after work still running, tells nothing.)
+	if (!m_gpu_writes_on || m_gpu_writes_from == UINT64_MAX) return false;
+	auto& master = m_scheduler.GetMasterSemaphore();
+	master.Refresh();
+	const uint64_t completed = master.KnownGpuTick();
+	if (completed < m_gpu_writes_from) return false;
+	const uint64_t page = fault.address & ~(TRACKER_PAGE_SIZE - 1);
+	// (Dated here, as at today's readback: a write left undated would stay in flight for this question for ever.)
+	const uint64_t tick = InflightWriteTick(page, page + TRACKER_PAGE_SIZE, completed, true);
+	if (tick == 0) return false; // (nothing in flight there: today's read takes the page back at once)
+	const auto& load = fault.load;
+	if (!m_memory_tracker.IsRegionGpuModified(page, TRACKER_PAGE_SIZE) ||
+	    m_gpu_modified_ranges.Intersects(load.address, load.size) ||
+	    m_texture_cache.HasTrackedDataOverlap(page, TRACKER_PAGE_SIZE) ||
+	    !LibKernel::Memory::TryReadBackingToHost(load.address, &fault.value, load.size))
+		return false;
+	fault.tick = tick;
+	LiveCounters::Add(LiveCounters::SharedPageReads);
+	fault.answered = m_shared_page_switch->load(std::memory_order_relaxed) == 1;
+	return fault.answered;
+}
+
+bool BufferCache::AnswerGuestRead(SharedPageReads::Fault* shared, uint64_t vaddr, uint64_t size, bool is_write) {
+	return (shared != nullptr && AnswerShared(*shared)) || TryGuestReadFromFeedback(vaddr, size, is_write);
+}
+
+void BufferCache::NoteShared(SharedPageReads::Fault* shared) {
+	if (shared == nullptr || shared->tick == 0) return;
+	const auto& load = shared->load;
+	const auto  page = shared->address & ~(TRACKER_PAGE_SIZE - 1);
+	if (shared->answered) {
+		t_shared_answers[t_shared_next++ % t_shared_answers.size()] = {
+		    page, shared->tick, m_resources != nullptr ? m_resources->MappingEpoch() : 0, SharedPageReads::Again};
+		return;
+	}
+	// (Value 2: today's read has run.)
+	uint64_t now = 0;
+	if (!LibKernel::Memory::TryReadBackingToHost(load.address, &now, load.size)) return;
+	if (now == shared->value) return void(LiveCounters::Add(LiveCounters::SharedPageCompared));
+	if (m_memory_tracker.IsRegionCpuModifiedNoCreate(page, TRACKER_PAGE_SIZE))
+		return void(LiveCounters::Add(LiveCounters::SharedPageUnsettled));
+	LiveCounters::Add(LiveCounters::SharedPageMismatch);
+	static std::atomic<uint32_t> logged {0};
+	if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+		std::printf("SHARED_PAGE_MISMATCH 0x%016" PRIx64 "+%u: answered 0x%" PRIx64 ", memory 0x%" PRIx64 "\n", load.address,
+		            static_cast<unsigned>(load.size), shared->value, now);
+		std::fflush(stdout);
+	}
+}
+
+bool BufferCache::AnswerSharedAgain(uint64_t vaddr) {
+	const auto page = vaddr & ~(TRACKER_PAGE_SIZE - 1);
+	for (auto& answer: t_shared_answers) {
+		if (answer.page != page || answer.left == 0) continue;
+		if (m_shared_page_switch->load(std::memory_order_relaxed) != 1 || m_resources == nullptr ||
+		    m_resources->MappingEpoch() != answer.mapping_epoch || m_scheduler.GetMasterSemaphore().IsFree(answer.tick)) {
+			answer.page = 0;
+			return false;
+		}
+		auto* const fault = SharedPageFault(vaddr, false);
+		if (fault == nullptr ||
+		    !LibKernel::Memory::TryReadBackingToHost(fault->load.address, &fault->value, fault->load.size))
+			return false;
+		--answer.left;
+		fault->answered = true;
+		LiveCounters::Add(LiveCounters::SharedPageAgain);
+		return true;
+	}
+	return false;
+}
+
 void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 	if (!GuestGpu::IsGpuThread() && CommandScheduler::InDeferredOperation()) {
 		EXIT("unsupported buffer readback from an asynchronous GPU completion, "
@@ -3326,11 +3428,12 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		const bool                 serving    = serve_mode == 1;
 		const bool planned = serve_mode != 0 && SelfServe(vaddr, size, serving, plan);
 		if (planned && serving) return;
+		auto* const shared = SharedPageFault(vaddr, is_write); // (KYTY_SHARED_PAGE_READS: shared-page-reads.h)
 		std::shared_ptr<GuestReadback> request;
 		auto& gpu = m_scheduler.Context().GetGpu();
 		gpu.SendCommandSync([&] {
 			if (m_snap_on) [[unlikely]] MarkResultRead(vaddr, size);
-			if (TryGuestReadFromFeedback(vaddr, size, is_write)) return;
+			if (AnswerGuestRead(shared, vaddr, size, is_write)) return;
 			if (m_snap_on) [[unlikely]] {
 				if (TryServeResultSnapshot(vaddr, size, is_write, request)) return;
 			}
@@ -3350,6 +3453,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			});
 		}
 		if (planned) SelfServeCompare(plan, serve_mode == 3);
+		NoteShared(shared);
 		return;
 	}
 	LiveCounters::Add(GuestGpu::IsGpuThread() ? LiveCounters::SyncReadsRender : LiveCounters::SyncReadsGuest);

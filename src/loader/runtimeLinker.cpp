@@ -40,6 +40,7 @@
 #include "loader/x64InstructionEmulator.h"
 #include "live-trace.h"
 #include "write-guard.h"
+#include "shared-page-reads.h"
 
 #include <algorithm>
 #include <atomic>
@@ -827,6 +828,23 @@ static std::string DescribeGuestCode(uint64_t vaddr) {
 	}
 	return bytes;
 }
+// A fault on guest memory the caches track. A game thread's read may be answered instead of its page being read back
+// (KYTY_SHARED_PAGE_READS, shared-page-reads.h): the instruction is then finished here, with the answer.
+static bool HandleTrackedFault(Libs::Graphics::PageFaultAccess access, const Common::HostException::ExceptionInfo& info) {
+	namespace Memory = Libs::LibKernel::Memory;
+	const auto address = info.access_violation_vaddr;
+	const bool guest   = info.exception_address >= 0x800000000ull && info.exception_address < 0x100000000000ull;
+	SharedPageReads::Fault       shared;
+	const SharedPageReads::Scope scope(guest && access == Libs::Graphics::PageFaultAccess::Read ? &shared : nullptr);
+	shared.context = info.native_context;
+	shared.address = address;
+	if (!(SharedPageReads::t_fault != nullptr && Memory::AnswerSharedAgain(address)) &&
+	    !Memory::HandleGpuFault(access, address, info.exception_address, info.rsp))
+		return false;
+	if (shared.answered) Loader::FinishGuestLoad(info.native_context, shared.load, shared.value);
+	return true;
+}
+
 static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exception_info) {
 	const auto* info = &exception_info;
 
@@ -878,7 +896,7 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 			LiveTrace::Event(LiveTrace::FaultCaller, *reinterpret_cast<const uint64_t*>(info->rsp),
 			                 info->exception_address);
 		}
-		if (Libs::LibKernel::Memory::HandleGpuFault(access, info->access_violation_vaddr, info->exception_address, info->rsp)) {
+		if (HandleTrackedFault(access, *info)) {
 			LiveTrace::Event(LiveTrace::FaultDone, access == GpuAccess::Write ? 1 : 0, info->access_violation_vaddr);
 			return true;
 		}

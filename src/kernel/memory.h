@@ -257,6 +257,9 @@ void                   PostLevelUploadAhead(uint64_t vaddr, uint64_t size);
 // (`rip`, `rsp`: the faulting instruction and stack, for the spec_thread_gpu_faults tripwire: GuestGpu::NoteFault.)
 [[nodiscard]] bool HandleGpuFault(Graphics::PageFaultAccess access, uint64_t fault_vaddr, uint64_t rip = 0,
                                   uint64_t rsp = 0) noexcept;
+// KYTY_SHARED_PAGE_READS (shared-page-reads.h): this thread's read fault answered before any of HandleGpuFault's work
+// (BufferCache::AnswerSharedAgain).
+[[nodiscard]] bool AnswerSharedAgain(uint64_t fault_vaddr) noexcept;
 // Windows with guard pages: the pages read back lately that were not for a while get guards again (the render thread's,
 // once a frame; GuestAddressSpace::CoolHotReads).
 void CoolHotReads();

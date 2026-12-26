@@ -32,6 +32,7 @@
 
 namespace ReadbackQueue { class Queue; }
 namespace LightAhead { struct Table; struct Asset; struct Run; struct Copy; enum class Refusal : uint8_t; }
+namespace SharedPageReads { struct Fault; } // (src/local/shared-page-reads.h)
 struct ResultSnapshots; // (src/local/result-snapshots.h)
 
 namespace Libs::Graphics {
@@ -220,6 +221,9 @@ public:
 	// Cache-index and exact dirty-range queries require GPU-thread serialization.
 	[[nodiscard]] bool IsRegionRegistered(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] bool HasGpuDirtyBytes(uint64_t vaddr, uint64_t size);
+	// KYTY_SHARED_PAGE_READS (shared-page-reads.h): this thread's read fault at `vaddr` (SharedPageReads::t_fault) answered
+	// without the GPU thread, on a page it was answered about while the same GPU write is in flight there.
+	[[nodiscard]] bool AnswerSharedAgain(uint64_t vaddr);
 	[[nodiscard]] bool IsRegionCpuModified(uint64_t vaddr, uint64_t size);
 	// After a speculative translation's work was submitted (its commit obtained the ranges it writes as written
 	// before it): the writes are that work's, which readbacks of the range wait for.
@@ -653,6 +657,15 @@ private:
 	void                                           DrainSelfServed(bool marks = true);
 	void                                           SelfServeBetweenPacketsSlow();
 	std::atomic<int64_t>*                          m_self_serve_switch = nullptr; // KYTY_SELF_SERVE (live self_serve)
+	// KYTY_SHARED_PAGE_READS (shared-page-reads.h). SharedPageFault, on the game thread: its fault when the instruction is
+	// a load of bytes no GPU work wrote, else null. AnswerShared, on the GPU thread: whether today's read would wait for a
+	// GPU write on their page, and then the bytes (true: answered). NoteShared, on the game thread, after the read: an
+	// answer remembered for its next reads of the page; at value 2 the answer compared with what today's read left.
+	[[nodiscard]] SharedPageReads::Fault*          SharedPageFault(uint64_t vaddr, bool is_write);
+	[[nodiscard]] bool                             AnswerShared(SharedPageReads::Fault& fault);
+	[[nodiscard]] bool                             AnswerGuestRead(SharedPageReads::Fault* shared, uint64_t vaddr, uint64_t size, bool is_write);
+	void                                           NoteShared(SharedPageReads::Fault* shared);
+	std::atomic<int64_t>*                          m_shared_page_switch = nullptr; // (live shared_page_reads)
 	bool                                           m_self_serve_on     = false;   // (armed by the last packet's look)
 	// S299 (KYTY_SELF_SERVE) guard 1: per tracker region (4 MiB, hashed into SelfServeRegions counters), the write-backs
 	// between their ownership check and their write (WriteBackGpuOwned, any thread; ServiceFreedReadback's). A game
