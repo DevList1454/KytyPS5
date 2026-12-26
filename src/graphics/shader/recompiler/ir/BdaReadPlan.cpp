@@ -188,12 +188,22 @@ BdaReadPlan BuildBdaReadPlan(const Program& program) {
 	return result;
 }
 
+// The spans' own ranges of this thread's last evaluation, by address (reused: a dispatch's or table draw's reads are
+// evaluated at every use).
+static thread_local std::vector<GuestRange> t_span_ranges;
+
+bool EvaluateBdaReadPlan(const BdaReadPlan& plan, const ResourceSnapshot& snapshot,
+                         std::vector<GuestRange>& output, std::vector<GuestRange>& starts) {
+	if (!EvaluateBdaReadPlan(plan, snapshot, output)) return false;
+	if (t_span_ranges.size() != output.size()) starts.insert(starts.end(), t_span_ranges.begin(), t_span_ranges.end());
+	return true;
+}
+
 bool EvaluateBdaReadPlan(const BdaReadPlan& plan, const ResourceSnapshot& snapshot,
                          std::vector<GuestRange>& output) {
 	if (!plan.complete || plan.spans.empty() || plan.spans.size() > BdaReadPlan::Capacity)
 		return false;
-	// (Reused per thread: a dispatch's or table draw's reads are evaluated at every use.)
-	thread_local std::vector<GuestRange> ranges;
+	auto& ranges = t_span_ranges;
 	ranges.clear();
 	const auto word = [&](BdaReadWord source, uint32_t& value) {
 		if (source.kind == BdaReadWord::Kind::Immediate) {

@@ -48,6 +48,8 @@
 //   next, which the rule takes as any other once the bans are over.
 //   Set while the game runs: to 0, bans that ended don't come back (0 is the rule without an end only from the start, or
 //   once the table was emptied, hot_constants 0); from 0, the bans made at 0 are over at once where no pointer begins.
+// - With N, every pointer's own start bans, not the merged ranges' alone (BufferCache::HotOpenSlow): a second pointer
+//   within 4 GiB above the first begins no range of its own.
 // - An unbounded preparation (PrepareBda, no bases) gives back every region with skipped pages and lifts every hole
 //   before its syncs, which sync as before; its pages stay hot, holed again at the next flip.
 // - Forgotten at a free and an unmap (BufferCache::DropFreedRange, DeleteUnmappedBuffers): given back, then unknown.
@@ -200,6 +202,7 @@ public:
 		m_ban_renew  = m_ban_frames - m_ban_frames / BanRenewal;
 		m_ban_slack  = m_ban_frames != 0 ? m_ban_frames - m_ban_renew : UINT32_MAX;
 	}
+	[[nodiscard]] bool BansEnd() const { return m_ban_frames != 0; }
 
 	// At each flip (the collector's tick): the hot count, the leases that end, idle regions let go.
 	template <typename Back>

@@ -309,13 +309,14 @@ public:
 	};
 	void SynchronizeRegionRequest(SyncRegionRequest& request);
 	// KYTY_HOT_CONSTANTS (live hot_constants, 1 with the weave; src/local/hot-constants.h), the GPU thread's BDA preparations.
-	// HotOpen: a bounded preparation's ranges (the faults on holes applied, their heads banned, the lifts owed written);
+	// HotOpen: a bounded preparation's ranges, and the pointers' own where some were merged (the faults on holes applied,
+	// their heads banned, the lifts owed written);
 	// true when its syncs leave holed pages dirty (value 1), HotClose after them. HotFull: an unbounded preparation's,
 	// before its syncs (the faults applied, regions with skipped pages given back, every hole lifted). At 0: one relaxed
 	// load each.
-	[[nodiscard]] bool HotOpen(std::span<const GuestRange> ranges) {
+	[[nodiscard]] bool HotOpen(std::span<const GuestRange> ranges, std::span<const GuestRange> starts) {
 		if (m_hot_mode == 0 && m_hot_switch->load(std::memory_order_relaxed) == 0) return false;
-		return HotOpenSlow(ranges);
+		return HotOpenSlow(ranges, starts);
 	}
 	void HotClose() { m_hot_scope = false; }
 	// The fault buffer's processing (FaultManager, on the GPU thread): pointer reads faulted on the range, which may be
@@ -659,7 +660,7 @@ private:
 	void SynchronizeBuffersInRangeHot(uint64_t vaddr, uint64_t size);
 	void SynchronizeBufferHot(Buffer& buffer, uint64_t vaddr, uint64_t size);
 	void UploadDirtyRangesExcept(Buffer& buffer, uint64_t vaddr, uint64_t size);
-	[[nodiscard]] bool HotOpenSlow(std::span<const GuestRange> ranges);
+	[[nodiscard]] bool HotOpenSlow(std::span<const GuestRange> ranges, std::span<const GuestRange> starts);
 	void               HotFullSlow();
 	// The switch's value as the GPU thread acts on it (0 under KYTY_SPECULATE=4); a change applied first (leaving 1: the
 	// regions with skipped pages given back; 0: the table emptied).

@@ -1615,16 +1615,17 @@ void RenderExecutor::PrepareBdaBindings(const PreparedBindings& first, const Pre
 	const bool second_dma = second && second->runtime->program->info.uses_dma;
 	if (!first_dma && !second_dma) return;
 	// (Reused per thread: every dispatch with flat or global reads prepares them.)
-	thread_local std::vector<GuestRange> first_ranges, second_ranges;
+	thread_local std::vector<GuestRange> first_ranges, second_ranges, starts;
 	first_ranges.clear();
 	second_ranges.clear();
+	starts.clear();
 	const bool bounded = (!first_dma || ShaderRecompiler::IR::EvaluateBdaReadPlan(
-	    first.runtime->program->bda_read_plan, first.runtime->resources, first_ranges)) &&
+	    first.runtime->program->bda_read_plan, first.runtime->resources, first_ranges, starts)) &&
 	    (!second_dma || ShaderRecompiler::IR::EvaluateBdaReadPlan(
-	    second->runtime->program->bda_read_plan, second->runtime->resources, second_ranges));
+	    second->runtime->program->bda_read_plan, second->runtime->resources, second_ranges, starts));
 	if (bounded) {
 		first_ranges.insert(first_ranges.end(), second_ranges.begin(), second_ranges.end());
-		if (m_context.GetGpuResources().PrepareBdaReadRanges(first_ranges)) return;
+		if (m_context.GetGpuResources().PrepareBdaReadRanges(first_ranges, starts)) return;
 	}
 	m_context.GetGpuResources().PrepareBda();
 }

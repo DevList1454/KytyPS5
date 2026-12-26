@@ -36,4 +36,8 @@ struct BdaReadPlan {
 // Transactional: a missing field, invalid address or overflow preserves output.
 [[nodiscard]] bool EvaluateBdaReadPlan(const BdaReadPlan& plan, const ResourceSnapshot& snapshot,
                                        std::vector<GuestRange>& output);
+// The same, and, where `output` merged ranges that touch, each span's own range added to `starts`: a second pointer within
+// 4 GiB above the first is inside its range and begins none (hot-constants.h bans the pages every pointer begins at).
+[[nodiscard]] bool EvaluateBdaReadPlan(const BdaReadPlan& plan, const ResourceSnapshot& snapshot,
+                                       std::vector<GuestRange>& output, std::vector<GuestRange>& starts);
 } // namespace Libs::Graphics::ShaderRecompiler::IR

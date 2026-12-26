@@ -3582,19 +3582,20 @@ void RenderExecutor::TablePrepareBda(const TablePair& pair, std::array<std::span
 	if (!global(0) && !global(1)) return;
 	auto&                                               table = OwnTable();
 	thread_local ShaderRecompiler::IR::ResourceSnapshot snapshot;
-	thread_local std::vector<GuestRange>                ranges, stage_ranges;
+	thread_local std::vector<GuestRange>                ranges, stage_ranges, starts;
 	ranges.clear();
+	starts.clear();
 	bool bounded = true;
 	for (uint32_t st = 0; st < 2 && bounded; ++st) {
 		if (!global(st)) continue;
 		const auto& program = *pair.programs[st];
 		snapshot.user_data.assign(user_data[st].begin(), user_data[st].end());
 		snapshot.flattened_srt.assign(table.blocks[st].begin(), table.blocks[st].begin() + program.table_plan.slots.size());
-		bounded = ShaderRecompiler::IR::EvaluateBdaReadPlan(program.bda_read_plan, snapshot, stage_ranges);
+		bounded = ShaderRecompiler::IR::EvaluateBdaReadPlan(program.bda_read_plan, snapshot, stage_ranges, starts);
 		ranges.insert(ranges.end(), stage_ranges.begin(), stage_ranges.end());
 	}
 	auto& resources = m_context.GetGpuResources();
-	if (!bounded || !resources.PrepareBdaReadRanges(ranges)) resources.PrepareBda();
+	if (!bounded || !resources.PrepareBdaReadRanges(ranges, starts)) resources.PrepareBda();
 }
 
 vk::AccessFlags2 RenderExecutor::TableTargetRead(const TableImageSet& set, ImageId id) {

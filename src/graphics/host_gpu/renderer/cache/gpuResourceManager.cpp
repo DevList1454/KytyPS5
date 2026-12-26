@@ -716,7 +716,7 @@ void GpuResourceManager::RefreshBdaRanges() {
 	}
 }
 
-bool GpuResourceManager::PrepareBdaReadRanges(std::span<const GuestRange> ranges) {
+bool GpuResourceManager::PrepareBdaReadRanges(std::span<const GuestRange> ranges, std::span<const GuestRange> starts) {
 	if (ranges.empty() || ranges.size() > 128 ||
 	    std::ranges::any_of(ranges, [](const auto& range) { return !range.Valid(); })) return false;
 	if (auto* spec = Spec::Current()) {
@@ -742,7 +742,7 @@ bool GpuResourceManager::PrepareBdaReadRanges(std::span<const GuestRange> ranges
 	for (const auto range : ranges) LiveCounters::Add(LiveCounters::BdaRangeMiB, range.size >> 20u);
 	// KYTY_HOT_CONSTANTS (live hot_constants; src/local/hot-constants.h): the ranges' heads banned from the hot pages, and
 	// the syncs below leave hot pages dirty (value 1) or count them (2).
-	const bool hot = m_buffer_cache.HotOpen(ranges);
+	const bool hot = m_buffer_cache.HotOpen(ranges, starts);
 	if (kyty_local_bda_dirty_regions_mode.load(std::memory_order_relaxed) != 0) {
 		// KYTY_BDA_DIRTY_REGIONS: only regions whose bit is set can hold a stale request.
 		for (const auto range : ranges) SynchronizeDirtyBdaRegions(range);

@@ -358,6 +358,10 @@ void TestBdaReadPlanTransactions() {
   Check(EvaluateBdaReadPlan(plan, snapshot, ranges) &&
         ranges == std::vector<GuestRange>{{0x900010000ull, 12}},
         "flat pointer, unaligned spans or overlapping bases were not merged correctly");
+  std::vector<GuestRange> starts;
+  Check(EvaluateBdaReadPlan(plan, snapshot, ranges, starts) && ranges.size() == 1 &&
+        starts == std::vector<GuestRange>{{0x900010000ull, 8}, {0x900010004ull, 8}},
+        "the pointers' own ranges inside a merged one were not told");
   const auto saved = ranges;
   snapshot.flattened_srt.pop_back();
   Check(!EvaluateBdaReadPlan(plan, snapshot, ranges) && ranges == saved,
@@ -379,6 +383,9 @@ void TestBdaReadPlanTransactions() {
   Check(EvaluateBdaReadPlan(plan, snapshot, ranges) &&
         ranges == std::vector<GuestRange>{{TRACKER_ADDRESS_SIZE - 4, 4}},
         "last valid tracker dword was rejected");
+  starts.clear();
+  Check(EvaluateBdaReadPlan(plan, snapshot, ranges, starts) && starts.empty(),
+        "a range that merged nothing told its start again");
 }
 
 #ifdef KYTY_LOCAL_NATIVE_RESOURCES
