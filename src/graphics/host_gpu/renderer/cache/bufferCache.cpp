@@ -1584,13 +1584,36 @@ bool BufferCache::TryServeResultSnapshot(uint64_t vaddr, uint64_t size, bool is_
 	// The parts: each page's GPU-written bytes, at its slot.
 	std::vector<GuestReadback::Part> parts;
 	parts.reserve(served.size());
-	uint64_t latest = 0, beside = 0;
-	for (const auto& [page, s]: served) {
-		m_gpu_modified_ranges.ForEachIntersection(page, RS::PageSize, [&](RangeSet::Range range) {
-			parts.push_back({range.address, range.size, uint64_t {s} * RS::PageSize + (range.address - page)});
-		});
-		latest = std::max(latest, snaps.slots[s].tick);
-		beside += page < first || page >= last ? 1u : 0u;
+	uint64_t   latest = 0, mine = 0, beside = 0; // (the latest copy's tick, the latest of the read's own pages')
+	const auto gather = [&] {
+		parts.clear();
+		latest = mine = beside = 0;
+		for (const auto& [page, s]: served) {
+			m_gpu_modified_ranges.ForEachIntersection(page, RS::PageSize, [&](RangeSet::Range range) {
+				parts.push_back({range.address, range.size, uint64_t {s} * RS::PageSize + (range.address - page)});
+			});
+			const auto tick = snaps.slots[s].tick;
+			latest          = std::max(latest, tick);
+			if (page < first || page >= last)
+				++beside;
+			else
+				mine = std::max(mine, tick);
+		}
+	};
+	gather();
+	// KYTY_SHARED_PAGE_READS (shared-page-reads.h): a read of the game's own bytes waits for no other page's work. The
+	// window's pages whose copy is not done, and is later than its own page's, stay GPU-owned for a read of their own.
+	if (const auto shared = m_shared_page_switch->load(std::memory_order_relaxed);
+	    mine < latest && shared != 0 && !is_write && !m_gpu_modified_ranges.Intersects(vaddr, size) &&
+	    !m_scheduler.IsFree(latest)) {
+		LiveCounters::Add(LiveCounters::SharedPageNarrowed);
+		if (shared == 1) {
+			std::erase_if(served, [&](const Served& other) {
+				const auto tick = snaps.slots[other.slot].tick;
+				return tick > mine && !m_scheduler.IsFree(tick);
+			});
+			gather();
+		}
 	}
 	if (parts.empty()) return decline();
 	const auto every  = m_snap_verify->load(std::memory_order_relaxed);
@@ -3328,6 +3351,18 @@ SharedPageReads::Fault* BufferCache::SharedPageFault(uint64_t vaddr, bool is_wri
 	return fault;
 }
 
+// GPU thread: the tick another thread's readback of this page waits for (0: none under way there, or its work done).
+uint64_t BufferCache::WaitingReadbackTick(uint64_t page) {
+	for (auto active = m_active_guest_readbacks; active != 0; active &= active - 1) {
+		const auto& pending = m_guest_readbacks[std::countr_zero(active)];
+		if (pending && std::ranges::any_of(pending->pages, [&](const GuestRange& held) {
+			    return held.address <= page && page < held.End();
+		    }))
+			return m_scheduler.IsFree(pending->tick) ? 0 : pending->tick;
+	}
+	return 0;
+}
+
 bool BufferCache::AnswerShared(SharedPageReads::Fault& fault) {
 	// (As BeginGuestReadback's question: no log of the writes, or one that began after work still running, tells nothing.)
 	if (!m_gpu_writes_on || m_gpu_writes_from == UINT64_MAX) return false;
@@ -3337,8 +3372,11 @@ bool BufferCache::AnswerShared(SharedPageReads::Fault& fault) {
 	if (completed < m_gpu_writes_from) return false;
 	const uint64_t page = fault.address & ~(TRACKER_PAGE_SIZE - 1);
 	// (Dated here, as at today's readback: a write left undated would stay in flight for this question for ever.)
-	const uint64_t tick = InflightWriteTick(page, page + TRACKER_PAGE_SIZE, completed, true);
-	if (tick == 0) return false; // (nothing in flight there: today's read takes the page back at once)
+	uint64_t   tick   = InflightWriteTick(page, page + TRACKER_PAGE_SIZE, completed, true);
+	const bool joined = tick == 0;
+	// (Its own writes done, another thread's request waiting over the page: today's read would join that one.)
+	if (joined) tick = WaitingReadbackTick(page);
+	if (tick == 0) return false; // (nothing to wait for on its page: today's read gives it back: TryServeResultSnapshot)
 	const auto& load = fault.load;
 	fault.epoch      = m_memory_tracker.RegionEpoch(page); // (before the bytes are read)
 	if (!m_memory_tracker.IsRegionGpuModified(page, TRACKER_PAGE_SIZE) ||
@@ -3350,6 +3388,7 @@ bool BufferCache::AnswerShared(SharedPageReads::Fault& fault) {
 		return false;
 	fault.tick = tick;
 	LiveCounters::Add(LiveCounters::SharedPageReads);
+	if (joined) LiveCounters::Add(LiveCounters::SharedPageJoined);
 	fault.answered = m_shared_page_switch->load(std::memory_order_relaxed) == 1;
 	return fault.answered;
 }

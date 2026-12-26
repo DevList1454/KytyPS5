@@ -595,6 +595,8 @@ enum Id : uint32_t {
 	SharedPageCompared,  // value 2: answers that are what today's read left
 	SharedPageUnsettled, // ... that differ where the page's region changed meanwhile
 	SharedPageMismatch,  // ... that differ otherwise (a verify count: must read 0)
+	SharedPageJoined,    // of shared_page_reads: no GPU write in flight on the page, another thread's request waiting over it
+	SharedPageNarrowed,  // reads of the game's own bytes that left the snapshot window's later pages out (value 2: that would)
 	Count
 };
 
@@ -609,7 +611,8 @@ inline constexpr const char* Names[Count] = {
     "light_ahead_late", "light_ahead_late_bytes", "light_ahead_refused", "light_ahead_short", "light_ahead_lost", "light_ahead_again",
     "light_ahead_gone", "light_ahead_verified_bytes", "light_ahead_unjudged_bytes", "light_ahead_mismatch", "light_ahead_planted",
     "light_ahead_caught",
-    "files_ahead", "files_ahead_play", "files_ahead_held", "files_ahead_let_go", "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch"};
+    "files_ahead", "files_ahead_play", "files_ahead_held", "files_ahead_let_go", "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
+    "shared_page_joined", "shared_page_narrowed"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked

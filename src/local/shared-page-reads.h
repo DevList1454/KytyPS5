@@ -17,16 +17,20 @@
 // - None of its bytes is GPU-written (HasGpuDirtyBytes, under the ranges' lock). Else today's path: a result of the GPU's.
 // - The GPU thread, at the guest command today's read makes too, finds a GPU write in flight on the page (InflightWriteTick:
 //   the question that sends today's readback behind the graphics queue; it dates the writes noted since the last such
-//   question, as there), no image over it or on its way back to it, and the bytes still not GPU-written. No write in
-//   flight: today's path, which reads the page back at once and opens it.
+//   question, as there) or, with none, another thread's request still waiting over it (today's read would join that one),
+//   no image over it or on its way back to it, and the bytes still not GPU-written.
+// - Neither: today's path, which gives the page back. It takes a window of pages with it, and its result snapshots wait for
+//   the latest copy among them (BufferCache::TryServeResultSnapshot, the way every traced wait of the slow state went). A
+//   read of the game's own bytes, by whatever instruction, leaves out the pages whose copy is not done and later than its
+//   own page's: they stay GPU-owned, for a read of their own. So with guard pages too.
 // - Then the load is done with the bytes of the guest memory's backing, and the thread goes on. The page stays as it is:
 //   GPU-owned, protected, its GPU-written bytes neither read nor given back.
 // - The thread's next reads of the page, while that write is in flight, are answered without the GPU thread.
 // - A thread gets Questions answers from the GPU thread (some 15 us each) and Again without it (some 2.4 us) while the
 //   writes it was answered about are in flight, whatever the pages; then today's path, which waits and opens a window of
 //   pages. So a loop over such pages takes at most some 0.14 ms longer than today's one wait.
-// - Not with guard pages (KYTY_READ_GUARD, on by default on Windows PCs of 20 GiB of RAM or less) or KYTY_WRITE_GUARD: as
-//   today there (SharedPageFault).
+// - Not with guard pages (KYTY_READ_GUARD, on by default on Windows PCs of 20 GiB of RAM or less) or KYTY_WRITE_GUARD: no
+//   answers there (SharedPageFault), the smaller window alone.
 // Why the bytes are right: the CPU's writes reach a GPU-owned page only after a readback gives it back, so no byte of it
 // that GPU work did not write is newer anywhere than in the backing; and a GPU write recorded after the question may be
 // seen or not, as on the console.
@@ -49,7 +53,7 @@ struct Fault {
 	uint64_t          address  = 0;       // the byte that faulted
 	bool              answered = false;   // `value` stands for the read: the handler finishes the instruction with it
 	uint64_t          value    = 0;
-	uint64_t          tick     = 0;       // the write in flight on the page (at most the tick open then)
+	uint64_t          tick     = 0;       // the work today's read would wait for (at most the tick open then)
 	uint64_t          epoch    = 0;       // (value 2) the change count of the page's tracker region at the answer
 	Loader::GuestLoad load;
 };

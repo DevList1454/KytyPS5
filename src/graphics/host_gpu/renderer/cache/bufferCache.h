@@ -663,6 +663,7 @@ private:
 	// answer remembered for its next reads of the page. CompareShared, at value 2: the answer against today's bytes.
 	[[nodiscard]] SharedPageReads::Fault*          SharedPageFault(uint64_t vaddr, bool is_write);
 	[[nodiscard]] bool                             AnswerShared(SharedPageReads::Fault& fault);
+	[[nodiscard]] uint64_t                         WaitingReadbackTick(uint64_t page);
 	[[nodiscard]] bool                             AnswerGuestRead(SharedPageReads::Fault* shared, uint64_t vaddr, uint64_t size, bool is_write);
 	void                                           NoteShared(SharedPageReads::Fault* shared);
 	void                                           CompareShared(const SharedPageReads::Fault* shared);
