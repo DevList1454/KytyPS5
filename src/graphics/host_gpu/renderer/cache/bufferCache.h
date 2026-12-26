@@ -578,6 +578,7 @@ private:
 	};
 	std::vector<Behind> m_behind;
 	uint64_t            m_behind_mask   = 0;     // the MiB they lie in, by their number modulo 64
+	uint64_t            m_behind_edges  = 0;     // the MiB of every entry's edge, of those whose bytes don't count now too
 	uint64_t            m_room_wanted   = 0;     // for the buffer about to be made up to an edge (FindPast)
 	bool                m_bytes_watched = false; // m_snap_on, or m_behind isn't empty (InvalidateCopyFeedback)
 	bool                m_mirrored      = false; // the bytes told changed go behind the edges too: an upload's, an image's

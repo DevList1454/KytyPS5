@@ -398,6 +398,9 @@ void BufferCache::BehindChanged(uint64_t vaddr, uint64_t size) {
 }
 
 uint64_t BufferCache::ProofEpoch(uint64_t vaddr, uint64_t size) const {
+	// (Only a range over an entry's edge is served behind one; of a MiB and less, the edge lies in the MiB of its first byte or its last.)
+	if (size <= (uint64_t {1} << 20u) && ((m_behind_edges >> (vaddr >> 20u & 63u) | m_behind_edges >> ((vaddr + size - 1) >> 20u & 63u)) & 1u) == 0) [[likely]]
+		return RegistrationEpoch();
 	return m_behind.empty() || FindLiveReader(vaddr, size).first != nullptr ? RegistrationEpoch() : 0;
 }
 
@@ -406,10 +409,12 @@ bool BufferCache::NotAtTurn(uint64_t vaddr, uint64_t size, uint64_t unregistered
 }
 
 void BufferCache::BehindMask() {
-	m_behind_mask = 0;
-	for (const auto& one: m_behind)
+	m_behind_mask = m_behind_edges = 0;
+	for (const auto& one: m_behind) {
+		m_behind_edges |= uint64_t {1} << (one.edge >> 20u & 63u);
 		if (one.bytes != 0)
 			for (const auto at: {one.edge, one.edge + one.bytes - 1}) m_behind_mask |= uint64_t {1} << (at >> 20u & 63u);
+	}
 	m_bytes_watched = m_snap_on || !m_behind.empty();
 }
 
