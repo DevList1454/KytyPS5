@@ -82,6 +82,9 @@ public:
 	// GPU thread, while it has nothing else to do (GuestGpu::ThreadRun): a freed range whose copies completed written back
 	// and let go (BufferCache::ServiceFreedReadback), one a call. FreedReadbackReady: one is; FreedReadbackSubmitted: one will
 	// be with no new work (its copies were submitted).
+	// The game's page allocator gave a block back or handed one out (KYTY_BUFFER_PIECES: LibKernel::Memory::NoteGameBlock): the GPU thread
+	// is told in the order of its commands, so before the first draw that can use the block, and behind the free of what stood there.
+	void GameBlock(uint64_t vaddr, uint64_t size, bool handed_out);
 	[[nodiscard]] bool FreedReadbackReady() { return m_buffer_cache.FreedReadbackReady(); }
 	[[nodiscard]] bool FreedReadbackSubmitted() const { return m_buffer_cache.FreedReadbackSubmitted(); }
 	// The GPU thread's two waits for the game (GuestGpu::ThreadRun): whether there is something to do before the wait, and that: with

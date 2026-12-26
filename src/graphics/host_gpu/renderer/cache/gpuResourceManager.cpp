@@ -481,6 +481,22 @@ void GpuResourceManager::FreedByGame(uint64_t vaddr, uint64_t size) {
 	});
 }
 
+// (A named one: a lambda more would renumber this unit's others, by which the PGO profile knows them.)
+namespace {
+struct TellBlock {
+	BufferCache& cache;
+	uint64_t     vaddr, size;
+	bool         handed_out;
+	void         operator()() const { cache.PieceBlock(vaddr, size, handed_out); }
+};
+} // namespace
+
+void GpuResourceManager::GameBlock(uint64_t vaddr, uint64_t size, bool handed_out) {
+	const TellBlock tell {m_buffer_cache, vaddr, size, handed_out};
+	if (m_gpu != nullptr) (void)m_gpu->TrySendCommand(tell);
+	else tell();
+}
+
 void GpuResourceManager::ServiceFreedReadback() {
 	const auto start  = std::chrono::steady_clock::now();
 	auto&      report = Freed();

@@ -472,6 +472,8 @@ public:
 	// (GpuResourceManager; KYTY_BUFFER_PIECES).
 	void PieceMapped(uint64_t vaddr, uint64_t size, uint64_t area, uint64_t area_size);
 	void PieceUnmapped(uint64_t vaddr, uint64_t size);
+	// The game's page allocator gave [vaddr, vaddr + size) back, or handed it out as one block (GpuResourceManager::GameBlock).
+	void PieceBlock(uint64_t vaddr, uint64_t size, bool handed_out);
 	// The mapped parts of registered buffers in [begin, end), adjacent ones merged.
 	// The mapped parts of guest [vaddr, vaddr + size) (GpuResourceManager::MappedRanges), added to `out`.
 	void MappedRanges(uint64_t vaddr, uint64_t size, RangeSet& out) const;
@@ -546,8 +548,8 @@ private:
 	[[nodiscard]] OverlapResult ResolveOverlaps(uint64_t vaddr, uint64_t size);
 	void JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumulate_stream_score);
 	[[nodiscard]] BufferId CreateBuffer(uint64_t vaddr, uint64_t size);
-	// KYTY_BUFFER_PIECES (bufferPieces.cpp), all the GPU thread's. The game's areas of 16 to 256 MiB, from -> to, disjoint: what it
-	// reserved in one call, or mapped in one where no reservation is known.
+	// KYTY_BUFFER_PIECES (bufferPieces.cpp), all the GPU thread's. The game's areas of 16 to 256 MiB, from -> to, disjoint: the blocks
+	// its page allocator handed out, what it reserved in one call, or mapped in one where no reservation is known.
 	std::map<uint64_t, uint64_t> m_areas;
 	// The pieces that have a memory of the card's, and what of each was unmapped since that was made: no new buffer lies there. Of
 	// the other bytes no two pieces have the same.
@@ -600,6 +602,8 @@ private:
 	[[nodiscard]] PieceRoom PieceThere(uint64_t vaddr, uint64_t size) const;
 	[[nodiscard]] PieceRoom PieceStretch(uint64_t vaddr, uint64_t size) const;
 	void                    PieceGone(uint64_t vaddr, uint64_t size);
+	void                    PlaceArea(uint64_t vaddr, uint64_t size); // one area from now on, or none (too small or large), whatever stood there
+	void                    RemoveAreas(uint64_t vaddr, uint64_t size); // those that lie in it whole
 	// Each flip (RunGarbageCollector): now and then a look at how much of each piece its buffers use.
 	void PieceFrame(uint64_t tick);
 	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets

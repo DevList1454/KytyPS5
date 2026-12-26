@@ -220,6 +220,10 @@ bool                   GuestPlacement(uint64_t vaddr, uint64_t* base, uint64_t* 
 // The guest's large area `vaddr` lies in (KYTY_BUFFER_PIECES: a placement of 16 MiB and more, memory.cpp g_guest_areas); false when
 // none. For the guest's threads, at a mapping: the GPU thread is told with it (GpuResourceManager::MapMemory).
 bool                   GuestArea(uint64_t vaddr, uint64_t* base, uint64_t* size);
+// The game's page allocator gives the block [vaddr, vaddr + size) back, or has just handed it out: that very range is an area, or no longer
+// one (blocks of 16 MiB and more; loader/demonsSoulsPageFree.h). On the game's thread, before anything else can get the ground given back
+// or use what is handed out. Never waits for the GPU thread.
+void                   NoteGameBlock(uint64_t vaddr, uint64_t size, bool handed_out);
 // Whether placements are kept this boot (KYTY_LEAP_GUEST_EDGE non-zero at start-up); else GuestPlacement knows none.
 bool                   GuestPlacementsKept();
 // Whether guest mappings cover all of [vaddr, vaddr + size), and the parts they cover (as

@@ -1344,6 +1344,15 @@ public:
 		}
 		Place(start, size);
 	}
+	// [start, start + size) is one placement from now on, whatever stood there. False: it was already.
+	bool PlaceWhole(uint64_t start, uint64_t size) {
+		{
+			std::lock_guard lock(m_mutex);
+			if (const auto it = m_by_start.find(start); it != m_by_start.end() && it->second == start + size) return false;
+		}
+		Place(start, size);
+		return true;
+	}
 	void RemoveWithin(uint64_t start, uint64_t size) {
 		if (!m_kept || size == 0 || UINT64_MAX - start < size) return;
 		const auto      end = start + size;
@@ -1377,7 +1386,10 @@ static GuestPlacements& g_guest_placements = *new GuestPlacements(g_guest_placem
 // world, in hundreds of mappings later (Demon's Souls, PlatformPageAllocator::RequestVirtualPages, eboot 0x80d9a0; KytyPS5 v3 S418).
 // Always kept (some 0.03 us a call): whether the switch is on is decided on another thread, and it can be set live. Read by the game's
 // own threads only (GuestArea), who take each mapping's area along to the GPU thread: that one never waits for its lock.
-static GuestPlacements& g_guest_areas = *new GuestPlacements(true, uint64_t {16} << 20u);
+// What that allocator gets back whole it keeps mapped, joins with free ground beside it, another reservation's too, and hands out again
+// from the front, with no call of the kernel's: NoteGameBlock tells of both.
+static constexpr uint64_t GuestAreaLeast = uint64_t {16} << 20u;
+static GuestPlacements&   g_guest_areas  = *new GuestPlacements(true, GuestAreaLeast);
 
 bool GuestArea(uint64_t vaddr, uint64_t* base, uint64_t* size) {
 	return g_guest_areas.Find(vaddr, base, size);
@@ -1934,6 +1946,13 @@ void NoteGameFree(uint64_t vaddr, uint64_t size) {
 	if (g_gpu_resources != nullptr && size != 0 && IsGpuAddressRange(vaddr, size) &&
 	    g_gpu_resources->WatchedSpan(vaddr, size, &first, &end))
 		g_gpu_resources->FreedByGame(vaddr, size);
+}
+
+void NoteGameBlock(uint64_t vaddr, uint64_t size, bool handed_out) {
+	if (size < GuestAreaLeast || UINT64_MAX - vaddr < size) return;
+	if (!handed_out) g_guest_areas.RemoveWithin(vaddr, size);
+	else if (!g_guest_areas.PlaceWhole(vaddr, size)) return; // (reserved for this block in one call just now: told with its mappings)
+	if (g_gpu_resources != nullptr && IsGpuAddressRange(vaddr, size)) g_gpu_resources->GameBlock(vaddr, size, handed_out);
 }
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS

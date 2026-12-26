@@ -9,9 +9,12 @@
 // given back; where blocks are 64 MiB (cards under 13 GiB) every one over 32 MiB was a fetch of its own.
 // - What a piece is: the memory mapped in one stretch round the buffer, up to the edges of the game's area there (m_areas), 16 to 256
 //   MiB. An area is what the game reserved in one call: its page allocator reserves each block so, then maps it with whatever runs of
-//   pages are free, in one call in the first world, in 100 to 1,300 later. (KytyPS5 v3 S418: its code; of 504 areas its code made at
-//   the desk 468 had a reservation of their very size, the others were cut from a freed one still mapped, whose rest the piece then
-//   holds too.) Where no such area is known: what it mapped in one call.
+//   pages are free, in one call in the first world, in 100 to 1,300 later (KytyPS5 v3 S418: its code). Where no such area is known: what
+//   it mapped in one call.
+// - But one block in eleven of 16 to 256 MiB (S423, its code at the desk, seven worlds) has no call of its own: it is cut from ground given
+//   back before, which stays mapped and is joined with free ground of other reservations. Over an old edge it got two memories, in a
+//   reservation too large none. So the allocator itself is heard, by hooks on its free and its hand-out (PieceBlock): a block given back is
+//   no area any more, one handed out is, with its own edges. (Another version of the game, not hooked: the calls alone.)
 // - The memory comes with the piece's first buffer of 16 MiB and an eighth of it; every buffer CreateBuffer makes there after that is
 //   bound into it, but for what follows. Joined there, a buffer takes no memory and copies nothing: the old bytes lie where the new one
 //   looks. One that has its own memory (made before the piece's came, or over its edge, or where the card was short, or by another road:
@@ -90,6 +93,10 @@ int64_t Mode() {
 void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size, uint64_t area, uint64_t area_size) {
 	PieceGone(vaddr, size); // (mapped over what was there: as if unmapped first, which nearly every caller does)
 	if (Fits(area_size)) vaddr = area, size = area_size;
+	PlaceArea(vaddr, size);
+}
+
+void BufferCache::PlaceArea(uint64_t vaddr, uint64_t size) {
 	auto it = m_areas.upper_bound(vaddr);
 	if (it != m_areas.begin()) --it;
 	if (it != m_areas.end() && it->first == vaddr && it->second == vaddr + size) return;
@@ -109,6 +116,28 @@ void BufferCache::PieceMapped(uint64_t vaddr, uint64_t size, uint64_t area, uint
 
 void BufferCache::PieceUnmapped(uint64_t vaddr, uint64_t size) {
 	PieceGone(vaddr, size);
+	RemoveAreas(vaddr, size);
+}
+
+// (What is given back keeps its buffers until the free itself lets them go, BufferCache::DropFreedRange. A block handed out takes none of
+// the memory older pieces have there, as after an unmap: theirs ends elsewhere, and goes once the GPU is done. But where this very block
+// was given back a moment ago and buffers are left in its piece, that goes on.)
+void BufferCache::PieceBlock(uint64_t vaddr, uint64_t size, bool handed_out) {
+	if (!handed_out) {
+		LiveCounters::Add(LiveCounters::PieceAreasFreed);
+		RemoveAreas(vaddr, size);
+		return;
+	}
+	LiveCounters::Add(LiveCounters::PieceAreasTold);
+	if (std::ranges::none_of(m_pieces, [&](const Piece& piece) {
+		    const auto memory = piece.memory.lock();
+		    return piece.begin == vaddr && piece.end == vaddr + size && memory != nullptr && memory->Users() != 0 && piece.gone.Empty();
+	    }))
+		PieceGone(vaddr, size);
+	PlaceArea(vaddr, size);
+}
+
+void BufferCache::RemoveAreas(uint64_t vaddr, uint64_t size) {
 	for (auto it = m_areas.lower_bound(vaddr); it != m_areas.end() && it->first < vaddr + size;)
 		it = it->second <= vaddr + size ? m_areas.erase(it) : std::next(it);
 }
