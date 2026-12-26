@@ -375,15 +375,15 @@ void BufferCache::MirrorImage(uint64_t vaddr, uint64_t size) {
 	}
 }
 
-// Every 512 flips: what no draw claimed since the last look needn't be sent twice any more. (Who holds a proof made with it doesn't ask:
-// so all are taken back here, and the next claim tells the bytes again, without a copy.)
+// Every 512 flips: what no draw claimed since the last look needn't be sent twice any more, and its entry goes: with none left, no proof kept
+// and no bytes changed are looked at for them (S423; so nothing of this is left some 12 s after the switch is 0 either). Who holds a proof
+// made with one doesn't ask: so all are taken back here, and the next claim tells the bytes again, without a copy.
 void BufferCache::BehindFrame() {
-	for (auto& one: m_behind) {
-		if (one.bytes == 0) continue;
-		if (auto* buffer = GetBufferIfLive(one.id); buffer != nullptr && buffer->past.exchange(0, std::memory_order_acq_rel) != 0) StampRegistration(one.edge, one.bytes);
-		if (!one.asked) one.bytes = one.span = 0, one.right = false;
-		one.asked = false;
-	}
+	for (const auto& one: m_behind)
+		if (one.bytes != 0)
+			if (auto* buffer = GetBufferIfLive(one.id); buffer != nullptr && buffer->past.exchange(0, std::memory_order_acq_rel) != 0) StampRegistration(one.edge, one.bytes);
+	std::erase_if(m_behind, [](const Behind& one) { return !one.asked; });
+	for (auto& one: m_behind) one.asked = false;
 	BehindMask();
 }
 
