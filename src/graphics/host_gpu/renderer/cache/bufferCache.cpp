@@ -3371,7 +3371,10 @@ void BufferCache::NoteShared(SharedPageReads::Fault* shared) {
 	uint64_t now = 0;
 	if (!LibKernel::Memory::TryReadBackingToHost(load.address, &now, load.size)) return;
 	if (now == shared->value) return void(LiveCounters::Add(LiveCounters::SharedPageCompared));
-	if (m_memory_tracker.IsRegionCpuModifiedNoCreate(page, TRACKER_PAGE_SIZE))
+	// (Today's read gave the page back clean. Written since by the game, or taken by the GPU again, which uploads what the
+	// game wrote and leaves the page clean of it: the difference may be the game's own.)
+	if (m_memory_tracker.IsRegionCpuModifiedNoCreate(page, TRACKER_PAGE_SIZE) ||
+	    m_memory_tracker.IsRegionGpuModified(page, TRACKER_PAGE_SIZE))
 		return void(LiveCounters::Add(LiveCounters::SharedPageUnsettled));
 	LiveCounters::Add(LiveCounters::SharedPageMismatch);
 	static std::atomic<uint32_t> logged {0};

@@ -32,7 +32,8 @@
 // seen or not, as on the console.
 //
 // Value 2, the verify value: the answer is made and kept, today's path runs, and the bytes it leaves are compared with the
-// answer (shared_page_mismatch; not where the game wrote the page meanwhile: shared_page_unsettled).
+// answer (shared_page_mismatch; not where the game wrote the page or the GPU took it again meanwhile:
+// shared_page_unsettled). It doesn't try the answers without the GPU thread, nor loader/guestLoad.h.
 #include "loader/guestLoad.h"
 
 #include <cstdint>
