@@ -20,9 +20,9 @@
 //   question, as there) or, with none, another thread's request still waiting over it (today's read would join that one),
 //   no image over it or on its way back to it, and the bytes still not GPU-written.
 // - Neither: today's path, which gives the page back. It takes a window of pages with it, and its result snapshots wait for
-//   the latest copy among them (BufferCache::TryServeResultSnapshot, the way every traced wait of the slow state went). A
-//   read of the game's own bytes, by whatever instruction, leaves out the pages whose copy is not done and later than its
-//   own page's: they stay GPU-owned, for a read of their own. So with guard pages too.
+//   the latest copy among them (BufferCache::TryServeResultSnapshot, the way at least 92 of 100 traced waits of the slow
+//   state went). A read of the game's own bytes, by whatever instruction, whose own page's copy is done leaves out the
+//   pages whose copy is not: they stay GPU-owned, for a read of their own. So with guard pages too.
 // - Then the load is done with the bytes of the guest memory's backing, and the thread goes on. The page stays as it is:
 //   GPU-owned, protected, its GPU-written bytes neither read nor given back.
 // - The thread's next reads of the page, while that write is in flight, are answered without the GPU thread.

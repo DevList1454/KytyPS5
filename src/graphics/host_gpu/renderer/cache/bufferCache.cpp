@@ -1601,18 +1601,18 @@ bool BufferCache::TryServeResultSnapshot(uint64_t vaddr, uint64_t size, bool is_
 		}
 	};
 	gather();
-	// KYTY_SHARED_PAGE_READS (shared-page-reads.h): a read of the game's own bytes waits for no other page's work. The
-	// window's pages whose copy is not done, and is later than its own page's, stay GPU-owned for a read of their own.
+	// KYTY_SHARED_PAGE_READS (shared-page-reads.h): a read of the game's own bytes, its own page's copy done, waits for no
+	// other page's: the window's pages whose copy is not done stay GPU-owned for a read of their own.
 	if (const auto shared = m_shared_page_switch->load(std::memory_order_relaxed);
 	    mine < latest && shared != 0 && !is_write && !m_gpu_modified_ranges.Intersects(vaddr, size) &&
 	    !m_scheduler.IsFree(latest)) {
-		LiveCounters::Add(LiveCounters::SharedPageNarrowed);
-		if (shared == 1) {
-			std::erase_if(served, [&](const Served& other) {
-				const auto tick = snaps.slots[other.slot].tick;
-				return tick > mine && !m_scheduler.IsFree(tick);
-			});
-			gather();
+		const auto done = m_scheduler.GetMasterSemaphore().KnownGpuTick(); // (once: read anew by IsFree just now)
+		if (mine <= done && done < latest) {
+			LiveCounters::Add(LiveCounters::SharedPageNarrowed);
+			if (shared == 1) {
+				std::erase_if(served, [&](const Served& other) { return snaps.slots[other.slot].tick > done; });
+				gather();
+			}
 		}
 	}
 	if (parts.empty()) return decline();
@@ -3351,14 +3351,15 @@ SharedPageReads::Fault* BufferCache::SharedPageFault(uint64_t vaddr, bool is_wri
 	return fault;
 }
 
-// GPU thread: the tick another thread's readback of this page waits for (0: none under way there, or its work done).
+// GPU thread: the tick another thread's readback of this page waits for (0: none under way there, its work done, or a copy
+// on the transfer queue, which waits for no work in flight).
 uint64_t BufferCache::WaitingReadbackTick(uint64_t page) {
 	for (auto active = m_active_guest_readbacks; active != 0; active &= active - 1) {
 		const auto& pending = m_guest_readbacks[std::countr_zero(active)];
 		if (pending && std::ranges::any_of(pending->pages, [&](const GuestRange& held) {
 			    return held.address <= page && page < held.End();
 		    }))
-			return m_scheduler.IsFree(pending->tick) ? 0 : pending->tick;
+			return pending->queue_value != 0 || m_scheduler.IsFree(pending->tick) ? 0 : pending->tick;
 	}
 	return 0;
 }
