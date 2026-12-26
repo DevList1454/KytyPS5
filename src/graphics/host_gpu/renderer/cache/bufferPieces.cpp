@@ -129,21 +129,24 @@ void BufferCache::PieceUnmapped(uint64_t vaddr, uint64_t size) {
 // stay until these are read back, and a new block is often cut from that ground before: its first buffer over an old one that reaches past
 // its edge would be made over both, and its area be out of its piece for good. So what is left there of older ones goes, or is cut.)
 // A block handed out takes none of the memory older pieces have there, as after an unmap: theirs ends elsewhere, and goes once the GPU is
-// done. But where this very block was given back a moment ago and buffers are left in its piece, that goes on.
+// done. But where this very block was given back a moment ago and buffers are left in its piece, that goes on. Given back, a piece takes no
+// new buffer: a small block handed out there (it isn't told) would hold all of it for its own time.
 void BufferCache::PieceBlock(uint64_t vaddr, uint64_t size, bool handed_out) {
 	if (!handed_out) {
 		LiveCounters::Add(LiveCounters::PieceAreasFreed);
 		RemoveAreas(vaddr, size);
+		for (auto& piece: m_pieces) piece.freed |= piece.begin >= vaddr && piece.end <= vaddr + size;
 		return;
 	}
 	LiveCounters::Add(LiveCounters::PieceAreasTold);
 	const bool placed = PlaceArea(vaddr, size) && Mode() != 0;
 	if (placed) NoteFreedTaken(vaddr, size), (void)DeleteUnmappedBuffers(vaddr, size);
-	if (std::ranges::none_of(m_pieces, [&](const Piece& piece) {
-		    const auto memory = piece.memory.lock();
-		    return piece.begin == vaddr && piece.end == vaddr + size && memory != nullptr && memory->Users() != 0 && piece.gone.Empty();
-	    }))
-		PieceGone(vaddr, size);
+	const auto same = std::ranges::find_if(m_pieces, [&](const Piece& piece) {
+		const auto memory = piece.memory.lock();
+		return piece.begin == vaddr && piece.end == vaddr + size && memory != nullptr && memory->Users() != 0 && piece.gone.Empty();
+	});
+	if (same != m_pieces.end()) same->freed = false;
+	else PieceGone(vaddr, size);
 	if (placed) TakeGround(vaddr, size);
 }
 
@@ -533,7 +536,7 @@ uint64_t BufferCache::PagesToEdge(uint64_t page, uint64_t end) const {
 
 BufferCache::PieceRoom BufferCache::PieceThere(uint64_t vaddr, uint64_t size) const {
 	for (const auto& piece: m_pieces) {
-		if (vaddr < piece.begin || vaddr + size > piece.end || (piece.seldom == Seldom && size < (piece.end - piece.begin) / 8)) continue;
+		if (piece.freed || vaddr < piece.begin || vaddr + size > piece.end || (piece.seldom == Seldom && size < (piece.end - piece.begin) / 8)) continue;
 		auto memory = piece.memory.lock();
 		if (memory == nullptr || memory->Users() == 0) continue;
 		auto begin = piece.begin, end = piece.end;

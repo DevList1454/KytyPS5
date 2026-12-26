@@ -558,6 +558,7 @@ private:
 		std::weak_ptr<BufferMemory> memory; // (held by its buffers)
 		RangeSet                    gone;
 		uint32_t                    seldom = 0; // looks in a row at which hardly any of it was used (PieceFrame)
+		bool                        freed  = false; // the game gave its block back: no new one either, but where the same is handed out again
 	};
 	std::vector<Piece> m_pieces;
 	// Where a buffer over some bytes may lie: its piece's memory and how far that reaches round them, or the stretch a memory could be
