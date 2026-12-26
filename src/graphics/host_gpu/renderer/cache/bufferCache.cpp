@@ -1584,8 +1584,8 @@ bool BufferCache::TryServeResultSnapshot(uint64_t vaddr, uint64_t size, bool is_
 	// The parts: each page's GPU-written bytes, at its slot.
 	std::vector<GuestReadback::Part> parts;
 	parts.reserve(served.size());
-	uint64_t   latest = 0, mine = 0, beside = 0; // (the latest copy's tick, the latest of the read's own pages')
-	const auto gather = [&] {
+	uint64_t latest = 0, mine = 0, beside = 0; // (the latest copy's tick, the latest of the read's own pages')
+	for (bool narrowed = false;; narrowed = true) {
 		parts.clear();
 		latest = mine = beside = 0;
 		for (const auto& [page, s]: served) {
@@ -1599,21 +1599,21 @@ bool BufferCache::TryServeResultSnapshot(uint64_t vaddr, uint64_t size, bool is_
 			else
 				mine = std::max(mine, tick);
 		}
-	};
-	gather();
-	// KYTY_SHARED_PAGE_READS (shared-page-reads.h): a read of the game's own bytes, its own page's copy done, waits for no
-	// other page's: the window's pages whose copy is not done stay GPU-owned for a read of their own.
-	if (const auto shared = m_shared_page_switch->load(std::memory_order_relaxed);
-	    mine < latest && shared != 0 && !is_write && !m_gpu_modified_ranges.Intersects(vaddr, size) &&
-	    !m_scheduler.IsFree(latest)) {
+		// KYTY_SHARED_PAGE_READS (shared-page-reads.h): a read of the game's own bytes, its own page's copy done, waits for
+		// no other page's: the window's pages whose copy is not done stay GPU-owned for a read of their own. (No lambda here
+		// or in WaitingReadbackTick: a new one renumbers the unit's others, and the profile knows them by number.)
+		const auto shared = m_shared_page_switch->load(std::memory_order_relaxed);
+		if (narrowed || mine >= latest || shared == 0 || is_write || m_gpu_modified_ranges.Intersects(vaddr, size) ||
+		    m_scheduler.IsFree(latest))
+			break;
 		const auto done = m_scheduler.GetMasterSemaphore().KnownGpuTick(); // (once: read anew by IsFree just now)
-		if (mine <= done && done < latest) {
-			LiveCounters::Add(LiveCounters::SharedPageNarrowed);
-			if (shared == 1) {
-				std::erase_if(served, [&](const Served& other) { return snaps.slots[other.slot].tick > done; });
-				gather();
-			}
-		}
+		if (mine > done || done >= latest) break;
+		LiveCounters::Add(LiveCounters::SharedPageNarrowed);
+		if (shared != 1) break;
+		size_t kept = 0;
+		for (const auto& entry: served)
+			if (snaps.slots[entry.slot].tick <= done) served[kept++] = entry;
+		served.resize(kept);
 	}
 	if (parts.empty()) return decline();
 	const auto every  = m_snap_verify->load(std::memory_order_relaxed);
@@ -3356,10 +3356,10 @@ SharedPageReads::Fault* BufferCache::SharedPageFault(uint64_t vaddr, bool is_wri
 uint64_t BufferCache::WaitingReadbackTick(uint64_t page) {
 	for (auto active = m_active_guest_readbacks; active != 0; active &= active - 1) {
 		const auto& pending = m_guest_readbacks[std::countr_zero(active)];
-		if (pending && std::ranges::any_of(pending->pages, [&](const GuestRange& held) {
-			    return held.address <= page && page < held.End();
-		    }))
-			return pending->queue_value != 0 || m_scheduler.IsFree(pending->tick) ? 0 : pending->tick;
+		if (!pending) continue;
+		for (const auto& held: pending->pages)
+			if (held.address <= page && page < held.End())
+				return pending->queue_value != 0 || m_scheduler.IsFree(pending->tick) ? 0 : pending->tick;
 	}
 	return 0;
 }
