@@ -45,9 +45,23 @@ inline constexpr size_t FreeBlockBodyAt = 0x97;
 inline constexpr size_t LockOperandAt = 0x2a, LockOperandEnd = 0x2f; // cmp qword [rip + d], 0: d at +0x2a, next at +0x2f
 inline constexpr size_t StatsOperandAt = 0x9a, StatsOperandEnd = 0x9e; // mov rax, [rip + d]
 inline constexpr size_t MovedPrologue = 6; // push rbp; mov rbp, rsp; push r15: run by the count hook's thunk
+// The engine's hand-out (PlatformPageAllocator::RequestVirtualPages_NoThreadSafety, 01.007.000 eboot+0x80d9a0): a block for whoever asks,
+// from the front of a free one that is still mapped (no call of the kernel's then), else reserved and mapped anew; and the mapping and
+// unmapping of a part of a growing block. All its ways end in one place, HandOutEndAt: the stack guard, then the answer, a block's
+// descriptor or 0, loaded from its frame (mov rax, [rsp + 0x10]: the site, HandOutSite, nothing jumps into it), its registers back, ret.
+// At HandOutFillAt a new block's descriptor gets its size (+0x58) and address (+0x60).
+inline constexpr std::string_view HandOut = "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 e4 e0 48 81 ec 40 01 00 00 48 8b 05 ?? ?? ?? ?? 45 89 cf "
+                                            "49 89 d2 48 8b 55 18 49 89 c9 49 89 fe 41 81 c7 ff ff 00 00 41 81 e7 00 00 ff ff 45 85 c0";
+inline constexpr std::string_view HandOutEnd = "48 8b 05 ?? ?? ?? ?? 48 8b 00 48 3b 84 24 20 01 00 00 0f 85 ?? ?? ?? ?? 48 8b 44 24 10 48 8d 65 d8 5b "
+                                               "41 5c 41 5d 41 5e 41 5f 5d c3";
+inline constexpr std::string_view HandOutFill = "48 89 44 24 10 88 50 70 48 89 58 58 48 89 48 60 c6 40 71 01";
+inline constexpr size_t HandOutEndAt = 0x285, HandOutSite = 0x29d, HandOutFillAt = 0x3e2, MovedAnswer = 5; // (mov rax, [rsp + 0x10])
 // A block descriptor: size at +0x50, mapped bytes at +0x58, address at +0x60; its allocator list node at +0x20 (the node's
 // owner, the descriptor, at +0x20; the next node at +0x30; the list's head at +0x38).
 inline constexpr uint32_t SizeAt = 0x50, MappedAt = 0x58, AddressAt = 0x60, NodeAt = 0x20, NextAt = 0x30, ListAt = 0x38;
+// (By the hand-out's code it is the other way round: +0x58 is the size asked for, +0x50 what of it is mapped. The same where a block is
+// mapped whole, the only case the two above are used for; the block's size, mapped or not, is this one.)
+inline constexpr uint32_t WholeAt = 0x58;
 // The statistics object's pools, PoolStride apart: the free list's head node at +0x28 (no owner; the first node at +0x38),
 // the free blocks at +0x48, the free blocks' mapped 64 KiB pages at +0x70.
 inline constexpr uint64_t Pools = 2, PoolStride = 0xa0, FreeHeadAt = 0x28, FreeFirstAt = 0x38, FreeCountAt = 0x48,

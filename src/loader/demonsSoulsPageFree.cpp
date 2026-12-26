@@ -74,6 +74,10 @@ const bool g_drop_buffers = [] {
 	return value == nullptr || value[0] != '0';
 }();
 std::array<uint8_t, MovedPrologue> installed {}, original {};
+// The hand-out's hook (KYTY_BUFFER_PIECES): 0, none, and then no free is told as a block's either, for a block handed out from that ground
+// would have no area at all.
+uint64_t                         hand_out_site = 0;
+std::array<uint8_t, MovedAnswer> hand_out_installed {}, hand_out_original {};
 // The allocator's lock word and the global holding its statistics object's address (from the free's operands).
 uint64_t          g_lock = 0, g_stats_global = 0;
 std::atomic<bool> g_stop {false};
@@ -167,6 +171,7 @@ void KYTY_SYSV_ABI OnFree(uint64_t block) {
 	const uint64_t address = Load(block + AddressAt);
 	// (A block partly mapped: the engine unmaps it, and the unmap lets the buffers there go.)
 	if (g_drop_buffers && size != 0 && mapped == size) Libs::LibKernel::Memory::NoteGameFree(address, size);
+	if (hand_out_site != 0) Libs::LibKernel::Memory::NoteGameBlock(address, Load(block + WholeAt), false);
 	if (GetMode() != Mode::Count) return;
 	if (size == 0 || mapped != size) {
 		// (Partly mapped: the engine unmaps it.)
@@ -211,6 +216,44 @@ void EmitThunk(Xbyak::CodeGenerator& c, uint64_t resume) {
 	c.mov(rbp, rsp);
 	c.push(r15);
 	c.jmp(reinterpret_cast<const void*>(resume), Xbyak::CodeGenerator::T_NEAR);
+}
+
+// The engine's hand-out of the block `block` (on the thread that asked, the allocator's lock held; nobody has the block yet). A block that
+// was reserved for this in one call, or a growing one a part of was mapped, is known already.
+void KYTY_SYSV_ABI OnHandOut(uint64_t block) {
+	Libs::LibKernel::Memory::NoteGameBlock(Load(block + AddressAt), Load(block + WholeAt), true);
+}
+
+// The hand-out's end: its answer loaded as before, and a block of 16 MiB and more told. Every register the caller may count on is still in
+// the function's frame here or kept by OnHandOut, the others are the caller's to lose; the frame's rsp is a multiple of 32.
+void EmitHandOutThunk(Xbyak::CodeGenerator& c, uint64_t resume) {
+	using namespace Xbyak::util;
+	Xbyak::Label back;
+	c.mov(rax, ptr[rsp + 0x10]);
+	c.test(rax, rax);
+	c.jz(back);
+	c.cmp(qword[rax + WholeAt], 16 << 20);
+	c.jb(back);
+	c.mov(rdi, rax);
+	c.mov(rax, reinterpret_cast<uint64_t>(&OnHandOut));
+	c.call(rax);
+	c.mov(rax, ptr[rsp + 0x10]);
+	c.L(back);
+	c.jmp(reinterpret_cast<const void*>(resume), Xbyak::CodeGenerator::T_NEAR);
+}
+
+// Where the hand-out's end is, 0: not as 01.007.000 has it, or KYTY_BUFFER_PIECES=0 at the start (then nothing of this is there, as before).
+uint64_t FindHandOut(const Program& program) {
+	const char* const value = std::getenv("KYTY_BUFFER_PIECES");
+	if (value != nullptr && *value != '\0' && std::strtoll(value, nullptr, 10) == 0) return 0;
+	const auto found = GuestCode::FindUnique(program, GuestCode::Pattern(HandOut));
+	const auto as    = [&](size_t at, std::string_view text) {
+		const GuestCode::Pattern pattern(text);
+		return Libs::Graphics::HostMemoryRangeIsReadable(*found + at, pattern.Size()) && pattern.Matches(reinterpret_cast<const uint8_t*>(*found + at));
+	};
+	if (found && as(HandOutEndAt, HandOutEnd) && as(HandOutFillAt, HandOutFill)) return *found + HandOutSite;
+	std::printf("Engine blocks: no hand-out of a known build found; the game's large areas go by its kernel calls alone (KYTY_BUFFER_PIECES)\n");
+	return 0;
 }
 #endif
 
@@ -643,6 +686,10 @@ void Install(Program* program) {
 	Xbyak::ClearError();
 	Xbyak::CodeGenerator code(PageSize, reinterpret_cast<void*>(allocated));
 	EmitThunk(code, *found + MovedPrologue);
+	code.align(16);
+	const auto end    = FindHandOut(*program);
+	const auto thunk2 = reinterpret_cast<uint64_t>(code.getCurr());
+	if (end != 0) EmitHandOutThunk(code, end + MovedAnswer);
 	code.ready();
 	if (Xbyak::GetError() || !Common::VirtualMemory::FlushInstructionCache(allocated, code.getSize()) ||
 	    !Libs::LibKernel::Memory::ProtectGuestMemory(allocated, PageSize, Common::VirtualMemory::Mode::ExecuteRead,
@@ -669,6 +716,17 @@ void Install(Program* program) {
 	std::printf("Engine frees: the page allocator's free at eboot+0x%llx hooked:%s%s\n",
 	            static_cast<unsigned long long>(site - program->base_vaddr), GetMode() == Mode::Count ? " counted (KYTY_ENGINE_FREE)" : "",
 	            g_drop_buffers ? " the buffers over a freed block let go (KYTY_ENGINE_FREE_BUFFERS)" : "");
+	if (end == 0) return;
+	hand_out_installed[0] = 0xe9;
+	const auto jump       = static_cast<int32_t>(thunk2 - (end + MovedAnswer));
+	std::memcpy(hand_out_installed.data() + 1, &jump, sizeof(jump));
+	std::memcpy(hand_out_original.data(), reinterpret_cast<const void*>(end), hand_out_original.size());
+	std::memcpy(reinterpret_cast<void*>(end), hand_out_installed.data(), hand_out_installed.size());
+	Common::VirtualMemory::FlushInstructionCache(end, hand_out_installed.size());
+	hand_out_site = end;
+	std::printf("Engine blocks: the page allocator's hand-out hooked at eboot+0x%llx: each block of 16 MiB and more is an area of its own size "
+	            "(KYTY_BUFFER_PIECES)\n",
+	            static_cast<unsigned long long>(end - program->base_vaddr));
 #else
 	(void)program;
 #endif
@@ -683,6 +741,11 @@ void Clear() {
 		std::memcpy(reinterpret_cast<void*>(site), original.data(), bytes.size());
 		Common::VirtualMemory::FlushInstructionCache(site, bytes.size());
 	}
+	if (hand_out_site != 0 && std::memcmp(reinterpret_cast<const void*>(hand_out_site), hand_out_installed.data(), MovedAnswer) == 0) {
+		std::memcpy(reinterpret_cast<void*>(hand_out_site), hand_out_original.data(), MovedAnswer);
+		Common::VirtualMemory::FlushInstructionCache(hand_out_site, MovedAnswer);
+	}
+	hand_out_site = 0;
 	Libs::LibKernel::Memory::FreeGuestMemory(cave, PageSize);
 	cave = site = 0;
 }
