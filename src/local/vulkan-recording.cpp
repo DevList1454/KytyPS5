@@ -5,6 +5,7 @@
 #include "live-switch.h" // (the weave's secondaries: weave-recording-api.inc)
 #include "live-trace-gpu.h"
 #include "local-platform.h"
+#include "overlay-tally.h"
 #include "spin-gate.h"
 #include "time-census.h"
 
@@ -462,6 +463,7 @@ private:
         uint64_t current = 0;
         for (;;) {
             if ((current & 4095u) == 0) KeepAffinity();
+            const uint64_t waiting = __rdtsc();
             for (auto ready = published.load(std::memory_order_acquire); current == ready;
                  ready = published.load(std::memory_order_acquire)) {
                 const uint32_t spins = SpinGate::Open(true) ? kyty_local_recording_spin.load(std::memory_order_relaxed) : 0;
@@ -476,6 +478,7 @@ private:
                     published.wait(current, std::memory_order_seq_cst);
                 sleeping.store(false, std::memory_order_relaxed);
             }
+            OverlayTally::NoteRecordWait(waiting);
             if (stopping.load(std::memory_order_acquire)) return;
             const size_t index = current % ChunkCount;
             auto&        chunk = *slots[index];

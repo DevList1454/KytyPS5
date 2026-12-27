@@ -29,6 +29,7 @@
 #include "live-counters.h"
 #include "live-switch.h"
 #include "local-platform.h"
+#include "overlay-tally.h"
 #include "speculation-ram-gate.h"
 #include "spin-gate.h"
 #include "wait-log.h"
@@ -411,7 +412,9 @@ void WorkerMain(Runtime& r, uint32_t worker) {
 		// Made while the spin gate is shut too: the gate stops the spinning (WaitPublished blocks), and a parcel left
 		// would be the GPU thread's to make, on the frame's path. Counted, so a window shows the gate shut.
 		if (!SpinGate::Open(false)) LiveCounters::Add(LiveCounters::WeaveParcelsGateSkipped);
+		const uint64_t making = __rdtsc();
 		r.bodies.make(worker, parcel);
+		OverlayTally::NoteWeaveMake(making);
 		parcel.state.store(Parcel::Done, std::memory_order_seq_cst);
 		if (r.passed[index].load(std::memory_order_seq_cst)) {
 			expected = Parcel::Done;

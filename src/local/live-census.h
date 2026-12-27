@@ -86,15 +86,22 @@ private:
 // worker (a full stream or a drain). Steady-clock ns.
 enum Wait : uint32_t { WaitGpu, WaitReadback, WaitDownload, WaitCompile, WaitRecord, Waits };
 inline int64_t g_waits_ns[Waits] {};
+// The same by how deep each lay in others ([0]: in none), so that [0]'s never overlap (the panel's, perf-overlay.h).
+inline int64_t  g_outer_waits_ns[4][Waits] {};
+inline uint32_t g_wait_depth = 0;
 // Any thread's waits for the upload worker's copies (the recording worker's submissions above all), steady-clock ns.
 inline std::atomic<int64_t> g_upload_wait_ns {0};
 class WaitScope {
 public:
 	explicit WaitScope(Wait wait): m_wait(wait), m_on(g_render) {
-		if (m_on) m_start = std::chrono::steady_clock::now();
+		if (m_on) m_start = std::chrono::steady_clock::now(), ++g_wait_depth;
 	}
 	~WaitScope() {
-		if (m_on) g_waits_ns[m_wait] += (std::chrono::steady_clock::now() - m_start).count();
+		if (m_on) {
+			const int64_t ns = (std::chrono::steady_clock::now() - m_start).count();
+			g_waits_ns[m_wait] += ns;
+			g_outer_waits_ns[--g_wait_depth & 3u][m_wait] += ns;
+		}
 	}
 	WaitScope(const WaitScope&)            = delete;
 	WaitScope& operator=(const WaitScope&) = delete;

@@ -29,9 +29,11 @@
 #include "common/profiler.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
+#include "graphics/host_gpu/videoMemory.h"
 #include "frame-gen.h"
 #include "live-counters.h"
 #include "local-platform.h"
+#include "overlay-tally.h"
 #include "spare-block.h"
 #include "wait-log.h"
 
@@ -404,6 +406,50 @@ uint64_t GraphicContext::GetTotalMemoryBudget() const {
 	return std::max(local, available > system_reserve ? available - system_reserve : uint64_t {0});
 }
 
+// (videoMemory.h)
+int64_t VideoMemoryOf(const GraphicContext& graphics, VmaAllocation allocation) {
+	VmaAllocationInfo info {};
+	vmaGetAllocationInfo(graphics.allocator, allocation, &info);
+	const auto& memory = graphics.physical_device_memory_properties;
+	return info.memoryType < memory.memoryTypeCount &&
+	               (memory.memoryTypes[info.memoryType].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)
+	           ? static_cast<int64_t>(info.size)
+	           : 0;
+}
+
+// (Functions, not lambdas: one more would renumber this file's others, and tools/pgo's profile knows them by number.)
+static uint64_t TallyNow(const std::atomic<int64_t>& bytes) {
+	return static_cast<uint64_t>(std::max<int64_t>(bytes.load(std::memory_order_relaxed), 0));
+}
+static uint64_t Rest(uint64_t whole, uint64_t part) {
+	return whole - std::min(whole, part);
+}
+
+VideoMemory ReadVideoMemory(const GraphicContext& graphics) {
+	VideoMemory video;
+	if (graphics.allocator == nullptr) return video;
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(graphics.allocator, budgets);
+	const auto& memory = graphics.physical_device_memory_properties;
+	uint64_t    blocks = 0, allocated = 0;
+	for (uint32_t heap = 0; heap < memory.memoryHeapCount; ++heap) {
+		if (!(memory.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) continue;
+		video.used += budgets[heap].usage;
+		video.budget += budgets[heap].budget;
+		blocks += budgets[heap].statistics.blockBytes;
+		allocated += budgets[heap].statistics.allocationBytes;
+	}
+	// (Windows' own figures where there are any: a Vulkan heap's hold NVIDIA's system memory type as well.)
+	uint64_t used = 0, budget = 0;
+	if (graphics.QueryLocalVideoMemory(&used, &budget)) video.used = used, video.budget = budget;
+	video.textures = TallyNow(OverlayTally::g_image_bytes);
+	video.buffers  = TallyNow(OverlayTally::g_buffer_bytes);
+	video.other    = Rest(allocated, video.textures + video.buffers);
+	video.reserved = Rest(blocks, allocated);
+	video.driver   = Rest(video.used, blocks);
+	return video;
+}
+
 // Recycling of freed images (KYTY_IMAGE_POOL). The game aliases transient render
 // targets in one heap, so the texture cache deletes and re-creates the same few
 // images every frame. An image reaches DeleteImage only after the GPU is done
@@ -585,6 +631,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 			image.allocation = it->allocation;
 			g_image_pool_bytes -= it->bytes;
 			g_image_pool.erase(it);
+			OverlayTally::g_image_bytes.fetch_add(VideoMemoryOf(*this, image.allocation), std::memory_order_relaxed);
 			image.format     = image_info.format;
 			image.image_type = image_info.imageType;
 			image.extent     = image_info.extent;
@@ -677,6 +724,9 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		}
 	}
 
+	const int64_t made = VideoMemoryOf(*this, image.allocation);
+	OverlayTally::g_image_bytes.fetch_add(made, std::memory_order_relaxed);
+	OverlayTally::g_made_bytes.fetch_add(static_cast<uint64_t>(made), std::memory_order_relaxed);
 	if (host_preferred) NoteHostPreferredTexture(image.allocation, host_at);
 	image.format     = image_info.format;
 	image.image_type = image_info.imageType;
@@ -728,6 +778,7 @@ void GraphicContext::FreeAheadImages() {
 void GraphicContext::DeleteImage(VulkanImage& image) {
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(allocator == nullptr || image.image == nullptr || image.allocation == nullptr);
+	OverlayTally::g_image_bytes.fetch_sub(VideoMemoryOf(*this, image.allocation), std::memory_order_relaxed);
 
 	if (kyty_local_image_pool_mode.load(std::memory_order_relaxed) != 0) {
 		VmaAllocationInfo allocation_info {};
