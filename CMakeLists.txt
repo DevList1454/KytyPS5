@@ -477,6 +477,24 @@ foreach(shader_source IN LISTS gpu_blit_shader_sources)
 endforeach()
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
 
+# The performance panel's font (src/graphics/presentation/perfPanel.cpp), embedded: Roboto Condensed, SIL Open Font
+# License (LICENSES/RobotoCondensed-OFL.txt).
+foreach(font_weight IN ITEMS Regular SemiBold Bold)
+	string(TOLOWER "${font_weight}" font_name)
+	set(font_source "${KYTY_SOURCE_DIR}/fonts/RobotoCondensed-${font_weight}.ttf")
+	set(font_header "${PROJECT_BINARY_DIR}/fonts/roboto_condensed_${font_name}_ttf.h")
+	string(TOUPPER "ROBOTO_CONDENSED_${font_name}_TTF" font_symbol)
+	add_custom_command(
+		OUTPUT "${font_header}"
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/fonts"
+		COMMAND ${CMAKE_COMMAND} -DINPUT=${font_source} -DOUTPUT=${font_header} -DSYMBOL=${font_symbol}
+		        -P "${KYTY_SOURCE_DIR}/embed_font.cmake"
+		DEPENDS "${font_source}" "${KYTY_SOURCE_DIR}/embed_font.cmake"
+		VERBATIM
+	)
+	list(APPEND kyty_emulator_src "${font_header}")
+endforeach()
+
 list(APPEND kyty_emulator_src
 	"${KYTY_SOURCE_DIR}/emulator.h"
 	"${KYTY_SOURCE_DIR}/emulator.cpp"

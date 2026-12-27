@@ -9,3 +9,5 @@
 # one commit builds one KytyLauncher.exe whatever the checkout's core.autocrlf.
 launcher-windows/app.manifest text eol=crlf
 launcher-windows/KeyboardPrompts/manifest.txt text eol=crlf
+# Fonts the emulator embeds (src/embed_font.cmake): never converted.
+*.ttf binary
