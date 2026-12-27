@@ -7,9 +7,11 @@
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/present_dither_spv.h"
 #include "gpu_blit_shaders/present_hdr_tonemap_spv.h"
+#include "graphics/guest_gpu/pm4.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/host_gpu/videoMemory.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -27,7 +29,9 @@
 #include "frame-gen-hudless.h"
 #include "live-counters.h"
 #include "local-platform.h"
+#include "overlay-tally.h"
 #include "perf-overlay.h"
+#include "weave.h"
 #if defined(_WIN32)
 #include "SDL_syswm.h"
 #endif
@@ -43,6 +47,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <string_view>
 #include <limits>
@@ -498,67 +503,129 @@ struct Presenter::Impl {
 	CommandScheduler      present_scheduler;
 	FramePool             frames;
 	std::atomic<uint64_t> presented_overlay_revision {0};
-	// KYTY_FPS_HUD: the frame rate panel, its numbers refreshed once a second (the emulator's own frame rate: the
-	// game's flips; with frame generation the frames presented, generated ones too, and the game's rate below), its
-	// frame-time graph with every present; 2: the GPU, processor and memory rows too (PerfOverlay's sampling thread).
+	// KYTY_FPS_HUD: the performance panel (PerfPanel). Its numbers are refreshed once a second: the large one the frames
+	// shown (the game's flips; with frame generation those presented, generated ones too), the rest the game's own
+	// frames of the last 10 s; its graph moves with every present.
 	SystemOverlayHud                      hud;
 	std::chrono::steady_clock::time_point hud_window {};
 	uint32_t                              hud_frames      = 0;
+	double                                hud_refresh     = 1.0; // seconds (sooner once after a switch)
 	bool                                  machine_started = false;
 
-	// The detailed panel's rows from the machine's last sample.
-	void UpdateMachineRows() {
-		const auto machine = PerfOverlay::LatestMachine();
-		auto&      perf    = hud.perf;
-		perf.rows.clear();
-		perf.core_load.clear();
-		perf.core_note.clear();
-		if (!machine.valid) return;
-		constexpr double Gb   = 1024.0 * 1024.0 * 1024.0;
-		const auto       text = [](const char* format, auto... values) {
-            std::array<char, 160> line {};
-            std::snprintf(line.data(), line.size(), format, values...);
-            return std::string(line.data());
-		};
-		std::string gpu = machine.gpu_name;
-		if (machine.gpu_valid)
-			gpu += text("   %u%%   %u MHz   %u\xC2\xB0" "C   %u W", machine.gpu_load, machine.gpu_clock,
-			            machine.gpu_temperature, machine.gpu_power);
-		perf.rows.push_back({"GPU", gpu});
-		std::string video;
-		if (machine.video_usage != 0) video = text("emulator %.1f GB", static_cast<double>(machine.video_usage) / Gb);
-		if (machine.gpu_memory_total != 0)
-			video += text("%sGPU %.1f / %.1f GB", video.empty() ? "" : "   |   ",
-			              static_cast<double>(machine.gpu_memory_used) / Gb, static_cast<double>(machine.gpu_memory_total) / Gb);
-		else if (machine.video_budget != 0)
-			video += text("  of %.1f GB", static_cast<double>(machine.video_budget) / Gb);
-		if (!video.empty()) perf.rows.push_back({"VRAM", video});
-		perf.rows.push_back({"CPU", machine.cpu_name + (machine.core_load.empty() ? std::string()
-		                                                                          : text("   %.0f%%", machine.cpu_load * 100.0f))});
-		perf.core_load = machine.core_load;
-		// A hybrid processor's performance cores (the higher efficiency class) apart from its efficiency cores.
-		const auto top = machine.core_class.empty() ? 0 : *std::max_element(machine.core_class.begin(), machine.core_class.end());
-		const bool hybrid = std::any_of(machine.core_class.begin(), machine.core_class.end(), [&](uint8_t c) { return c != top; });
-		perf.core_fast.assign(perf.core_load.size(), 0);
-		double   mhz[2] {};
-		uint32_t cores[2] {};
-		for (size_t i = 0; i < perf.core_load.size(); ++i) {
-			const bool fast = hybrid && i < machine.core_class.size() && machine.core_class[i] == top;
-			perf.core_fast[i] = fast ? 1 : 0;
-			if (i < machine.core_clock.size() && machine.core_clock[i] != 0) {
-				mhz[fast ? 1 : 0] += machine.core_clock[i];
-				cores[fast ? 1 : 0]++;
+	// The totals the detailed panel's figures are differences of, at the last refresh.
+	struct PanelTotals {
+		uint64_t record_wait = 0, weave_make = 0, tsc = 0, upload_busy_us = 0;
+		uint64_t parcels = 0, opened = 0, late = 0, refused = 0, draws = 0, spliced = 0;
+		uint64_t upload_bytes = 0, readbacks = 0, faults = 0, presents = 0, replaced = 0;
+	} panel_totals;
+	static PanelTotals ReadPanelTotals() {
+		using C          = LiveCounters::Id;
+		const auto total = [](auto... ids) { return (LiveCounters::Value(ids) + ...); };
+		PanelTotals now;
+		now.tsc            = __rdtsc();
+		now.record_wait    = OverlayTally::g_record_wait_ticks.load(std::memory_order_relaxed);
+		now.weave_make     = OverlayTally::g_weave_make_ticks.load(std::memory_order_relaxed);
+		now.upload_busy_us = total(C::UploadBusyUs);
+		now.parcels        = total(C::WeaveParcels);
+		now.opened         = total(C::WeaveParcelsOpened);
+		now.late           = total(C::WeaveParcelsRefusedLate);
+		now.refused        = total(C::WeaveParcelsRefusedRegisters, C::WeaveParcelsRefusedMapping, C::WeaveParcelsRefusedShaders,
+		                           C::WeaveParcelsRefusedImageStart, C::WeaveParcelsRefusedBda, C::WeaveParcelsRefusedCopies,
+		                           C::WeaveParcelsRefusedRing, C::WeaveParcelsRefusedFreed, C::WeaveParcelsRefusedCapture);
+		now.spliced        = total(C::WeaveDrawsSpliced);
+		for (const auto opcode: {Pm4::IT_DRAW_INDIRECT, Pm4::IT_DRAW_INDEX_INDIRECT, Pm4::IT_DRAW_INDEX_2, Pm4::IT_DRAW_INDIRECT_MULTI,
+		                         Pm4::IT_DRAW_INDEX_AUTO, Pm4::IT_DRAW_INDEX_OFFSET_2, Pm4::IT_DRAW_INDEX_INDIRECT_MULTI})
+			now.draws += LiveCounters::g_pm4[opcode].load(std::memory_order_relaxed);
+		now.upload_bytes = total(C::UploadBytes, C::AsyncImageBytes);
+		now.readbacks    = total(C::AsyncReadbacks, C::SyncDownloads, C::SelfServed);
+		now.faults       = total(C::WindowFault, C::WriteFault, C::ReadFault);
+		now.presents     = total(C::Presents);
+		now.replaced     = total(C::PresentsReplaced);
+		return now;
+	}
+	// The detailed panel's figures since the last refresh, `seconds` ago, in which the game made `frames` frames.
+	void UpdateDetails(double seconds, double frames) {
+		const auto now  = ReadPanelTotals();
+		const auto last = std::exchange(panel_totals, now);
+		auto&      p    = hud.panel;
+		p.machine       = PerfOverlay::LatestMachine();
+		p.long_frame    = PerfOverlay::LastLongFrame();
+		p.video         = ReadVideoMemory(window.graphic_ctx);
+		p.weave_workers = Weave::Enabled() ? Weave::Workers() : 0;
+		const auto made = renderer.GetPipelineCache().GetPlayCompiles();
+		p.compiles      = made.count;
+		p.compile_ms    = static_cast<double>(made.us) / 1000.0;
+		if (last.tsc == 0 || now.tsc <= last.tsc || seconds <= 0) return; // (the first time: nothing to compare with)
+		const auto   ticks  = static_cast<double>(now.tsc - last.tsc);
+		const auto   since  = [&](uint64_t PanelTotals::*total) { return static_cast<double>(now.*total - last.*total); };
+		const auto   share  = [](double part) { return std::clamp(part, 0.0, 1.0); };
+		const double shown  = std::max(frames, 1.0);
+		p.record_load       = share(1.0 - since(&PanelTotals::record_wait) / ticks);
+		p.weave_load        = p.weave_workers != 0 ? share(since(&PanelTotals::weave_make) / ticks / p.weave_workers) : 0.0;
+		p.upload_load       = share(since(&PanelTotals::upload_busy_us) / 1e6 / seconds);
+		p.parcels           = since(&PanelTotals::parcels) / shown;
+		p.parcels_opened    = since(&PanelTotals::opened) / shown;
+		p.parcels_late      = since(&PanelTotals::late) / shown;
+		p.parcels_refused   = since(&PanelTotals::refused) / shown;
+		p.draws_workers     = since(&PanelTotals::spliced) / shown;
+		p.draws_own         = std::max(since(&PanelTotals::draws) / shown - p.draws_workers, 0.0);
+		p.upload_bytes      = since(&PanelTotals::upload_bytes) / shown;
+		p.readbacks         = since(&PanelTotals::readbacks) / shown;
+		p.page_faults       = since(&PanelTotals::faults) / shown;
+		p.presented         = since(&PanelTotals::presents) / seconds;
+		p.replaced          = since(&PanelTotals::replaced) / seconds;
+	}
+
+	// The line under the graph: the upscaler that ran in the last frames, and frame generation while it generates.
+	void UpdatePipeline(uint32_t presents, double game) {
+		auto& p = hud.panel;
+		p.upscaler.clear(), p.upscale_from.clear(), p.upscale_to.clear(), p.generator.clear(), p.generated_from.clear();
+		const auto upscale = PerfOverlay::Upscaling();
+		if (upscale.name != nullptr) {
+			const bool native = upscale.render_height == upscale.output_height;
+			p.upscaler        = native && std::string_view(upscale.name) == "DLSS" ? "DLAA" : upscale.name;
+			if (upscale.done) {
+				if (!native) p.upscale_from = std::to_string(upscale.render_height);
+				p.upscale_to = std::to_string(upscale.output_height);
+			} else {
+				p.upscaler   = "Upscaler failed";
+				p.upscale_to = "stretched from " + std::to_string(upscale.render_height);
 			}
 		}
-		if (hybrid && cores[0] != 0 && cores[1] != 0)
-			perf.core_note = text("P-cores %.2f GHz   |   E-cores %.2f GHz", mhz[1] / cores[1] / 1000.0, mhz[0] / cores[0] / 1000.0);
-		else if (cores[0] + cores[1] != 0)
-			perf.core_note = text("%.2f GHz", (mhz[0] + mhz[1]) / (cores[0] + cores[1]) / 1000.0);
-		perf.rows.push_back({"Emulator", text("%.1f cores   |   render thread %.0f%%   |   RAM %.1f GB", machine.process_cores,
-		                                      machine.render_thread * 100.0f, static_cast<double>(machine.process_memory) / Gb)});
-		if (machine.ram_total != 0)
-			perf.rows.push_back({"RAM", text("%.1f / %.1f GB", static_cast<double>(machine.ram_used) / Gb,
-			                                 static_cast<double>(machine.ram_total) / Gb)});
+		if (presents > 1) {
+			// (Named where it isn't the upscaler's.)
+			const std::string maker = FrameGen::UsesFsr() || FsrNative::InterpolationRequested() ? FrameGen::FsrName() : "DLSS";
+			p.generator             = (maker == p.upscaler ? std::string() : maker + " ") + std::to_string(presents) + "\xC3\x97";
+			p.generated_from        = "from " + std::to_string(std::lround(game));
+		}
+	}
+
+	void StartMachine() {
+		machine_started = true;
+		// The GPU the sensors are asked for: the Vulkan device, by its UUID (NVIDIA) and its place on the bus (AMD).
+		const auto  device = window.graphic_ctx.physical_device;
+		vk::PhysicalDevicePCIBusInfoPropertiesEXT pci {};
+		vk::PhysicalDeviceIDProperties            id {};
+		vk::PhysicalDeviceProperties2             properties {};
+		uint32_t                                  count = 0;
+		(void)device.enumerateDeviceExtensionProperties(nullptr, &count, nullptr);
+		std::vector<vk::ExtensionProperties> extensions(count);
+		(void)device.enumerateDeviceExtensionProperties(nullptr, &count, extensions.data());
+		if (std::ranges::any_of(extensions, [](const auto& extension) {
+			    return std::strcmp(extension.extensionName, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME) == 0;
+		    }))
+			id.pNext = &pci;
+		properties.pNext = &id;
+		device.getProperties2(&properties);
+		PerfOverlay::GpuId gpu;
+		std::copy(id.deviceUUID.begin(), id.deviceUUID.end(), gpu.uuid);
+		gpu.vendor       = properties.properties.vendorID;
+		gpu.pci_domain   = pci.pciDomain;
+		gpu.pci_bus      = pci.pciBus;
+		gpu.pci_device   = pci.pciDevice;
+		gpu.pci_function = pci.pciFunction;
+		gpu.name         = properties.properties.deviceName.data();
+		PerfOverlay::StartMachine(gpu);
 	}
 
 	// The shader prefetch's progress line while it runs, and for a few seconds after.
@@ -618,83 +685,44 @@ struct Presenter::Impl {
 			const char* text = "Presents held by the driver: NVIDIA Low Latency Mode Ultra?\nSet it to Off or On for kyty_emulator.exe";
 			hud.notice += hud.notice.empty() ? std::string(text) : std::string("\n") + text;
 		}
-		if (level < 2) {
-			// (Switched down from detailed with F8: its rows go.)
-			hud.perf.rows.clear();
-			hud.perf.core_load.clear();
-			hud.perf.core_fast.clear();
-			hud.perf.core_note.clear();
-		}
+		hud.panel_on = level != 0;
 		if (level == 0) {
-			hud.title.clear();
-			hud.detail.clear();
-			hud.perf.frame_ms.clear();
-			hud.perf.busy_ms.clear();
-			hud_window = {}; // (the count starts again when it is switched on)
-			hud_frames = 0;
+			hud_window   = {}; // (the count starts again when it is switched on)
+			hud_frames   = 0;
+			panel_totals = {};
 			return hud.status.empty() && hud.notice.empty() ? nullptr : PlaceHud();
 		}
-		if (level >= 2 && !machine_started) {
-			// The GPU NVML reports on: the Vulkan device's.
-			machine_started = true;
-			vk::PhysicalDeviceIDProperties id {};
-			vk::PhysicalDeviceProperties2  properties {};
-			properties.pNext = &id;
-			window.graphic_ctx.physical_device.getProperties2(&properties);
-			std::string name = properties.properties.deviceName.data();
-			if (name.rfind("NVIDIA ", 0) == 0) name.erase(0, 7);
-			PerfOverlay::StartMachine(id.deviceUUID.data(), name);
-		}
-		if (hud_window == std::chrono::steady_clock::time_point {}) {
-			hud_window = now;
+		const bool detailed = level >= 2;
+		if (detailed && !machine_started) StartMachine();
+		// (Switched on or to the other panel with F8: its figures at once, from the last seconds' flips, then each second.)
+		const bool first = hud_window == std::chrono::steady_clock::time_point {} || hud.panel.detailed != detailed;
+		if (first) {
+			hud_window         = now;
+			hud_frames         = 0;
+			panel_totals       = {};
+			hud.panel          = {};
+			hud.panel.detailed = detailed;
+			hud.panel.version  = PerfPanel::Version();
+			hud_refresh        = 0.3;
 		}
 		hud_frames += reuse ? 0u : 1u;
-		// The graph: the last 300 frames (5 seconds at 60 fps).
-		PerfOverlay::RecentFrames(300, &hud.perf.frame_ms, level >= 2 ? &hud.perf.busy_ms : nullptr);
+		PerfOverlay::Graph(PerfPanel::GraphSeconds * static_cast<double>(PerfPanel::GraphSlots(detailed)) /
+		                       static_cast<double>(PerfPanel::GraphSlots(detailed) - 2),
+		                   PerfPanel::GraphSlots(detailed), &hud.panel.graph_ms, &hud.panel.graph_stutter, &hud.panel.graph_phase);
 		const double seconds = std::chrono::duration<double>(now - hud_window).count();
-		// (Switched on with F8: the panel at once, from the last second's flips, then refreshed each second. It had
-		// waited a second empty, which looked like a level without a panel, the user 10-19.)
-		const bool first = hud.title.empty();
-		if (seconds >= 1.0 || first) {
-			// The emulator's own frame rate (the game's flips) is the number; with frame generation, the frames DLSS-G
-			// presents (those it got, each with its generated ones) are, and the game's rate is below it.
-			const double   game     = PerfOverlay::Summarize(std::max(seconds, 1.0)).fps;
+		if (first || seconds >= hud_refresh) {
+			// The game's own rate (its flips); with frame generation the frames presented, each with its generated ones.
+			const auto     recent   = PerfOverlay::Summarize(std::max(seconds, 1.0));
+			const double   game     = recent.fps;
 			const uint32_t presents = FrameGen::Enabled() ? FrameGen::PresentedFrames() : 1u;
-			std::array<char, 32>  title {};
-			std::array<char, 128> detail {};
-			if (presents > 1) {
-				std::snprintf(title.data(), title.size(), "%.0f FPS",
-				              (seconds >= 1.0 ? hud_frames / seconds : game) * presents);
-				std::snprintf(detail.data(), detail.size(), "%s Frame Generation %ux  |  game %.0f fps",
-				              FrameGen::UsesFsr() || FsrNative::InterpolationRequested() ? FrameGen::FsrName() : "DLSS",
-				              presents, game);
-			} else {
-				std::snprintf(title.data(), title.size(), "%.0f FPS", game);
-			}
-			hud.title  = title.data();
-			hud.detail = detail.data();
-			// The last 10 seconds' frames: their average time, the render thread's busy part, the worst 1% as
-			// fps and the longest.
-			const auto summary = PerfOverlay::Summarize(10.0);
-			std::array<char, 160> note {};
-			if (summary.fps <= 0) {
-				note[0] = '\0';
-			} else if (level >= 2 && !hud.perf.busy_ms.empty()) {
-				double busy = 0;
-				for (const float ms: hud.perf.busy_ms) busy += ms;
-				std::snprintf(note.data(), note.size(), "frame %.1f ms   |   render thread %.1f ms   |   1%% low %.0f fps   |   max %.0f ms",
-				              1000.0 / summary.fps, busy / static_cast<double>(hud.perf.busy_ms.size()), summary.low1, summary.max_ms);
-			} else {
-				std::snprintf(note.data(), note.size(), "frame %.1f ms   |   1%% low %.0f fps   |   max %.0f ms",
-				              1000.0 / summary.fps, summary.low1, summary.max_ms);
-			}
-			hud.perf.graph_note = note.data();
-			if (level >= 2) UpdateMachineRows();
+			hud.panel.fps           = static_cast<uint32_t>(
+                std::lround(presents > 1 ? (first ? game : hud_frames / seconds) * presents : game));
+			hud.panel.summary = PerfOverlay::Summarize(PerfPanel::GraphSeconds);
+			UpdatePipeline(presents, game);
+			if (detailed) UpdateDetails(seconds, game * seconds);
+			if (!first) hud_refresh = 1.0;
 			hud_window = now;
 			hud_frames = 0;
-		}
-		if (hud.title.empty() && hud.status.empty() && hud.notice.empty()) {
-			return nullptr;
 		}
 		return PlaceHud();
 	}

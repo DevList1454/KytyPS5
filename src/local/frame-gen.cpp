@@ -1,4 +1,5 @@
 #include "frame-gen.h"
+#include "perf-overlay.h"
 #include "frame-gen-hudless.h"
 #include "fsr-native.h"
 
@@ -893,6 +894,7 @@ struct FsrRuntimeUpscaler {
 			}
 		}
 		reset = true;
+		PerfOverlay::SetFsrName(FsrProvider(&context).starts_with("4.") ? "FSR 4" : "FSR 3");
 		std::printf("Super resolution: AMD FSR %s %ux%u -> %ux%u (AMD's runtime%s)\n", FsrProvider(&context).c_str(),
 		            render.width, render.height, display.width, display.height,
 		            FsrMemory(&context, FFX_API_QUERY_DESC_TYPE_UPSCALE_GPU_MEMORY_USAGE,

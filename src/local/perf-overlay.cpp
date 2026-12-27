@@ -1,10 +1,15 @@
 #include "perf-overlay.h"
 
+#include "fresh-memory.h"
+#include "live-census.h"
 #include "local-platform.h"
+#include "overlay-tally.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +19,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -23,6 +29,7 @@
 #include <intrin.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <psapi.h>
 #include <tlhelp32.h>
 #include <cwchar>
 #include <cwctype>
@@ -30,13 +37,16 @@
 #undef max
 #else
 #include <cpuid.h>
+#include <dlfcn.h>
 #if defined(__linux__)
+#include <dirent.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 #endif
 
-// The detailed panel's sampling (a diagnostic switch, poked live): 1 the GPU (NVML), 2 the cores' clocks (performance
-// counters), 4 the rest (processor times, memory); 0 none.
+// The detailed panel's sampling (a diagnostic switch, poked live): 1 the GPU's sensors, 2 the cores' clocks (performance
+// counters), 4 the rest (processor times, threads, memory); 0 none.
 extern "C" {
 [[gnu::used]] volatile std::atomic<uint32_t> kyty_local_overlay_sampling {7};
 }
@@ -45,11 +55,34 @@ namespace PerfOverlay {
 
 namespace {
 
-// The frames' flip times and the render thread's idle totals at them (one writer: the GPU thread).
-constexpr size_t      Ring = 4096;
-std::atomic<int64_t>  g_flip_ns[Ring] {};
-std::atomic<int64_t>  g_flip_idle_ns[Ring] {};
+// Each flip's time and the render thread's totals at it (one writer: the GPU thread).
+struct FlipNote {
+	std::atomic<int64_t>  ns {0}, idle_ns {0};
+	std::atomic<int64_t>  waits_ns[LiveCensus::Waits] {};
+	std::atomic<uint64_t> made_bytes {0};
+};
+constexpr size_t      Ring = 8192;
+FlipNote              g_ring[Ring];
 std::atomic<uint64_t> g_flips {0};
+
+std::mutex g_long_mutex;
+LongFrame  g_long;           // (g_long_mutex) seconds_ago unset
+int64_t    g_long_end_ns = 0; // (g_long_mutex)
+
+// A frame that long, and half as long again as the one before it, is a stutter; one of 5 s or more a pause.
+constexpr int64_t StutterNs = 20'000'000, PauseNs = 5'000'000'000;
+bool IsStutter(int64_t frame_ns, int64_t before_ns) {
+	return frame_ns > StutterNs && frame_ns < PauseNs && frame_ns * 2 > before_ns * 3;
+}
+
+std::atomic<const char*> g_upscale_name {nullptr};
+std::atomic<uint64_t>    g_upscale_heights {0}; // render | output << 32
+std::atomic<bool>        g_upscale_done {false};
+std::atomic<int64_t>     g_upscale_ns {0};
+std::atomic<const char*> g_fsr_name {"FSR"};
+
+std::mutex            g_threads_mutex;
+std::vector<uint64_t> g_new_threads; // (g_threads_mutex) the game's threads the sampling thread has not taken over yet
 
 std::mutex     g_machine_mutex;
 Machine        g_machine; // (g_machine_mutex)
@@ -58,6 +91,26 @@ std::once_flag g_machine_started;
 int64_t NowNs() {
 	return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
 	    .count();
+}
+
+int64_t FlipNs(uint64_t flip) {
+	return g_ring[flip % Ring].ns.load(std::memory_order_relaxed);
+}
+
+// The render thread's part of the time from flip `a` to flip `b`, each kind divided by `frames`.
+Split SplitOf(const FlipNote& a, const FlipNote& b, double frames) {
+	const auto ms = [&](const std::atomic<int64_t>& from, const std::atomic<int64_t>& to) {
+		return static_cast<double>(to.load(std::memory_order_relaxed) - from.load(std::memory_order_relaxed)) / 1e6 / frames;
+	};
+	Split split;
+	split.frame    = ms(a.ns, b.ns);
+	split.guest    = ms(a.idle_ns, b.idle_ns);
+	split.shaders  = ms(a.waits_ns[LiveCensus::WaitCompile], b.waits_ns[LiveCensus::WaitCompile]);
+	split.record   = ms(a.waits_ns[LiveCensus::WaitRecord], b.waits_ns[LiveCensus::WaitRecord]);
+	split.gpu      = ms(a.waits_ns[LiveCensus::WaitGpu], b.waits_ns[LiveCensus::WaitGpu]);
+	split.readback = ms(a.waits_ns[LiveCensus::WaitReadback], b.waits_ns[LiveCensus::WaitReadback]) +
+	                 ms(a.waits_ns[LiveCensus::WaitDownload], b.waits_ns[LiveCensus::WaitDownload]);
+	return split;
 }
 
 // The processor's brand string without trademarks, generation and core count ("Intel Core i9-14900K").
@@ -103,68 +156,100 @@ void Publish(Machine&& machine) {
 	g_machine = std::move(machine);
 }
 
-#if defined(_WIN32)
-
-template <typename Function>
-bool Load(HMODULE module, Function& function, const char* symbol) {
-	function = reinterpret_cast<Function>(reinterpret_cast<void*>(GetProcAddress(module, symbol)));
-	return function != nullptr;
+// The game's memory: what of its 64 KiB granules was ever written (fresh-memory.h), so at most as much is resident.
+uint64_t GameMemory() {
+	const auto* state = FreshMemory::Get();
+	if (state == nullptr) return 0;
+	uint64_t granules = 0;
+	for (uint64_t word = 0; word < (state->granules + 63) / 64; ++word)
+		granules += static_cast<uint64_t>(std::popcount(state->written[word].load(std::memory_order_relaxed)));
+	return std::min(granules << FreshMemory::GranuleBits, state->size);
 }
 
-// NVIDIA's management library (the driver's nvml.dll), the few calls the panel makes by their C ABI.
+// A driver's library, loaded by name from where the system keeps it.
+struct Library {
+#if defined(_WIN32)
+	HMODULE handle = nullptr;
+	bool    Open(const wchar_t* name) {
+		handle = LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+		return handle != nullptr;
+	}
+	template <typename Function>
+	bool Load(Function& function, const char* symbol) const {
+		function = reinterpret_cast<Function>(reinterpret_cast<void*>(GetProcAddress(handle, symbol)));
+		return function != nullptr;
+	}
+#else
+	void* handle = nullptr;
+	bool  Open(const char* name) {
+		handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+		return handle != nullptr;
+	}
+	template <typename Function>
+	bool Load(Function& function, const char* symbol) const {
+		function = reinterpret_cast<Function>(dlsym(handle, symbol));
+		return function != nullptr;
+	}
+#endif
+};
+
+// NVIDIA's management library (the driver's), the few calls the panel makes by their C ABI.
 struct Nvml {
 	using Init    = int (*)();
 	using Count   = int (*)(unsigned int*);
 	using ByIndex = int (*)(unsigned int, void**);
 	using Uuid    = int (*)(void*, char*, unsigned int);
-	using Rates   = int (*)(void*, unsigned int*);         // nvmlUtilization_t: GPU and memory %
-	using Value   = int (*)(void*, int, unsigned int*);    // a temperature by sensor, a clock by kind
-	using Power   = int (*)(void*, unsigned int*);         // milliwatts
-	using Memory  = int (*)(void*, unsigned long long*);   // nvmlMemory_t: total, free, used
-	static constexpr int TemperatureGpu = 0, ClockGraphics = 0, ClockMemory = 2;
+	using Rates   = int (*)(void*, unsigned int*);      // nvmlUtilization_t: GPU and memory %
+	using Value   = int (*)(void*, int, unsigned int*); // a temperature by sensor, a clock by kind
+	using Power   = int (*)(void*, unsigned int*);      // milliwatts
+	static constexpr int TemperatureGpu = 0, ClockGraphics = 0;
 
-	Rates  rates       = nullptr;
-	Value  temperature = nullptr, clock = nullptr;
-	Power  power       = nullptr;
-	Memory memory      = nullptr;
-	void*  device      = nullptr;
+	Library library;
+	Rates   rates       = nullptr;
+	Value   temperature = nullptr, clock = nullptr;
+	Power   power       = nullptr;
+	void*   device      = nullptr;
 
-	bool Open(const std::array<uint8_t, 16>& uuid, const std::string& name) {
-		HMODULE module = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-		if (module == nullptr) {
+	bool Open(const GpuId& gpu) {
+#if defined(_WIN32)
+		if (!library.Open(L"nvml.dll")) {
 			// (Drivers before 2019 kept it with nvidia-smi.)
 			wchar_t path[MAX_PATH] {};
 			if (ExpandEnvironmentStringsW(L"%ProgramW6432%\\NVIDIA Corporation\\NVSMI\\nvml.dll", path, MAX_PATH) != 0)
-				module = LoadLibraryExW(path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+				library.handle = LoadLibraryExW(path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+			if (library.handle == nullptr) return false;
 		}
-		if (module == nullptr) return false;
+#else
+		if (!library.Open("libnvidia-ml.so.1")) return false;
+#endif
 		Init    init     = nullptr;
 		Count   count    = nullptr;
 		ByIndex by_index = nullptr;
 		Uuid    get_uuid = nullptr;
-		if (!Load(module, init, "nvmlInit_v2") || !Load(module, count, "nvmlDeviceGetCount_v2") ||
-		    !Load(module, by_index, "nvmlDeviceGetHandleByIndex_v2") || !Load(module, get_uuid, "nvmlDeviceGetUUID") ||
-		    !Load(module, rates, "nvmlDeviceGetUtilizationRates") || !Load(module, temperature, "nvmlDeviceGetTemperature") ||
-		    !Load(module, clock, "nvmlDeviceGetClockInfo") || !Load(module, power, "nvmlDeviceGetPowerUsage") ||
-		    !Load(module, memory, "nvmlDeviceGetMemoryInfo") || init() != 0)
+		if (!library.Load(init, "nvmlInit_v2") || !library.Load(count, "nvmlDeviceGetCount_v2") ||
+		    !library.Load(by_index, "nvmlDeviceGetHandleByIndex_v2") || !library.Load(get_uuid, "nvmlDeviceGetUUID") ||
+		    !library.Load(rates, "nvmlDeviceGetUtilizationRates") || !library.Load(temperature, "nvmlDeviceGetTemperature") ||
+		    !library.Load(clock, "nvmlDeviceGetClockInfo") || !library.Load(power, "nvmlDeviceGetPowerUsage") || init() != 0)
 			return false;
 		// NVML's id of a GPU is the Vulkan device's UUID ("GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx").
-		char wanted[48] {};
-		std::snprintf(wanted, sizeof(wanted),
-		              "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", uuid[0], uuid[1],
-		              uuid[2], uuid[3], uuid[4], uuid[5], uuid[6], uuid[7], uuid[8], uuid[9], uuid[10], uuid[11], uuid[12],
-		              uuid[13], uuid[14], uuid[15]);
+		char        wanted[48] {};
+		const auto& u = gpu.uuid;
+		std::snprintf(wanted, sizeof(wanted), "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", u[0],
+		              u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
 		unsigned int devices = 0;
 		if (count(&devices) != 0) return false;
 		for (unsigned int i = 0; i < devices && device == nullptr; ++i) {
 			void* handle = nullptr;
 			char  text[96] {};
-			if (by_index(i, &handle) == 0 && get_uuid(handle, text, sizeof(text)) == 0 && _stricmp(text, wanted) == 0)
-				device = handle;
+			if (by_index(i, &handle) == 0 && get_uuid(handle, text, sizeof(text)) == 0 && Same(text, wanted)) device = handle;
 		}
-		// (One NVIDIA GPU and the Vulkan device is NVIDIA's: that one.)
-		if (device == nullptr && devices == 1 && name.find("NVIDIA") != std::string::npos) (void)by_index(0, &device);
+		// (One NVIDIA GPU: that one.)
+		if (device == nullptr && devices == 1) (void)by_index(0, &device);
 		return device != nullptr;
+	}
+	static bool Same(const char* a, const char* b) {
+		for (; *a != '\0' && std::tolower(static_cast<unsigned char>(*a)) == *b; ++a, ++b) {}
+		return std::tolower(static_cast<unsigned char>(*a)) == *b;
 	}
 
 	void Sample(Machine* machine) const {
@@ -175,13 +260,76 @@ struct Nvml {
 		}
 		if (temperature(device, TemperatureGpu, &value) == 0) machine->gpu_temperature = value;
 		if (clock(device, ClockGraphics, &value) == 0) machine->gpu_clock = value;
-		if (clock(device, ClockMemory, &value) == 0) machine->gpu_memory_clock = value;
 		if (power(device, &value) == 0) machine->gpu_power = (value + 500) / 1000;
-		unsigned long long bytes[3] {};
-		if (memory(device, bytes) == 0) {
-			machine->gpu_memory_total = bytes[0];
-			machine->gpu_memory_used  = bytes[2];
-		}
+	}
+};
+
+#if defined(_WIN32)
+
+// AMD's display library (the driver's atiadlxx.dll): the sensors of its performance log, by their numbers there.
+struct Adl {
+	enum Sensor { Clock = 1, TemperatureEdge = 8, Activity = 19, AsicPower = 23, BoardPower = 73 };
+	struct AdapterInfo {
+		int  size, index;
+		char udid[256];
+		int  bus, device, function, vendor;
+		char name[256], display[256];
+		int  present, exists;
+		char driver[256], driver_ext[256], pnp[256];
+		int  os_index;
+	};
+	struct Log {
+		int size;
+		struct {
+			int supported, value;
+		} sensors[256];
+	};
+	using Allocate = void*(__stdcall*)(int);
+	using Create   = int (*)(Allocate, int, void**);
+	using Count    = int (*)(void*, int*);
+	using Info     = int (*)(void*, AdapterInfo*, int);
+	using Query    = int (*)(void*, int, Log*);
+
+	Library library;
+	Query   query   = nullptr;
+	void*   context = nullptr;
+	int     adapter = -1;
+	Log     log {};
+
+	static void* __stdcall Memory(int size) { return std::malloc(static_cast<size_t>(size)); }
+
+	bool Open(const GpuId& gpu) {
+		Create create = nullptr;
+		Count  count  = nullptr;
+		Info   info   = nullptr;
+		int    found  = 0;
+		if (!library.Open(L"atiadlxx.dll") || !library.Load(create, "ADL2_Main_Control_Create") ||
+		    !library.Load(count, "ADL2_Adapter_NumberOfAdapters_Get") || !library.Load(info, "ADL2_Adapter_AdapterInfo_Get") ||
+		    !library.Load(query, "ADL2_New_QueryPMLogData_Get") || create(&Memory, 1, &context) != 0 ||
+		    count(context, &found) != 0 || found <= 0)
+			return false;
+		std::vector<AdapterInfo> adapters(static_cast<size_t>(found));
+		if (info(context, adapters.data(), found * static_cast<int>(sizeof(AdapterInfo))) != 0) return false;
+		// (An adapter is listed once a display output. The Vulkan device's by its place on the bus; that not known, the
+		// first one.)
+		for (const auto& a: adapters)
+			if (adapter < 0 && static_cast<uint32_t>(a.bus) == gpu.pci_bus && static_cast<uint32_t>(a.device) == gpu.pci_device &&
+			    static_cast<uint32_t>(a.function) == gpu.pci_function)
+				adapter = a.index;
+		if (adapter < 0 && gpu.pci_bus == 0 && gpu.pci_device == 0) adapter = adapters.front().index;
+		return adapter >= 0;
+	}
+
+	void Sample(Machine* machine) {
+		if (query(context, adapter, &log) != 0) return;
+		const auto value = [&](Sensor sensor) {
+			return log.sensors[sensor].supported != 0 ? static_cast<uint32_t>(std::max(log.sensors[sensor].value, 0)) : 0u;
+		};
+		machine->gpu_valid       = log.sensors[Activity].supported != 0;
+		machine->gpu_load        = std::min(value(Activity), 100u);
+		machine->gpu_clock       = value(Clock);
+		machine->gpu_temperature = value(TemperatureEdge);
+		machine->gpu_power       = log.sensors[BoardPower].supported != 0 ? value(BoardPower) : value(AsicPower);
 	}
 };
 
@@ -200,11 +348,11 @@ struct Clocks {
 	std::vector<uint8_t> buffer;
 
 	bool Start() {
-		HMODULE module = LoadLibraryExW(L"pdh.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-		Open    open   = nullptr;
-		Add     add    = nullptr;
-		return module != nullptr && Load(module, open, "PdhOpenQueryW") && Load(module, add, "PdhAddEnglishCounterW") &&
-		       Load(module, collect, "PdhCollectQueryData") && Load(module, array, "PdhGetFormattedCounterArrayW") &&
+		Library pdh;
+		Open    open = nullptr;
+		Add     add  = nullptr;
+		return pdh.Open(L"pdh.dll") && pdh.Load(open, "PdhOpenQueryW") && pdh.Load(add, "PdhAddEnglishCounterW") &&
+		       pdh.Load(collect, "PdhCollectQueryData") && pdh.Load(array, "PdhGetFormattedCounterArrayW") &&
 		       open(nullptr, 0, &query) == ERROR_SUCCESS &&
 		       add(query, L"\\Processor Information(*)\\% Processor Performance", 0, &performance) == ERROR_SUCCESS &&
 		       add(query, L"\\Processor Information(*)\\Processor Frequency", 0, &frequency) == ERROR_SUCCESS &&
@@ -247,12 +395,28 @@ struct ProcessorTimes {
 };
 using QuerySystemInformation = LONG(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
 
-uint64_t FileTimeTicks(const FILETIME& time) {
-	return (static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime;
-}
+// A thread's run time between samples, by its handle (cycles, which are TSC ticks: precise over half a second).
+struct WatchedThread {
+	HANDLE   handle = nullptr;
+	uint64_t last   = 0;
 
-// The render thread (Kyty.Gpu), for its CPU time.
-HANDLE OpenRenderThread() {
+	// Its load over the last `ticks` of the TSC (0 at the first call).
+	float Load(uint64_t ticks) {
+		ULONG64 cycles = 0;
+		if (handle == nullptr || QueryThreadCycleTime(handle, &cycles) == 0) return 0;
+		const uint64_t before = std::exchange(last, cycles);
+		return before != 0 && ticks != 0
+		           ? static_cast<float>(std::clamp(static_cast<double>(cycles - before) / static_cast<double>(ticks), 0.0, 1.0))
+		           : 0.0f;
+	}
+	[[nodiscard]] bool Ended() const {
+		DWORD code = 0;
+		return GetExitCodeThread(handle, &code) != 0 && code != STILL_ACTIVE;
+	}
+};
+
+// This process's thread with a name (null: none yet).
+HANDLE FindThread(const wchar_t* name) {
 	HANDLE      found    = nullptr;
 	const DWORD process  = GetCurrentProcessId();
 	HANDLE      snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -265,7 +429,7 @@ HANDLE OpenRenderThread() {
 		if (thread == nullptr) continue;
 		PWSTR description = nullptr;
 		if (SUCCEEDED(GetThreadDescription(thread, &description)) && description != nullptr) {
-			if (std::wcscmp(description, L"Kyty.Gpu") == 0) found = thread;
+			if (std::wcscmp(description, name) == 0) found = thread;
 			LocalFree(description);
 		}
 		if (found != thread) CloseHandle(thread);
@@ -274,11 +438,30 @@ HANDLE OpenRenderThread() {
 	return found;
 }
 
-void Run(std::array<uint8_t, 16> uuid, std::string gpu_name) {
+// The emulator's own memory in RAM: the pages no other mapping holds, so without the game's (a mapping of its own).
+// (Windows from 10 22H2 on says it; before, the working set less the game's.)
+uint64_t EmulatorMemory(uint64_t game) {
+	struct Counters {
+		PROCESS_MEMORY_COUNTERS_EX base;
+		SIZE_T                     private_working_set;
+		ULONG64                    shared_commit;
+	} counters {};
+	counters.base.cb = sizeof(counters);
+	if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+	                            sizeof(counters)) != 0 &&
+	    counters.private_working_set != 0)
+		return counters.private_working_set;
+	const uint64_t all = LocalPlatform::ProcessMemory().working_set;
+	return all - std::min(all, game);
+}
+
+void Run(GpuId gpu) {
 	LocalPlatform::SetThreadName("Kyty.Overlay");
 	(void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 	Nvml       nvml;
-	const bool gpu = nvml.Open(uuid, gpu_name);
+	Adl        adl;
+	const bool nvidia = gpu.vendor == 0x10de && nvml.Open(gpu);
+	const bool amd    = gpu.vendor == 0x1002 && adl.Open(gpu);
 	Clocks     clocks;
 	const bool have_clocks = clocks.Start();
 	const auto query       = reinterpret_cast<QuerySystemInformation>(
@@ -300,25 +483,25 @@ void Run(std::array<uint8_t, 16> uuid, std::string gpu_name) {
 			}
 		}
 	}
-	const std::string cpu_name = CpuName();
-	HANDLE            render   = nullptr;
+	const std::string           cpu_name = CpuName();
+	WatchedThread               present;
+	std::vector<WatchedThread>  game;
 	std::vector<ProcessorTimes> last(cpus), now(cpus);
-	uint64_t last_process = 0, last_render = 0, last_tsc = 0, samples = 0;
-	int64_t  last_ns      = 0;
+	uint64_t                    last_tsc = 0, samples = 0;
 	// (first: no last sample to take differences from.)
 	for (bool first = true;; std::this_thread::sleep_for(std::chrono::milliseconds(500))) {
-		Machine machine;
-		machine.gpu_name   = gpu_name;
-		machine.cpu_name   = cpu_name;
-		machine.core_class = classes;
-		const int64_t  ns  = NowNs();
-		const uint64_t tsc = __rdtsc();
-		const double   seconds = static_cast<double>(ns - last_ns) / 1e9;
 		const uint32_t parts = kyty_local_overlay_sampling.load(std::memory_order_relaxed);
-		if (parts == 0) {
+		if (parts == 0 || Level() < 2) {
 			first = true;
 			continue;
 		}
+		Machine machine;
+		machine.gpu_name     = gpu.name;
+		machine.cpu_name     = cpu_name;
+		machine.core_class   = classes;
+		const uint64_t tsc   = __rdtsc();
+		const uint64_t ticks = first ? 0 : tsc - last_tsc;
+		last_tsc             = tsc;
 		// (Each part's time: a slow one is logged.)
 		const auto timed = [&](const char* what, auto&& part) {
 			const auto start = std::chrono::steady_clock::now();
@@ -326,53 +509,50 @@ void Run(std::array<uint8_t, 16> uuid, std::string gpu_name) {
 			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 			if (ms >= 5.0 || samples < 2) std::printf("Overlay sample: %s %.2f ms\n", what, ms);
 		};
-		if (gpu && (parts & 1u) != 0) timed("GPU", [&] { nvml.Sample(&machine); });
-		if ((parts & 4u) != 0) (void)LocalPlatform::QueryVideoMemory(&machine.video_usage, &machine.video_budget);
-		// Processors: the load of each since the last sample (busy = kernel + user - idle).
-		ULONG returned = 0;
-		if ((parts & 4u) != 0 && query != nullptr &&
-		    query(8, now.data(), static_cast<ULONG>(now.size() * sizeof(ProcessorTimes)), &returned) == 0) {
-			if (!first) {
-				machine.core_load.resize(cpus);
-				double busy_sum = 0, total_sum = 0;
-				for (size_t i = 0; i < cpus; ++i) {
-					const auto idle  = static_cast<double>(now[i].idle.QuadPart - last[i].idle.QuadPart);
-					const auto total = static_cast<double>(now[i].kernel.QuadPart - last[i].kernel.QuadPart +
-					                                       now[i].user.QuadPart - last[i].user.QuadPart);
-					machine.core_load[i] = total > 0 ? static_cast<float>(std::clamp(1.0 - idle / total, 0.0, 1.0)) : 0.0f;
-					busy_sum += total - idle;
-					total_sum += total;
-				}
-				machine.cpu_load = total_sum > 0 ? static_cast<float>(std::clamp(busy_sum / total_sum, 0.0, 1.0)) : 0.0f;
-			}
-			last = now;
-		}
+		if (nvidia && (parts & 1u) != 0) timed("GPU", [&] { nvml.Sample(&machine); });
+		if (amd && (parts & 1u) != 0) timed("GPU", [&] { adl.Sample(&machine); });
 		if (have_clocks && (parts & 2u) != 0) timed("clocks", [&] { clocks.Sample(cpus, &machine.core_clock); });
-		// The emulator's CPU time, and its render thread's (cycles: precise over half a second).
-		FILETIME creation {}, exit {}, kernel {}, user {};
-		if (GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user) != 0) {
-			const uint64_t process = FileTimeTicks(kernel) + FileTimeTicks(user);
-			if (!first && seconds > 0) machine.process_cores = static_cast<float>(static_cast<double>(process - last_process) / 1e7 / seconds);
-			last_process = process;
-		}
-		if (render == nullptr) render = OpenRenderThread();
-		ULONG64 cycles = 0;
-		if (render != nullptr && QueryThreadCycleTime(render, &cycles) != 0) {
-			if (last_render != 0 && tsc > last_tsc)
-				machine.render_thread = static_cast<float>(std::clamp(static_cast<double>(cycles - last_render) /
-				                                                          static_cast<double>(tsc - last_tsc),
-				                                                      0.0, 1.0));
-			last_render = cycles;
-		}
-		MEMORYSTATUSEX status {};
-		status.dwLength = sizeof(status);
-		if (GlobalMemoryStatusEx(&status) != 0) {
-			machine.ram_total = status.ullTotalPhys;
-			machine.ram_used  = status.ullTotalPhys - status.ullAvailPhys;
-		}
-		machine.process_memory = LocalPlatform::ProcessMemory().working_set;
-		last_ns  = ns;
-		last_tsc = tsc;
+		if ((parts & 4u) != 0)
+			timed("threads and memory", [&] {
+				// Processors: the load of each since the last sample (busy = kernel + user - idle).
+				ULONG returned = 0;
+				if (query != nullptr &&
+				    query(8, now.data(), static_cast<ULONG>(now.size() * sizeof(ProcessorTimes)), &returned) == 0) {
+					machine.core_load.assign(cpus, 0.0f);
+					for (size_t i = 0; i < cpus && !first; ++i) {
+						const auto idle  = static_cast<double>(now[i].idle.QuadPart - last[i].idle.QuadPart);
+						const auto total = static_cast<double>(now[i].kernel.QuadPart - last[i].kernel.QuadPart +
+						                                       now[i].user.QuadPart - last[i].user.QuadPart);
+						if (total > 0) machine.core_load[i] = static_cast<float>(std::clamp(1.0 - idle / total, 0.0, 1.0));
+					}
+					last = now;
+				}
+				// (The search goes through every thread of the PC, about 14 ms: without one, again only every 10 s.)
+				if (present.handle == nullptr && samples % 20 == 0) present.handle = FindThread(L"Kyty.Present");
+				machine.present_thread = present.Load(ticks);
+				std::vector<uint64_t> started;
+				{
+					std::lock_guard lock(g_threads_mutex);
+					started.swap(g_new_threads);
+				}
+				for (const auto id: started)
+					if (HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(id)); thread != nullptr)
+						game.push_back({thread, 0});
+				std::erase_if(game, [](const WatchedThread& thread) {
+					const bool ended = thread.Ended();
+					if (ended) CloseHandle(thread.handle);
+					return ended;
+				});
+				for (auto& thread: game) machine.game_thread = std::max(machine.game_thread, thread.Load(ticks));
+				MEMORYSTATUSEX status {};
+				status.dwLength = sizeof(status);
+				if (GlobalMemoryStatusEx(&status) != 0) {
+					machine.ram_total = status.ullTotalPhys;
+					machine.ram_used  = status.ullTotalPhys - status.ullAvailPhys;
+				}
+				machine.ram_game     = GameMemory();
+				machine.ram_emulator = EmulatorMemory(machine.ram_game);
+			});
 		samples++;
 		if (!first) Publish(std::move(machine));
 		first = false;
@@ -424,63 +604,132 @@ std::vector<uint32_t> ReadCpuClocks() {
 	}
 	return result;
 }
+
+// The number a file holds (-1: none).
+int64_t ReadNumber(const std::string& path) {
+	int64_t value = -1;
+	if (FILE* file = std::fopen(path.c_str(), "re")) {
+		long long read = 0;
+		if (std::fscanf(file, "%lld", &read) == 1) value = read;
+		std::fclose(file);
+	}
+	return value;
+}
+
+// The amdgpu driver's files of the GPU at that place on the bus: its load, and its sensors under hwmon.
+struct Sysfs {
+	std::string device, sensors;
+
+	bool Open(const GpuId& gpu) {
+		char path[96];
+		std::snprintf(path, sizeof(path), "/sys/bus/pci/devices/%04x:%02x:%02x.%x/", gpu.pci_domain, gpu.pci_bus, gpu.pci_device,
+		              gpu.pci_function);
+		if (ReadNumber(std::string(path) + "gpu_busy_percent") < 0) return false;
+		device = path;
+		if (auto* folder = opendir((device + "hwmon").c_str())) {
+			while (const auto* entry = readdir(folder))
+				if (std::strncmp(entry->d_name, "hwmon", 5) == 0) sensors = device + "hwmon/" + entry->d_name + "/";
+			closedir(folder);
+		}
+		return true;
+	}
+	void Sample(Machine* machine) const {
+		const auto value = [](int64_t read, int64_t unit) { return read > 0 ? static_cast<uint32_t>(read / unit) : 0u; };
+		const auto load  = ReadNumber(device + "gpu_busy_percent");
+		machine->gpu_valid = load >= 0;
+		machine->gpu_load  = static_cast<uint32_t>(std::clamp<int64_t>(load, 0, 100));
+		if (sensors.empty()) return;
+		machine->gpu_clock       = value(ReadNumber(sensors + "freq1_input"), 1'000'000);
+		machine->gpu_temperature = value(ReadNumber(sensors + "temp1_input"), 1'000);
+		const auto average       = ReadNumber(sensors + "power1_average");
+		machine->gpu_power       = value(average > 0 ? average : ReadNumber(sensors + "power1_input"), 1'000'000);
+	}
+};
+
+// A thread's CPU time in seconds (-1: it ended).
+double TaskSeconds(uint64_t thread) {
+	double     seconds = -1;
+	const long ticks   = sysconf(_SC_CLK_TCK);
+	if (FILE* file = std::fopen(("/proc/self/task/" + std::to_string(thread) + "/stat").c_str(), "re")) {
+		char line[1024] {};
+		if (std::fgets(line, sizeof(line), file) != nullptr) {
+			const char*        rest = std::strrchr(line, ')');
+			unsigned long long user = 0, system = 0;
+			if (rest != nullptr && ticks > 0 &&
+			    std::sscanf(rest + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &user, &system) == 2)
+				seconds = static_cast<double>(user + system) / static_cast<double>(ticks);
+		}
+		std::fclose(file);
+	}
+	return seconds;
+}
 #endif
 
-void Run(std::array<uint8_t, 16> /*uuid*/, std::string gpu_name) {
+void Run(GpuId gpu) {
 	LocalPlatform::SetThreadName("Kyty.Overlay");
 	const std::string cpu_name = CpuName();
+	Nvml              nvml;
+	const bool        nvidia = gpu.vendor == 0x10de && nvml.Open(gpu);
 #if defined(__linux__)
-	std::vector<CpuTimes> last;
-	double last_process = 0, last_render = 0;
-	int64_t last_ns = 0;
+	Sysfs                                    sysfs;
+	const bool                               amd = gpu.vendor == 0x1002 && sysfs.Open(gpu);
+	std::vector<CpuTimes>                    last;
+	std::vector<std::pair<uint64_t, double>> game; // (each of the game's threads and its CPU time at the last sample)
+	double                                   last_present = 0;
+	int64_t                                  last_ns      = 0;
 #endif
-	for (;;) {
-		Machine machine;
-		machine.gpu_name        = gpu_name;
-		machine.cpu_name        = cpu_name;
-		machine.ram_total       = LocalPlatform::PhysicalMemory();
-		machine.process_memory  = LocalPlatform::ProcessMemory().working_set;
-#if defined(__linux__)
+	for (;; std::this_thread::sleep_for(std::chrono::milliseconds(500))) {
 		const auto parts = kyty_local_overlay_sampling.load(std::memory_order_relaxed);
-		const int64_t ns = NowNs();
+		if (parts == 0 || Level() < 2) {
+#if defined(__linux__)
+			last_ns = 0;
+#endif
+			continue;
+		}
+		Machine machine;
+		machine.gpu_name  = gpu.name;
+		machine.cpu_name  = cpu_name;
+		machine.ram_total = LocalPlatform::PhysicalMemory();
+		if (nvidia && (parts & 1u) != 0) nvml.Sample(&machine);
+#if defined(__linux__)
+		if (amd && (parts & 1u) != 0) sysfs.Sample(&machine);
 		if ((parts & 4u) != 0) {
-			machine.ram_used = machine.ram_total - std::min(machine.ram_total, LocalPlatform::AvailablePhysicalMemory());
-			auto now = ReadCpuTimes();
+			const int64_t ns      = NowNs();
+			const double  seconds = last_ns != 0 ? static_cast<double>(ns - last_ns) / 1e9 : 0;
+			last_ns               = ns;
+			machine.ram_used      = machine.ram_total - std::min(machine.ram_total, LocalPlatform::AvailablePhysicalMemory());
+			machine.ram_game      = GameMemory();
+			machine.ram_emulator  = LocalPlatform::ProcessMemory().private_bytes; // (resident, not shared)
+			auto now              = ReadCpuTimes();
 			machine.core_load.resize(now.size(), 0);
 			machine.core_class.resize(now.size(), 0);
-			double busy_sum = 0, total_sum = 0;
-			for (size_t i = 0; i < now.size() && i < last.size(); ++i) {
-				if (last[i].total == 0 || now[i].total < last[i].total || now[i].idle < last[i].idle) continue;
-				const auto total = now[i].total - last[i].total;
-				const auto idle = std::min(total, now[i].idle - last[i].idle);
-				if (total != 0) machine.core_load[i] = static_cast<float>(static_cast<double>(total - idle) / total);
-				busy_sum += static_cast<double>(total - idle);
-				total_sum += static_cast<double>(total);
+			for (size_t i = 0; i < now.size() && i < last.size() && seconds > 0; ++i) {
+				if (last[i].total == 0 || now[i].total <= last[i].total || now[i].idle < last[i].idle) continue;
+				const auto total     = now[i].total - last[i].total;
+				const auto idle      = std::min(total, now[i].idle - last[i].idle);
+				machine.core_load[i] = static_cast<float>(static_cast<double>(total - idle) / static_cast<double>(total));
 			}
-			if (total_sum > 0) machine.cpu_load = static_cast<float>(busy_sum / total_sum);
-			last = std::move(now);
-			const double seconds = static_cast<double>(ns - last_ns) / 1e9;
-			timespec process_time {};
-			if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &process_time) == 0) {
-				const double process = static_cast<double>(process_time.tv_sec) + static_cast<double>(process_time.tv_nsec) / 1e9;
-				if (last_ns != 0 && seconds > 0 && process >= last_process)
-					machine.process_cores = static_cast<float>((process - last_process) / seconds);
-				last_process = process;
+			last               = std::move(now);
+			const auto load_of = [&](double before, double after) {
+				return seconds > 0 && before > 0 && after >= before ? static_cast<float>(std::min((after - before) / seconds, 1.0)) : 0.0f;
+			};
+			const double present   = LocalPlatform::NamedThreadsCpuSeconds("Kyty.Present");
+			machine.present_thread = load_of(std::exchange(last_present, present), present);
+			{
+				std::lock_guard lock(g_threads_mutex);
+				for (const auto id: g_new_threads) game.emplace_back(id, 0.0);
+				g_new_threads.clear();
 			}
-			const double render = LocalPlatform::NamedThreadsCpuSeconds("Kyty.Gpu");
-			if (last_ns != 0 && last_render > 0 && seconds > 0 && render >= last_render)
-				machine.render_thread = static_cast<float>(std::clamp((render - last_render) / seconds, 0.0, 1.0));
-			last_render = render;
-			last_ns = ns;
-		} else {
-			last.clear();
-			last_ns = 0;
-			last_process = last_render = 0;
+			for (auto& [id, before]: game) {
+				const double after  = TaskSeconds(id);
+				machine.game_thread = std::max(machine.game_thread, load_of(before, after));
+				before              = after;
+			}
+			std::erase_if(game, [](const auto& thread) { return thread.second < 0; });
 		}
 		if ((parts & 2u) != 0) machine.core_clock = ReadCpuClocks();
 #endif
 		Publish(std::move(machine));
-		std::this_thread::sleep_for(std::chrono::milliseconds(500));
 	}
 }
 
@@ -510,28 +759,24 @@ int CycleLevel() {
 
 void NoteFlip(int64_t now_ns, int64_t idle_ns) {
 	const auto flip = g_flips.load(std::memory_order_relaxed);
-	g_flip_ns[flip % Ring].store(now_ns, std::memory_order_relaxed);
-	g_flip_idle_ns[flip % Ring].store(idle_ns, std::memory_order_relaxed);
+	auto&      note = g_ring[flip % Ring];
+	note.ns.store(now_ns, std::memory_order_relaxed);
+	note.idle_ns.store(idle_ns, std::memory_order_relaxed);
+	for (uint32_t wait = 0; wait < LiveCensus::Waits; ++wait)
+		note.waits_ns[wait].store(LiveCensus::g_outer_waits_ns[0][wait], std::memory_order_relaxed);
+	note.made_bytes.store(OverlayTally::g_made_bytes.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	g_flips.store(flip + 1, std::memory_order_release);
-}
-
-void RecentFrames(size_t count, std::vector<float>* frame_ms, std::vector<float>* busy_ms) {
-	const auto     flips = g_flips.load(std::memory_order_acquire);
-	const uint64_t n     = std::min<uint64_t>({count, flips > 1 ? flips - 1 : 0, Ring / 2});
-	frame_ms->resize(n);
-	if (busy_ms != nullptr) busy_ms->resize(n);
-	for (uint64_t i = 0; i < n; ++i) {
-		// (Frame k: from flip k - 1 to flip k.)
-		const uint64_t k  = flips - n + i;
-		const auto     ns = g_flip_ns[k % Ring].load(std::memory_order_relaxed) -
-		                g_flip_ns[(k - 1) % Ring].load(std::memory_order_relaxed);
-		(*frame_ms)[i] = static_cast<float>(static_cast<double>(ns) / 1e6);
-		if (busy_ms != nullptr) {
-			const auto idle = g_flip_idle_ns[k % Ring].load(std::memory_order_relaxed) -
-			                  g_flip_idle_ns[(k - 1) % Ring].load(std::memory_order_relaxed);
-			(*busy_ms)[i] = static_cast<float>(static_cast<double>(std::max<int64_t>(ns - idle, 0)) / 1e6);
-		}
+	static int64_t frame_before = 0; // (the GPU thread's)
+	const auto&    before       = g_ring[(flip + Ring - 1) % Ring];
+	const int64_t  frame        = flip != 0 ? now_ns - before.ns.load(std::memory_order_relaxed) : 0;
+	if (frame_before != 0 && IsStutter(frame, frame_before)) {
+		std::lock_guard lock(g_long_mutex);
+		g_long.valid      = true;
+		g_long.split      = SplitOf(before, note, 1);
+		g_long.made_bytes = note.made_bytes.load(std::memory_order_relaxed) - before.made_bytes.load(std::memory_order_relaxed);
+		g_long_end_ns     = now_ns;
 	}
+	frame_before = frame;
 }
 
 Summary Summarize(double seconds) {
@@ -540,29 +785,95 @@ Summary Summarize(double seconds) {
 	const auto from  = NowNs() - static_cast<int64_t>(seconds * 1e9);
 	// (Frame k: from flip k - 1 to flip k; the ones that ended since `from`.)
 	std::vector<double> times;
+	uint64_t            oldest = flips;
 	for (uint64_t k = flips; k >= 2 && flips - k < Ring / 2;) {
 		--k;
-		const auto end = g_flip_ns[k % Ring].load(std::memory_order_relaxed);
-		if (end < from) break;
-		times.push_back(static_cast<double>(end - g_flip_ns[(k - 1) % Ring].load(std::memory_order_relaxed)) / 1e6);
+		if (FlipNs(k) < from) break;
+		times.push_back(static_cast<double>(FlipNs(k) - FlipNs(k - 1)) / 1e6);
+		oldest = k;
 	}
 	if (times.empty()) return summary;
-	summary.fps = static_cast<double>(times.size()) / seconds;
+	summary.frames = times.size();
+	summary.fps    = static_cast<double>(times.size()) / seconds;
+	summary.split  = SplitOf(g_ring[(oldest - 1) % Ring], g_ring[(flips - 1) % Ring], static_cast<double>(times.size()));
 	std::sort(times.begin(), times.end(), std::greater<>());
 	const size_t worst = (times.size() + 99) / 100;
 	double       sum   = 0;
 	for (size_t i = 0; i < worst; ++i) sum += times[i];
 	summary.low1   = sum > 0 ? 1000.0 * static_cast<double>(worst) / sum : 0;
+	summary.p99_ms = times[times.size() / 100];
 	summary.max_ms = times.front();
 	return summary;
 }
 
-void StartMachine(const uint8_t* device_uuid, const std::string& device_name) {
-	std::call_once(g_machine_started, [&] {
-		std::array<uint8_t, 16> uuid {};
-		if (device_uuid != nullptr) std::memcpy(uuid.data(), device_uuid, uuid.size());
-		std::thread(Run, uuid, device_name).detach();
-	});
+void Graph(double seconds, size_t slots, std::vector<float>* longest_ms, std::vector<uint8_t>* stutter, double* phase) {
+	longest_ms->assign(slots, -1.0f);
+	stutter->assign(slots, 0);
+	const auto    flips = g_flips.load(std::memory_order_acquire);
+	const int64_t now = NowNs(), step = std::max<int64_t>(static_cast<int64_t>(seconds * 1e9 / static_cast<double>(slots)), 1);
+	const int64_t first = now / step - static_cast<int64_t>(slots) + 1;
+	*phase              = static_cast<double>(now % step) / static_cast<double>(step);
+	for (uint64_t k = flips; k >= 3 && flips - k < Ring / 2;) {
+		--k;
+		const int64_t end = FlipNs(k), start = FlipNs(k - 1), slot = end / step - first;
+		if (slot < 0) break;
+		if (slot >= static_cast<int64_t>(slots)) continue; // (flipped since `now`)
+		const auto ms    = static_cast<float>(static_cast<double>(end - start) / 1e6);
+		auto&      value = (*longest_ms)[static_cast<size_t>(slot)];
+		value            = std::max(value, ms);
+		if (IsStutter(end - start, start - FlipNs(k - 2))) (*stutter)[static_cast<size_t>(slot)] = 1;
+		// (The steps it spans whole.)
+		for (int64_t inside = std::max<int64_t>(start / step - first + 1, 0); inside < slot; ++inside)
+			(*longest_ms)[static_cast<size_t>(inside)] = ms;
+	}
+	// (No frame ended yet in the newest steps: as the last one.)
+	for (size_t i = 1; i < slots; ++i)
+		if ((*longest_ms)[i] < 0) (*longest_ms)[i] = (*longest_ms)[i - 1];
+}
+
+LongFrame LastLongFrame() {
+	std::lock_guard lock(g_long_mutex);
+	LongFrame       frame = g_long;
+	frame.seconds_ago     = static_cast<double>(NowNs() - g_long_end_ns) / 1e9;
+	return frame;
+}
+
+void NoteUpscale(const char* name, uint32_t render_height, uint32_t output_height, bool done) {
+	g_upscale_name.store(name, std::memory_order_relaxed);
+	g_upscale_heights.store(render_height | static_cast<uint64_t>(output_height) << 32u, std::memory_order_relaxed);
+	g_upscale_done.store(done, std::memory_order_relaxed);
+	g_upscale_ns.store(NowNs(), std::memory_order_release);
+}
+
+Upscale Upscaling() {
+	Upscale    upscale;
+	const auto noted = g_upscale_ns.load(std::memory_order_acquire);
+	if (noted == 0 || NowNs() - noted > 500'000'000) return upscale;
+	const auto heights    = g_upscale_heights.load(std::memory_order_relaxed);
+	upscale.name          = g_upscale_name.load(std::memory_order_relaxed);
+	upscale.render_height = static_cast<uint32_t>(heights);
+	upscale.output_height = static_cast<uint32_t>(heights >> 32u);
+	upscale.done          = g_upscale_done.load(std::memory_order_relaxed);
+	return upscale;
+}
+
+void SetFsrName(const char* name) {
+	g_fsr_name.store(name, std::memory_order_relaxed);
+}
+
+const char* FsrName() {
+	return g_fsr_name.load(std::memory_order_relaxed);
+}
+
+void NoteGameThread(uint64_t os_thread_id) {
+	std::lock_guard lock(g_threads_mutex);
+	// (Taken over by the sampling thread; without it, with the detailed panel never on, the oldest go.)
+	if (g_new_threads.size() >= 1024) g_new_threads.erase(g_new_threads.begin());
+	g_new_threads.push_back(os_thread_id);
+}
+
+void StartMachine(const GpuId& gpu) {
+	std::call_once(g_machine_started, [&] { std::thread(Run, gpu).detach(); });
 }
 
 Machine LatestMachine() {

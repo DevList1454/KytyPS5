@@ -3,6 +3,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "local/fsr4-linux.h"
 #include "local/live-switch.h"
+#include "local/perf-overlay.h"
 
 #include <cfloat>
 #include <chrono>
@@ -232,6 +233,7 @@ struct Upscaler {
 		KYTY_FSR_CHECK(*this, b.fpCreateResource(&b, &shared.dilatedMotionVectors, shared_context, &dilated_motion));
 		created = true;
 		reset   = true;
+		PerfOverlay::SetFsrName("FSR 3");
 		Report("Super resolution: FSR 3 %ux%u -> %ux%u (FidelityFX SDK 1.1.4, built in)\n", render.width, render.height,
 		       display.width, display.height);
 		return true;

@@ -17,6 +17,7 @@
 #include "libs/libs.h"
 #include "loader/runtimeLinker.h"
 #include "loader/timer.h"
+#include "perf-overlay.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1321,6 +1322,7 @@ void PthreadInitSelfForMainThread() {
 	os_thread_id = GetHostThreadId();
 #endif
 	g_pthread_self->host_thread_id = os_thread_id;
+	PerfOverlay::NoteGameThread(os_thread_id);
 	g_pthread_main                 = g_pthread_self;
 
 	LOGF("\tPthread main self: id = %d, os_thread_id = %" PRIu64 ", stack_addr = 0x%016" PRIx64
@@ -3654,6 +3656,7 @@ static void* RunThread(void* arg) {
 	os_thread_id = GetHostThreadId();
 #endif
 	thread->host_thread_id = os_thread_id;
+	PerfOverlay::NoteGameThread(os_thread_id);
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 	// The game's name for the thread on the host's (15 characters on Linux): profiles, top and the Deck's
 	// tools/local/deck/deckprof.py tell its threads apart.

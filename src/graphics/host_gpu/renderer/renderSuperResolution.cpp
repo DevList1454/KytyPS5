@@ -20,6 +20,7 @@
 #include "frame-gen.h"
 #include "fsr-native.h"
 #include "live-switch.h"
+#include "perf-overlay.h"
 #include "gpu_tiler_shaders/sr_exposure_spv.h"
 #include "gpu_tiler_shaders/sr_sharpen_spv.h"
 #include "speculation-state.h"
@@ -415,6 +416,8 @@ void RunUpscale(const UpscaleRecord& record, const vk::detail::DispatchLoaderDyn
 	LocalVulkanRecording::InvalidateReplayState(); // (what DLSS bound)
 #endif
 	if (!upscaled) Stretch(record, dispatch);
+	PerfOverlay::NoteUpscale(record.fsr ? PerfOverlay::FsrName() : "DLSS", record.inputs.color.extent.height,
+	                         record.inputs.output.extent.height, upscaled);
 	stamp(1);
 	if (record.sharpen_pass.pipeline != nullptr) {
 		ApplySharpen(record, dispatch);

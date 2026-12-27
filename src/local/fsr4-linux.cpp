@@ -1,6 +1,7 @@
 #include "local/fsr4-linux.h"
 
 #include "graphics/host_gpu/graphicContext.h"
+#include "local/perf-overlay.h"
 
 #include <algorithm>
 #include <atomic>
@@ -316,6 +317,7 @@ struct Upscaler {
 			       static_cast<unsigned long long>(mib(memory_usage.totalUsageInBytes)),
 			       static_cast<unsigned long long>(mib(memory_usage.aliasableUsageInBytes)));
 		}
+		PerfOverlay::SetFsrName("FSR 4");
 		Report("Super resolution: AMD FSR 4 %ux%u -> %ux%u (AMD's DLLs through ffx-vk-linux)\n", render.width, render.height,
 		       display.width, display.height);
 		return true;

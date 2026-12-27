@@ -1,8 +1,8 @@
 #ifndef EMULATOR_SRC_LOCAL_PERF_OVERLAY_H_
 #define EMULATOR_SRC_LOCAL_PERF_OVERLAY_H_
-// The numbers of the frame rate panel (KYTY_FPS_HUD, drawn by SystemOverlay): the guest's frame times (flip to flip,
-// with the render thread's busy part of each) and, in the detailed panel, the machine's: the GPU (NVIDIA: the
-// driver's NVML), video memory, the processor's cores and memory.
+// The numbers of the performance panel (KYTY_FPS_HUD, drawn by PerfPanel): the guest's frame times (flip to flip) with
+// what the render thread did in each, and in the detailed panel the threads' and the machine's: the GPU (NVIDIA: the
+// driver's NVML; AMD: the driver's ADL on Windows, amdgpu's sysfs on Linux), video memory, the processor and memory.
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -10,48 +10,97 @@
 
 namespace PerfOverlay {
 
-// 0 off, 1 the frame rate with the frame-time graph, 2 detailed (GPU, processor, memory): KYTY_FPS_HUD at start-up
-// (the launcher's Overlay), then F8 in the game (CycleLevel).
+// 0 off, 1 the frame rate with the frame-time graph, 2 detailed: KYTY_FPS_HUD at start-up (the launcher's Overlay), then
+// F8 in the game (CycleLevel).
 [[nodiscard]] int Level();
 // The next level (off, frame rate, detailed, off...); returns it.
 int CycleLevel();
 
-// GPU thread, at each guest flip: the steady-clock time and the render thread's total wait for guest work (ns).
+// GPU thread, at each guest flip: the steady-clock time and the render thread's total wait for guest work (ns). (Its
+// other waits and the video memory made so far are read here too.)
 void NoteFlip(int64_t now_ns, int64_t idle_ns);
 
-// The last `count` frames (fewer early on), oldest first: each one's time and (`busy_ms` not null) the render
-// thread's busy part of it (the frame less its wait for guest work), in ms.
-void RecentFrames(size_t count, std::vector<float>* frame_ms, std::vector<float>* busy_ms);
-
+// The render thread's part of a frame, in ms: the whole frame, what it waited for, and the rest, its work. The waits
+// never overlap: one inside another counts as the outer one's.
+struct Split {
+	double frame = 0;
+	double shaders = 0;  // translating shaders and making pipelines
+	double readback = 0; // a readback's copy, a synchronous download
+	double record = 0;   // the recording worker
+	double gpu = 0;      // the GPU
+	double guest = 0;    // the game's next work
+	[[nodiscard]] double Work() const {
+		const double rest = frame - shaders - readback - record - gpu - guest;
+		return rest > 0 ? rest : 0;
+	}
+};
 struct Summary {
-	double fps = 0, low1 = 0, max_ms = 0; // low1: the worst 1% of the frame times as frames per second
+	uint64_t frames = 0;
+	double   fps = 0, low1 = 0; // low1: the worst 1% of the frame times as frames per second
+	double   p99_ms = 0, max_ms = 0;
+	Split    split; // the mean frame
 };
 // The frames that ended in the last `seconds`.
 [[nodiscard]] Summary Summarize(double seconds);
 
+// The frame times of the last `seconds` in `slots` equal steps of time, oldest first: the longest frame that ended in
+// each (one of none has the frame that spans it), and whether a stutter did (a frame over 20 ms and half as long again
+// as the one before it). The steps lie on the clock, so a frame stays in its step as the graph moves; `phase` (0..1):
+// how far the newest step has run.
+void Graph(double seconds, size_t slots, std::vector<float>* longest_ms, std::vector<uint8_t>* stutter, double* phase);
+
+// The last stutter: its split, how long ago it ended and the video memory made in it (valid false: none yet).
+struct LongFrame {
+	bool     valid = false;
+	Split    split;
+	double   seconds_ago = 0;
+	uint64_t made_bytes  = 0;
+};
+[[nodiscard]] LongFrame LastLongFrame();
+
+// Where the game's 3D is upscaled (the recording worker or the GPU thread, each frame it is): by what, from and to which
+// height; `done` false: the upscaler failed and the image was stretched. Upscaling(): within the last half second.
+struct Upscale {
+	const char* name = nullptr; // (null: none)
+	uint32_t    render_height = 0, output_height = 0;
+	bool        done = false;
+};
+void                  NoteUpscale(const char* name, uint32_t render_height, uint32_t output_height, bool done);
+[[nodiscard]] Upscale Upscaling();
+// FSR as the upscaler that ran names it ("FSR 4", "FSR 3": the runtime decides).
+void                      SetFsrName(const char* name);
+[[nodiscard]] const char* FsrName();
+
+// A thread of the game's started (its OS thread id): the busiest one's load is shown.
+void NoteGameThread(uint64_t os_thread_id);
+
 struct Machine {
 	bool        valid = false;
 	std::string gpu_name, cpu_name;
-	// NVIDIA GPUs (NVML): load %, clocks in MHz, temperature in C, power in W, the memory in use and its size.
+	// The GPU's own figures: load %, clock in MHz, temperature in C, power in W (gpu_valid; a value of 0 but the
+	// load's: unknown).
 	bool     gpu_valid = false;
-	uint32_t gpu_load = 0, gpu_clock = 0, gpu_memory_clock = 0, gpu_temperature = 0, gpu_power = 0;
-	uint64_t gpu_memory_used = 0, gpu_memory_total = 0;
-	// The emulator's video memory and the budget Windows gives it (0: unknown).
-	uint64_t video_usage = 0, video_budget = 0;
+	uint32_t gpu_load = 0, gpu_clock = 0, gpu_temperature = 0, gpu_power = 0;
 	// The logical processors' load (0..1) and efficiency class (a hybrid CPU's E cores have the lower one), their
-	// clocks in MHz (Windows: effective, Linux: /proc/cpuinfo; empty: unknown); all of them together,
-	// the emulator's CPU time (in cores' worth) and
-	// its render thread's (0..1).
+	// clocks in MHz (Windows: effective, Linux: /proc/cpuinfo; empty: unknown).
 	std::vector<float>    core_load;
 	std::vector<uint8_t>  core_class;
 	std::vector<uint32_t> core_clock;
-	float                 cpu_load = 0, process_cores = 0, render_thread = 0;
-	// Memory: the machine's in use and in all, the emulator's in use (its working set).
-	uint64_t ram_used = 0, ram_total = 0, process_memory = 0;
+	// Threads' load (0..1): the presenter's, and the busiest of the game's.
+	float present_thread = 0, game_thread = 0;
+	// Memory: the machine's in use and in all; the game's (what it has written so far: an upper bound of what is
+	// resident) and the emulator's own.
+	uint64_t ram_used = 0, ram_total = 0, ram_game = 0, ram_emulator = 0;
 };
-// Starts the sampling thread (twice a second) at the first call. `device_uuid`: the Vulkan device's (16 bytes,
-// VkPhysicalDeviceIDProperties::deviceUUID), the GPU whose NVML figures are taken.
-void StartMachine(const uint8_t* device_uuid, const std::string& device_name);
+// Which GPU the figures are of: its Vulkan device UUID (NVML) and PCI address (ADL, sysfs; bus 0 and slot 0: unknown).
+struct GpuId {
+	uint8_t     uuid[16] {};
+	uint32_t    vendor = 0;
+	uint32_t    pci_domain = 0, pci_bus = 0, pci_device = 0, pci_function = 0;
+	std::string name;
+};
+// Starts the sampling thread (twice a second while the detailed panel is on) at the first call.
+void StartMachine(const GpuId& gpu);
 // The last sample (valid false before the first).
 [[nodiscard]] Machine LatestMachine();
 
