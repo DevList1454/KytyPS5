@@ -107,7 +107,8 @@ Split SplitOf(const FlipNote& a, const FlipNote& b, double frames) {
 	split.guest    = ms(a.idle_ns, b.idle_ns);
 	split.shaders  = ms(a.waits_ns[LiveCensus::WaitCompile], b.waits_ns[LiveCensus::WaitCompile]);
 	split.record   = ms(a.waits_ns[LiveCensus::WaitRecord], b.waits_ns[LiveCensus::WaitRecord]);
-	split.gpu      = ms(a.waits_ns[LiveCensus::WaitGpu], b.waits_ns[LiveCensus::WaitGpu]);
+	split.gpu      = ms(a.waits_ns[LiveCensus::WaitGpu], b.waits_ns[LiveCensus::WaitGpu]) +
+	                 ms(a.waits_ns[LiveCensus::WaitFlip], b.waits_ns[LiveCensus::WaitFlip]);
 	split.readback = ms(a.waits_ns[LiveCensus::WaitReadback], b.waits_ns[LiveCensus::WaitReadback]) +
 	                 ms(a.waits_ns[LiveCensus::WaitDownload], b.waits_ns[LiveCensus::WaitDownload]);
 	return split;

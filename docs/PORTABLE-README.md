@@ -217,7 +217,7 @@ counts the generated frames too, the rest only the game's own. "Detailed" adds:
 - **Where the frame goes:** the graphics card's load, and how long the emulator's GPU thread, its recording
   thread and the weave's workers work in each frame. The GPU thread's bar also shows what it waits for: shaders
   being compiled, readbacks (the game reading what the graphics card made), the recording thread, the graphics
-  card, and the game's next commands. The busiest part is named: it is what limits the frame rate.
+  card or the display (an earlier picture not shown yet), and the game's next commands. The busiest part is named: it is what limits the frame rate.
 - **The last long frame:** the same split for the last stutter, and how much new video memory it asked for.
 - **Memory:** the video memory by use ("Reserved" is held by the emulator and free inside), and the PC's RAM by
   the game, the emulator and all other programs.

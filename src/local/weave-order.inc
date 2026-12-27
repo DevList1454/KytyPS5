@@ -618,6 +618,7 @@ void CommandProcessor::WeaveSkip(Pm4Execution& execution, const Weave::Parcel& p
 	m_sh_ctx.SetStartInstanceUserSgpr(WeaveStartInstanceSgpr(last.opcode, packet));
 	DrawStateObserver::Invalidate();
 	LiveCounters::Add(LiveCounters::TableDraws, draws);
+	OverlayTally::NoteWorkerDraws(draws);
 	m_draw_run_skip           = 0;
 	cursor.offset_dw          = static_cast<uint32_t>(until - cursor.Position());
 	execution.m_made_progress = true;
@@ -656,6 +657,7 @@ void CommandProcessor::WeavePassDraw(Pm4Execution& execution) {
 	m_draw_run_skip      = 0;
 	const uint32_t draws = header == 0xc0083800u ? packet[5] : 1u;
 	LiveCounters::Add(LiveCounters::TableDraws, draws);
+	OverlayTally::NoteWorkerDraws(draws);
 	cursor.offset_dw += length;
 	execution.m_made_progress = true;
 	GetScheduler().CompleteDraws(draws);

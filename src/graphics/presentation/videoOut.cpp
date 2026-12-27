@@ -1,4 +1,5 @@
 #include "graphics/presentation/videoOut.h"
+#include "live-census.h"
 #include "live-counters.h"
 #include "live-trace.h"
 #include "time-census.h"
@@ -1335,6 +1336,7 @@ void FlipQueue::Wait(VideoOutConfig& cfg, int index, bool (*pending)(), void (*s
 				continue;
 			}
 		}
+		LiveCensus::WaitScope waiting(LiveCensus::WaitFlip);
 		m_done_cond_var.Wait(&m_mutex);
 	}
 	if (serve != nullptr) m_serving_wait.store(false, std::memory_order_relaxed);

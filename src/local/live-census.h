@@ -83,8 +83,8 @@ private:
 
 // Render-thread waits, always summed (the slow-frame lines, LiveControl::Flip): for GPU work, for a guest
 // readback's copy, in a synchronous download, in shader translation and pipeline creation, for the recording
-// worker (a full stream or a drain). Steady-clock ns.
-enum Wait : uint32_t { WaitGpu, WaitReadback, WaitDownload, WaitCompile, WaitRecord, Waits };
+// worker (a full stream or a drain), for a flip (the packet that waits until a picture is shown). Steady-clock ns.
+enum Wait : uint32_t { WaitGpu, WaitReadback, WaitDownload, WaitCompile, WaitRecord, WaitFlip, Waits };
 inline int64_t g_waits_ns[Waits] {};
 // The same by how deep each lay in others ([0]: in none), so that [0]'s never overlap (the panel's, perf-overlay.h).
 inline int64_t  g_outer_waits_ns[4][Waits] {};

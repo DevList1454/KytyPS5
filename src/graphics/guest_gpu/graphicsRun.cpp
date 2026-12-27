@@ -30,6 +30,7 @@
 #include "async-upload.h"
 #include "live-trace.h"
 #include "live-trace-gpu.h"
+#include "overlay-tally.h"
 #include "live-census.h"
 #include "live-switch.h"
 #include "write-guard.h"

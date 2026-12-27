@@ -7,7 +7,6 @@
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/present_dither_spv.h"
 #include "gpu_blit_shaders/present_hdr_tonemap_spv.h"
-#include "graphics/guest_gpu/pm4.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
@@ -515,7 +514,7 @@ struct Presenter::Impl {
 	// The totals the detailed panel's figures are differences of, at the last refresh.
 	struct PanelTotals {
 		uint64_t record_wait = 0, weave_make = 0, tsc = 0, upload_busy_us = 0;
-		uint64_t parcels = 0, opened = 0, late = 0, refused = 0, draws = 0, spliced = 0;
+		uint64_t parcels = 0, opened = 0, late = 0, refused = 0, draws = 0, worker_draws = 0;
 		uint64_t upload_bytes = 0, readbacks = 0, faults = 0, presents = 0, replaced = 0;
 	} panel_totals;
 	static PanelTotals ReadPanelTotals() {
@@ -532,10 +531,8 @@ struct Presenter::Impl {
 		now.refused        = total(C::WeaveParcelsRefusedRegisters, C::WeaveParcelsRefusedMapping, C::WeaveParcelsRefusedShaders,
 		                           C::WeaveParcelsRefusedImageStart, C::WeaveParcelsRefusedBda, C::WeaveParcelsRefusedCopies,
 		                           C::WeaveParcelsRefusedRing, C::WeaveParcelsRefusedFreed, C::WeaveParcelsRefusedCapture);
-		now.spliced        = total(C::WeaveDrawsSpliced);
-		for (const auto opcode: {Pm4::IT_DRAW_INDIRECT, Pm4::IT_DRAW_INDEX_INDIRECT, Pm4::IT_DRAW_INDEX_2, Pm4::IT_DRAW_INDIRECT_MULTI,
-		                         Pm4::IT_DRAW_INDEX_AUTO, Pm4::IT_DRAW_INDEX_OFFSET_2, Pm4::IT_DRAW_INDEX_INDIRECT_MULTI})
-			now.draws += LiveCounters::g_pm4[opcode].load(std::memory_order_relaxed);
+		now.draws          = total(C::TableDraws, C::DirectDraws);
+		now.worker_draws   = OverlayTally::g_worker_draws.load(std::memory_order_relaxed);
 		now.upload_bytes = total(C::UploadBytes, C::AsyncImageBytes);
 		now.readbacks    = total(C::AsyncReadbacks, C::SyncDownloads, C::SelfServed);
 		now.faults       = total(C::WindowFault, C::WriteFault, C::ReadFault);
@@ -567,7 +564,7 @@ struct Presenter::Impl {
 		p.parcels_opened    = since(&PanelTotals::opened) / shown;
 		p.parcels_late      = since(&PanelTotals::late) / shown;
 		p.parcels_refused   = since(&PanelTotals::refused) / shown;
-		p.draws_workers     = since(&PanelTotals::spliced) / shown;
+		p.draws_workers     = since(&PanelTotals::worker_draws) / shown;
 		p.draws_own         = std::max(since(&PanelTotals::draws) / shown - p.draws_workers, 0.0);
 		p.upload_bytes      = since(&PanelTotals::upload_bytes) / shown;
 		p.readbacks         = since(&PanelTotals::readbacks) / shown;

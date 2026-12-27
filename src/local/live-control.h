@@ -158,7 +158,7 @@ inline void Flip() {
 		                                     C::WeaveHoleState, C::WeaveHoleTargets, C::WeaveHoleTables, C::WeaveHoleSet,
 		                                     C::WeaveHoleBuffer, C::WeaveHoleRingRoom, C::WeaveHoleMemory, C::WeaveHoleOther,
 		                                     C::GuestSyncRunKt, C::TextureUnmapUs};
-		static constexpr const char* waits[] = {"gpu_wait", "readback_wait", "download_wait", "compile", "record_wait"};
+		static constexpr const char* waits[] = {"gpu_wait", "readback_wait", "download_wait", "compile", "record_wait", "flip_wait"};
 		static std::chrono::steady_clock::time_point     last {};
 		static int64_t                                   last_idle = 0;
 		static int64_t                                   last_upload_wait = 0;

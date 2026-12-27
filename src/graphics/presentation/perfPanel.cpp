@@ -192,21 +192,30 @@ public:
 		ValueAt(x1, y + LineAscent, number, unit);
 	}
 
+	static constexpr float GraphTopMs = 50.0f;
 	// The frame times: a line over a fading fill, stutters red; dotted lines at 60 and 30 fps, named at their left end
 	// ("60 fps") or outside at the right ("60").
 	void Graph(float x0, float y0, float width, float height, const Data& data, bool named_outside) {
-		constexpr float TopMs = 50.0f, Step = 2.0f;
-		const auto      y = [&](float ms) { return y0 + height - std::min(ms / TopMs, 1.0f) * height; };
+		const auto y = [&](float ms) { return GraphY(y0, height, ms); };
 		for (const int fps: {60, 30}) {
 			const float at  = y(1000.0f / static_cast<float>(fps));
 			const float top = std::round(Y(at));
 			for (float x = x0; x < x0 + width - 1.0f; x += 6.0f)
 				m_list.AddRectFilled({X(x), top}, {X(x + 2.0f), top + Thin(1.0f)}, IM_COL32(255, 255, 255, 66));
+		}
+		if (data.graph_ms.size() >= 2 && data.graph_stutter.size() == data.graph_ms.size()) FrameLine(x0, width, y0, height, data);
+		// (The names over the line, which a game at 60 fps draws right there.)
+		for (const int fps: {60, 30}) {
+			const float at = y(1000.0f / static_cast<float>(fps));
 			if (named_outside) Put(m_fonts.regular, SmallEm, Label, x0 + width + 22.0f, at + 4.5f, Text("%d", fps), true);
 			else Put(m_fonts.regular, 12.0f, Label, x0 + 1.0f, at - 4.0f, Text("%d fps", fps));
 		}
-		const auto n = data.graph_ms.size();
-		if (n < 2 || data.graph_stutter.size() != n) return;
+	}
+	static float GraphY(float y0, float height, float ms) { return y0 + height - std::min(ms / GraphTopMs, 1.0f) * height; }
+	void         FrameLine(float x0, float width, float y0, float height, const Data& data) {
+		constexpr float Step = 2.0f;
+		const auto      y    = [&](float ms) { return GraphY(y0, height, ms); };
+		const auto      n    = data.graph_ms.size();
 		m_list.PushClipRect({X(x0), Y(y0 - 2.0f)}, {X(x0 + width), Y(y0 + height)}, true);
 		const auto x = [&](size_t i) {
 			return x0 + width - (static_cast<float>(n - 1 - i) + static_cast<float>(data.graph_phase)) * Step;
@@ -341,7 +350,7 @@ std::array<Key, 6> SplitKeys(const PerfOverlay::Split& split, bool known, const 
 		return Key {color, std::string(name) + " " + (known ? Text(format, ms) : std::string("-"))};
 	};
 	return {{key(Work, "Working", split.Work()), key(Shaders, "Shaders", split.shaders), key(Readbacks, "Readbacks", split.readback),
-	         key(Commands, "For Record", split.record), key(Card, "For the card", split.gpu), key(Rest, "For game", split.guest)}};
+	         key(Commands, "For Record", split.record), key(Card, "Card, display", split.gpu), key(Rest, "For game", split.guest)}};
 }
 
 // "NVIDIA GeForce RTX 4080", "AMD Radeon RX 9070 XT (RADV NAVI48)", "AMD Ryzen 7 9700X": without the maker and the driver.

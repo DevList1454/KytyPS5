@@ -27,7 +27,7 @@ struct Split {
 	double shaders = 0;  // translating shaders and making pipelines
 	double readback = 0; // a readback's copy, a synchronous download
 	double record = 0;   // the recording worker
-	double gpu = 0;      // the GPU
+	double gpu = 0;      // the GPU, and an earlier picture to be shown
 	double guest = 0;    // the game's next work
 	[[nodiscard]] double Work() const {
 		const double rest = frame - shaders - readback - record - gpu - guest;
