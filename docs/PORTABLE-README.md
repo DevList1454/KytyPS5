@@ -209,10 +209,23 @@ frames with FSR 4 frame generation, and a driver update fixed both (issue #271; 
 `amd_fidelityfx_vk.dll` of the FidelityFX SDK 1.1.4 (FSR 3.1 frame generation) still works as well. With OptiScaler
 these files need a different setup: https://github.com/DevList1454/KytyPS5/blob/weave-base/docs/OPTISCALER.md
 "Overlay" (Off by default) shows the emulator's own panel at the top right of the game image: "Frame rate"
-the frames per second and a graph of the last frames' times (60 and 30 fps lines, hitches in red, the 1% low
-and the longest frame of the last 10 seconds); "Detailed" adds the render thread's time in each frame (orange),
-the graphics card (load, clock, temperature, power and video memory on NVIDIA cards), the processor's load
-with a bar for each core, and the memory in use. (The overlays seen in videos with temperatures and voltages
+the frames per second, the 1% low and the longest frame of the last 10 seconds ("Max"), and a graph of those
+seconds (60 and 30 fps lines, stutters in red). While an upscaler or frame generation runs, a line under the
+graph names it, with the heights it goes from and to and the game's own frame rate; the large number then
+counts the generated frames too, the rest only the game's own. "Detailed" adds:
+
+- **Where the frame goes:** the graphics card's load, and how long the emulator's GPU thread, its recording
+  thread and the weave's workers work in each frame. The GPU thread's bar also shows what it waits for: shaders
+  being compiled, readbacks (the game reading what the graphics card made), the recording thread, the graphics
+  card, and the game's next commands. The busiest part is named: it is what limits the frame rate.
+- **The last long frame:** the same split for the last stutter, and how much new video memory it asked for.
+- **Memory:** the video memory by use ("Reserved" is held by the emulator and free inside), and the PC's RAM by
+  the game, the emulator and all other programs.
+- **On the right:** each thread's load, the weave's work, shaders compiled while playing, data sent to and read
+  back from the graphics card, and the graphics card's and processor's clocks, temperature and power, with a bar
+  for each core. The card's sensors are read on AMD and NVIDIA cards; one the driver doesn't give is left out.
+
+(The overlays seen in videos with temperatures and voltages
 of every part come from separate tools such as MSI Afterburner's RivaTuner Statistics Server.) In the
 game, F8 switches the panel between Off, "Frame rate" and "Detailed", whatever the launcher started it with
 (also when started with `run.cmd`).
