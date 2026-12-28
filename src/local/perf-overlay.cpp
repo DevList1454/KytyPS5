@@ -181,6 +181,34 @@ uint64_t GameMemory() {
 	return std::min(granules << FreshMemory::GranuleBits, state->size);
 }
 
+// Other programs' part of the processor: all of its busy time less this process's, over the last 5 s of samples.
+class OtherPrograms {
+public:
+	// (In one unit of time each: the processors' time in all, what of it was busy, and this process's.)
+	float Note(uint64_t all, uint64_t busy, uint64_t own) {
+		m_samples[m_count % m_samples.size()] = {all, busy, own};
+		++m_count;
+		const auto&  first = m_samples[m_count <= m_samples.size() ? 0 : m_count % m_samples.size()];
+		const double time = static_cast<double>(all - first.all), used = static_cast<double>(busy - first.busy),
+		             ours = static_cast<double>(own - first.own);
+		return time > 0 ? static_cast<float>(std::clamp((used - ours) / time, 0.0, 1.0)) : 0.0f;
+	}
+	void Reset() { m_count = 0; }
+
+private:
+	struct Sample {
+		uint64_t all, busy, own;
+	};
+	std::array<Sample, 11> m_samples {};
+	size_t                 m_count = 0;
+};
+
+// The link's best while sampled.
+void KeepBestLink(Machine* machine, uint32_t (&best)[2]) {
+	if (machine->pcie_generation * machine->pcie_lanes > best[0] * best[1]) best[0] = machine->pcie_generation, best[1] = machine->pcie_lanes;
+	machine->pcie_generation = best[0], machine->pcie_lanes = best[1];
+}
+
 // A driver's library, loaded by name from where the system keeps it.
 struct Library {
 #if defined(_WIN32)
@@ -223,7 +251,8 @@ struct Nvml {
 	Rates   rates       = nullptr;
 	Value   temperature = nullptr, clock = nullptr;
 	Power   power       = nullptr;
-	void*   device      = nullptr;
+	Power   link_generation = nullptr, link_width = nullptr; // (not asked of an old driver that lacks them)
+	void*   device          = nullptr;
 
 	bool Open(const GpuId& gpu) {
 #if defined(_WIN32)
@@ -246,6 +275,8 @@ struct Nvml {
 		    !library.Load(rates, "nvmlDeviceGetUtilizationRates") || !library.Load(temperature, "nvmlDeviceGetTemperature") ||
 		    !library.Load(clock, "nvmlDeviceGetClockInfo") || !library.Load(power, "nvmlDeviceGetPowerUsage") || init() != 0)
 			return false;
+		(void)library.Load(link_generation, "nvmlDeviceGetCurrPcieLinkGeneration");
+		(void)library.Load(link_width, "nvmlDeviceGetCurrPcieLinkWidth");
 		// NVML's id of a GPU is the Vulkan device's UUID ("GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx").
 		char        wanted[48] {};
 		const auto& u = gpu.uuid;
@@ -276,6 +307,8 @@ struct Nvml {
 		if (temperature(device, TemperatureGpu, &value) == 0) machine->gpu_temperature = value;
 		if (clock(device, ClockGraphics, &value) == 0) machine->gpu_clock = value;
 		if (power(device, &value) == 0) machine->gpu_power = (value + 500) / 1000;
+		if (link_generation != nullptr && link_generation(device, &value) == 0) machine->pcie_generation = value;
+		if (link_width != nullptr && link_width(device, &value) == 0) machine->pcie_lanes = value;
 	}
 };
 
@@ -283,7 +316,7 @@ struct Nvml {
 
 // AMD's display library (the driver's atiadlxx.dll): the sensors of its performance log, by their numbers there.
 struct Adl {
-	enum Sensor { Clock = 1, TemperatureEdge = 8, Activity = 19, AsicPower = 23, BoardPower = 73 };
+	enum Sensor { Clock = 1, TemperatureEdge = 8, Activity = 19, AsicPower = 23, LinkSpeed = 40, LinkLanes = 41, BoardPower = 73 };
 	struct AdapterInfo {
 		int  size, index;
 		char udid[256];
@@ -345,6 +378,12 @@ struct Adl {
 		machine->gpu_clock       = value(Clock);
 		machine->gpu_temperature = value(TemperatureEdge);
 		machine->gpu_power       = log.sensors[BoardPower].supported != 0 ? value(BoardPower) : value(AsicPower);
+		// (The generation less one: 3 on a PCIe 4.0 x16 board that took 28.8 GB/s. It is the board's link; Windows' own
+		// property of the GPU has the one inside the card, between its bridge and its chip.)
+		if (log.sensors[LinkSpeed].supported != 0 && value(LinkSpeed) < 6 && value(LinkLanes) != 0) {
+			machine->pcie_generation = value(LinkSpeed) + 1;
+			machine->pcie_lanes      = value(LinkLanes);
+		}
 	}
 };
 
@@ -470,6 +509,26 @@ uint64_t EmulatorMemory(uint64_t game) {
 	return all - std::min(all, game);
 }
 
+// The memory modules by the firmware's table (SMBIOS, structure 17: one for each place a module can be in).
+void ReadModules(Machine* machine) {
+	constexpr DWORD      Smbios = 0x52534D42; // 'RSMB'
+	std::vector<uint8_t> table(GetSystemFirmwareTable(Smbios, 0, nullptr, 0));
+	if (table.size() < 8 || GetSystemFirmwareTable(Smbios, 0, table.data(), static_cast<DWORD>(table.size())) != table.size()) return;
+	const auto word = [&](size_t at) { return static_cast<uint32_t>(table[at] | table[at + 1] << 8u); };
+	for (size_t at = 8; at + 4 <= table.size();) {
+		const uint8_t type = table[at], length = table[at + 1];
+		if (type == 127 || length < 4 || at + length > table.size()) return;
+		if (type == 17 && length >= 0x22 && word(at + 0x0C) != 0) { // (its size: 0 is an empty place)
+			++machine->ram_modules;
+			machine->ram_speed = std::max(machine->ram_speed, word(at + 0x20) != 0 ? word(at + 0x20) : word(at + 0x15));
+			if (table[at + 0x0E] == 0x0B) machine->ram_soldered = true; // (a row of chips)
+		}
+		// (Its texts follow, up to two zeros.)
+		for (at += length; at + 1 < table.size() && (table[at] != 0 || table[at + 1] != 0);) ++at;
+		at += 2;
+	}
+}
+
 void Run(GpuId gpu) {
 	LocalPlatform::SetThreadName("Kyty.Overlay");
 	(void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -503,14 +562,22 @@ void Run(GpuId gpu) {
 	std::vector<WatchedThread>  game;
 	std::vector<ProcessorTimes> last(cpus), now(cpus);
 	uint64_t                    last_tsc = 0, samples = 0;
+	OtherPrograms               others;
+	uint32_t                    link[2] {};
+	Machine                     modules;
+	ReadModules(&modules);
 	// (first: no last sample to take differences from.)
 	for (bool first = true;; std::this_thread::sleep_for(std::chrono::milliseconds(500))) {
 		const uint32_t parts = kyty_local_overlay_sampling.load(std::memory_order_relaxed);
 		if (parts == 0 || Level() < 2) {
 			first = true;
+			others.Reset();
 			continue;
 		}
 		Machine machine;
+		machine.ram_modules  = modules.ram_modules;
+		machine.ram_speed    = modules.ram_speed;
+		machine.ram_soldered = modules.ram_soldered;
 		machine.gpu_name     = gpu.name;
 		machine.cpu_name     = cpu_name;
 		machine.core_class   = classes;
@@ -526,6 +593,7 @@ void Run(GpuId gpu) {
 		};
 		if (nvidia && (parts & 1u) != 0) timed("GPU", [&] { nvml.Sample(&machine); });
 		if (amd && (parts & 1u) != 0) timed("GPU", [&] { adl.Sample(&machine); });
+		KeepBestLink(&machine, link);
 		if (have_clocks && (parts & 2u) != 0) timed("clocks", [&] { clocks.Sample(cpus, &machine.core_clock); });
 		if ((parts & 4u) != 0)
 			timed("threads and memory", [&] {
@@ -541,7 +609,19 @@ void Run(GpuId gpu) {
 						if (total > 0) machine.core_load[i] = static_cast<float>(std::clamp(1.0 - idle / total, 0.0, 1.0));
 					}
 					last = now;
+					uint64_t all = 0, idle = 0;
+					for (const auto& times: now) {
+						all += static_cast<uint64_t>(times.kernel.QuadPart + times.user.QuadPart);
+						idle += static_cast<uint64_t>(times.idle.QuadPart);
+					}
+					FILETIME created, ended, kernel, user;
+					if (GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user) != 0) {
+						const auto time = [](const FILETIME& of) { return uint64_t {of.dwHighDateTime} << 32u | of.dwLowDateTime; };
+						machine.other_programs = others.Note(all, all - idle, time(kernel) + time(user));
+					}
 				}
+				SYSTEM_POWER_STATUS power {};
+				machine.on_battery = GetSystemPowerStatus(&power) != 0 && power.ACLineStatus == 0;
 				// (The search goes through every thread of the PC, about 14 ms: without one, again only every 10 s.)
 				if (present.handle == nullptr && samples % 20 == 0) present.handle = FindThread(L"Kyty.Present");
 				machine.present_thread = present.Load(ticks);
@@ -631,9 +711,19 @@ int64_t ReadNumber(const std::string& path) {
 	return value;
 }
 
-// The amdgpu driver's files of the GPU at that place on the bus: its load, and its sensors under hwmon.
+int64_t ReadHex(const std::string& path) {
+	unsigned long long read = 0;
+	int                found = 0;
+	if (FILE* file = std::fopen(path.c_str(), "re")) {
+		found = std::fscanf(file, "%llx", &read);
+		std::fclose(file);
+	}
+	return found == 1 ? static_cast<int64_t>(read) : -1;
+}
+
+// The amdgpu driver's files of the GPU at that place on the bus: its load, its sensors under hwmon and its link's.
 struct Sysfs {
-	std::string device, sensors;
+	std::string device, sensors, link;
 
 	bool Open(const GpuId& gpu) {
 		char path[96];
@@ -646,9 +736,21 @@ struct Sysfs {
 				if (std::strncmp(entry->d_name, "hwmon", 5) == 0) sensors = device + "hwmon/" + entry->d_name + "/";
 			closedir(folder);
 		}
+		// (The board's link: the topmost of the card's own bridges, above the chip, has it.)
+		link = device;
+		for (std::string above = device + "../"; ReadHex(above + "vendor") == 0x1002 && ReadHex(above + "class") >> 8 == 0x0604; above += "../")
+			link = above;
 		return true;
 	}
 	void Sample(Machine* machine) const {
+		// ("16.0 GT/s PCIe": 2.5, 5, 8, 16, 32 and 64 are generations 1 to 6.)
+		if (FILE* file = std::fopen((link + "current_link_speed").c_str(), "re")) {
+			double speed = 0;
+			if (std::fscanf(file, "%lf", &speed) == 1 && speed > 0)
+				machine->pcie_generation = speed < 4 ? 1 : speed < 7 ? 2 : speed < 12 ? 3 : speed < 24 ? 4 : speed < 48 ? 5 : 6;
+			std::fclose(file);
+		}
+		machine->pcie_lanes = static_cast<uint32_t>(std::max<int64_t>(ReadNumber(link + "current_link_width"), 0));
 		const auto value = [](int64_t read, int64_t unit) { return read > 0 ? static_cast<uint32_t>(read / unit) : 0u; };
 		const auto load  = ReadNumber(device + "gpu_busy_percent");
 		machine->gpu_valid = load >= 0;
@@ -660,6 +762,36 @@ struct Sysfs {
 		machine->gpu_power       = value(average > 0 ? average : ReadNumber(sensors + "power1_input"), 1'000'000);
 	}
 };
+
+// This process's CPU time in /proc/stat's ticks, all of its threads'.
+uint64_t OwnTicks() {
+	timespec   time {};
+	const auto ticks = static_cast<uint64_t>(std::max(sysconf(_SC_CLK_TCK), 1L));
+	if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time) != 0) return 0;
+	return static_cast<uint64_t>(time.tv_sec) * ticks + static_cast<uint64_t>(time.tv_nsec) * ticks / 1'000'000'000u;
+}
+
+// Whether a battery is being drained (a laptop off its charger).
+bool OnBattery() {
+	bool drained = false;
+	if (auto* folder = opendir("/sys/class/power_supply")) {
+		while (const auto* entry = readdir(folder)) {
+			if (entry->d_name[0] == '.') continue;
+			const auto text = [&](const char* name) {
+				char value[32] {};
+				if (FILE* file = std::fopen((std::string("/sys/class/power_supply/") + entry->d_name + name).c_str(), "re")) {
+					if (std::fgets(value, sizeof(value), file) == nullptr) value[0] = '\0';
+					std::fclose(file);
+				}
+				return std::string(value);
+			};
+			// (A controller's or a mouse's battery says so: its scope is "Device".)
+			drained |= text("/type").starts_with("Battery") && !text("/scope").starts_with("Device") && text("/status").starts_with("Discharging");
+		}
+		closedir(folder);
+	}
+	return drained;
+}
 
 // A thread's CPU time in seconds (-1: it ended).
 double TaskSeconds(uint64_t thread) {
@@ -692,12 +824,15 @@ void Run(GpuId gpu) {
 	std::vector<std::pair<uint64_t, double>> game; // (each of the game's threads and its CPU time at the last sample)
 	double                                   last_present = 0;
 	int64_t                                  last_ns      = 0;
+	OtherPrograms                            others;
 #endif
+	uint32_t link[2] {};
 	for (;; std::this_thread::sleep_for(std::chrono::milliseconds(500))) {
 		const auto parts = kyty_local_overlay_sampling.load(std::memory_order_relaxed);
 		if (parts == 0 || Level() < 2) {
 #if defined(__linux__)
 			last_ns = 0;
+			others.Reset();
 #endif
 			continue;
 		}
@@ -724,7 +859,11 @@ void Run(GpuId gpu) {
 				const auto idle      = std::min(total, now[i].idle - last[i].idle);
 				machine.core_load[i] = static_cast<float>(static_cast<double>(total - idle) / static_cast<double>(total));
 			}
-			last               = std::move(now);
+			uint64_t all = 0, idle = 0;
+			for (const auto& times: now) all += times.total, idle += times.idle;
+			machine.other_programs = others.Note(all, all - idle, OwnTicks());
+			machine.on_battery     = OnBattery();
+			last                   = std::move(now);
 			const auto load_of = [&](double before, double after) {
 				return seconds > 0 && before > 0 && after >= before ? static_cast<float>(std::min((after - before) / seconds, 1.0)) : 0.0f;
 			};
@@ -744,6 +883,7 @@ void Run(GpuId gpu) {
 		}
 		if ((parts & 2u) != 0) machine.core_clock = ReadCpuClocks();
 #endif
+		KeepBestLink(&machine, link);
 		Publish(std::move(machine));
 	}
 }

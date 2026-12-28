@@ -417,6 +417,16 @@ int64_t VideoMemoryOf(const GraphicContext& graphics, VmaAllocation allocation) 
 	           : 0;
 }
 
+int64_t TallyImage(const GraphicContext& graphics, VmaAllocation allocation, int sign) {
+	const int64_t video = VideoMemoryOf(graphics, allocation);
+	OverlayTally::g_image_bytes.fetch_add(sign * video, std::memory_order_relaxed);
+	if (video != 0) return video;
+	VmaAllocationInfo info {};
+	vmaGetAllocationInfo(graphics.allocator, allocation, &info);
+	OverlayTally::g_images_outside.fetch_add(sign * static_cast<int64_t>(info.size), std::memory_order_relaxed);
+	return 0;
+}
+
 // (Functions, not lambdas: one more would renumber this file's others, and tools/pgo's profile knows them by number.)
 static uint64_t TallyNow(const std::atomic<int64_t>& bytes) {
 	return static_cast<uint64_t>(std::max<int64_t>(bytes.load(std::memory_order_relaxed), 0));
@@ -431,9 +441,12 @@ VideoMemory ReadVideoMemory(const GraphicContext& graphics) {
 	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
 	vmaGetHeapBudgets(graphics.allocator, budgets);
 	const auto& memory = graphics.physical_device_memory_properties;
-	uint64_t    blocks = 0, allocated = 0;
+	uint64_t    blocks = 0, allocated = 0, outside = 0;
 	for (uint32_t heap = 0; heap < memory.memoryHeapCount; ++heap) {
-		if (!(memory.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) continue;
+		if (!(memory.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) {
+			outside += budgets[heap].statistics.blockBytes;
+			continue;
+		}
 		video.used += budgets[heap].usage;
 		video.budget += budgets[heap].budget;
 		blocks += budgets[heap].statistics.blockBytes;
@@ -447,6 +460,14 @@ VideoMemory ReadVideoMemory(const GraphicContext& graphics) {
 	video.other    = Rest(allocated, video.textures + video.buffers);
 	video.reserved = Rest(blocks, allocated);
 	video.driver   = Rest(video.used, blocks);
+	// The images made outside video memory. Where Windows says how much of the PC's memory the GPU uses, only what of that
+	// the allocator's other memory there (staging, readbacks) doesn't explain: NVIDIA's driver places such images in video
+	// memory while there is room. And what Windows moved out of video memory: more held there than it counts.
+	const uint64_t images = TallyNow(OverlayTally::g_images_outside);
+	uint64_t       shared = 0;
+	video.in_ram          = LocalPlatform::QuerySharedGpuMemory(&shared)
+	                            ? std::min(images, Rest(shared, Rest(outside, images))) + std::min(Rest(blocks, video.used), shared)
+	                            : images;
 	return video;
 }
 
@@ -631,7 +652,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 			image.allocation = it->allocation;
 			g_image_pool_bytes -= it->bytes;
 			g_image_pool.erase(it);
-			OverlayTally::g_image_bytes.fetch_add(VideoMemoryOf(*this, image.allocation), std::memory_order_relaxed);
+			TallyImage(*this, image.allocation, 1);
 			image.format     = image_info.format;
 			image.image_type = image_info.imageType;
 			image.extent     = image_info.extent;
@@ -724,9 +745,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		}
 	}
 
-	const int64_t made = VideoMemoryOf(*this, image.allocation);
-	OverlayTally::g_image_bytes.fetch_add(made, std::memory_order_relaxed);
-	OverlayTally::g_made_bytes.fetch_add(static_cast<uint64_t>(made), std::memory_order_relaxed);
+	OverlayTally::g_made_bytes.fetch_add(static_cast<uint64_t>(TallyImage(*this, image.allocation, 1)), std::memory_order_relaxed);
 	if (host_preferred) NoteHostPreferredTexture(image.allocation, host_at);
 	image.format     = image_info.format;
 	image.image_type = image_info.imageType;
@@ -778,7 +797,7 @@ void GraphicContext::FreeAheadImages() {
 void GraphicContext::DeleteImage(VulkanImage& image) {
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(allocator == nullptr || image.image == nullptr || image.allocation == nullptr);
-	OverlayTally::g_image_bytes.fetch_sub(VideoMemoryOf(*this, image.allocation), std::memory_order_relaxed);
+	TallyImage(*this, image.allocation, -1);
 
 	if (kyty_local_image_pool_mode.load(std::memory_order_relaxed) != 0) {
 		VmaAllocationInfo allocation_info {};

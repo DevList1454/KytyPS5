@@ -20,6 +20,18 @@ inline std::atomic<uint64_t> g_worker_draws {0};
 inline std::atomic<int64_t>  g_image_bytes {0};
 inline std::atomic<int64_t>  g_buffer_bytes {0};
 inline std::atomic<uint64_t> g_made_bytes {0};
+// Bytes of the images alive that were made in a memory type outside video memory (which the driver may still place there).
+inline std::atomic<int64_t>  g_images_outside {0};
+
+// The longest of the game's small file reads since the panel last asked (exchanged to 0 by it), in microseconds: up to
+// 1 MiB, since a larger one's time is its size's.
+constexpr uint64_t           SmallRead = uint64_t {1} << 20u;
+inline std::atomic<uint32_t> g_slowest_read_us {0};
+inline void NoteFileRead(uint64_t bytes, int64_t ns) {
+	const auto us      = static_cast<uint32_t>(ns / 1000);
+	uint32_t   slowest = g_slowest_read_us.load(std::memory_order_relaxed);
+	while (bytes <= SmallRead && us > slowest && !g_slowest_read_us.compare_exchange_weak(slowest, us, std::memory_order_relaxed)) {}
+}
 
 // (One writer: the recording worker.)
 inline void NoteRecordWait(uint64_t since) {

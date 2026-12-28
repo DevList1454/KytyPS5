@@ -10,7 +10,6 @@
 #include "kernel/memory.h"
 #include "live-counters.h"
 #include "live-trace.h"
-#include "overlay-tally.h"
 #include "speculation-state.h"
 
 #include <vulkan/vulkan_format_traits.hpp>
@@ -1215,7 +1214,7 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 	backing.state      = made.state;
 	backing.image      = std::exchange(made.image, nullptr);
 	backing.allocation = std::exchange(made.allocation, nullptr);
-	OverlayTally::g_image_bytes.fetch_add(VideoMemoryOf(graphics, backing.allocation), std::memory_order_relaxed);
+	TallyImage(graphics, backing.allocation, 1);
 }
 
 void Image::PrepareReuse(const ImageInfo& image_info) {

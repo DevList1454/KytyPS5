@@ -16,6 +16,7 @@
 #include "loader/systemContent.h"
 #include "file-offload.h"
 #include "local-platform.h"
+#include "overlay-tally.h"
 #include "scene-tags.h"
 #include "slow-log.h"
 
@@ -1602,6 +1603,11 @@ static int ReadHostFileToGuest(const std::string& host_path, uint64_t file_offse
 	using Clock = std::chrono::steady_clock;
 	const auto start = Clock::now();
 	Clock::duration opening {}, reading {}, copying {};
+	const struct Noted {
+		uint64_t          size;
+		Clock::time_point start;
+		~Noted() { OverlayTally::NoteFileRead(size, std::chrono::nanoseconds(Clock::now() - start).count()); }
+	} noted {size, start};
 	// (The thread's run time over the read, in TSC ticks: far under the wall time is waiting, for the disk or a CPU.)
 	const uint64_t cycles = LocalPlatform::CurrentThreadCycles();
 	SlowLog::Scope slow([&](double ms) {

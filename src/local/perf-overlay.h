@@ -97,6 +97,16 @@ struct Machine {
 	// Memory: the machine's in use and in all; the game's (what it has written so far: an upper bound of what is
 	// resident) and the emulator's own.
 	uint64_t ram_used = 0, ram_total = 0, ram_game = 0, ram_emulator = 0;
+	// Other programs' part of the whole processor over the last 5 s (0..1).
+	float other_programs = 0;
+	// The GPU's link to the board as its driver tells it (its best while sampled: some rest at a lower speed): PCIe
+	// generation and lanes; 0: unknown.
+	uint32_t pcie_generation = 0, pcie_lanes = 0;
+	// The memory modules and what they run at (million transfers a second); soldered chips are no modules. 0: unknown
+	// (Linux: its table is the administrator's).
+	uint32_t ram_modules = 0, ram_speed = 0;
+	bool     ram_soldered = false;
+	bool     on_battery   = false;
 };
 // Which GPU the figures are of: its Vulkan device UUID (NVML) and PCI address (ADL, sysfs; bus 0 and slot 0: unknown).
 struct GpuId {

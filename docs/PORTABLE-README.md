@@ -221,11 +221,19 @@ counts the generated frames too, the rest only the game's own. "Detailed" adds:
   the display, or for the game. The busiest part is named: it is what limits the frame rate.
 - **The last long frame:** the same split for the last stutter, and how much new video memory it asked for. One from
   before "Detailed" was switched on shows its work as one part.
-- **Memory:** the video memory by use ("Reserved" is held by the emulator and free inside), and the PC's RAM by
-  the game, the emulator and all other programs.
-- **On the right:** each thread's load, the weave's work, shaders compiled while playing, data sent to and read
-  back from the graphics card, and the graphics card's and processor's clocks, temperature and power, with a bar
-  for each core. The card's sensors are read on AMD and NVIDIA cards; one the driver doesn't give is left out.
+- **Memory:** the video memory by use ("Reserved" is held by the emulator and free inside; "In RAM" did not fit on the
+  graphics card, which then reads it slowly from the PC's memory), and the PC's RAM by the game, the emulator and all
+  other programs.
+- **On the right:** each thread's load and what all other programs together take of the processor; the weave's work;
+  data sent to and read back from the graphics card; shaders compiled while playing and the game's slowest small file
+  read of the last 30 seconds (a hard disk or an antivirus scan shows here); the graphics card's and processor's clocks,
+  temperature and power, the card's PCIe link, the memory modules and their speed, and a bar for each core. The card's
+  sensors and link are read on AMD and NVIDIA cards; one the driver doesn't give is left out, and on Linux the memory
+  modules aren't known.
+- **The last line, at the bottom right,** names what most likely slows the PC, in gold: safe GPU mode, full video memory,
+  nearly full RAM, running on battery, other programs taking a fifth of the processor or more, a slow slot for the
+  graphics card, a single memory module, or the weave being off. "Nothing stands out" means none of these, not that the
+  PC is fast enough. A picture of this panel is a good thing to add to a report of low performance.
 
 (The overlays seen in videos with temperatures and voltages
 of every part come from separate tools such as MSI Afterburner's RivaTuner Statistics Server.) In the

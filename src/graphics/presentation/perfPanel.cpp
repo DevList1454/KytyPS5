@@ -191,11 +191,6 @@ public:
 		const float stop = note.empty() ? x1 : x1 - Put(m_fonts.regular, Em, Label, x1, y + LineAscent, note, true) - 6.0f;
 		if (stop - end > 22.0f) Across(end + 8.0f, stop, y + 10.0f, Hairline);
 	}
-	void Row(float x0, float x1, float y, const std::string& label, const std::string& number, const std::string& unit = {}) {
-		Put(m_fonts.regular, Em, Label, x0, y + LineAscent, label);
-		ValueAt(x1, y + LineAscent, number, unit);
-	}
-
 	static constexpr float GraphTopMs = 50.0f;
 	// The frame times: a line over a fading fill, stutters red; dotted lines at 60 and 30 fps, named at their left end
 	// ("60 fps") or outside at the right ("60").
@@ -387,7 +382,13 @@ std::string ShortName(std::string name) {
 	if (const auto at = name.find(" ("); at != std::string::npos) name.erase(at);
 	for (const std::string_view maker: {"NVIDIA ", "GeForce ", "AMD ", "Radeon ", "Intel ", "Core "})
 		if (name.starts_with(maker)) name.erase(0, maker.size());
+	if (name.ends_with(" GPU")) name.erase(name.size() - 4); // ("RTX 3070 Laptop GPU")
 	return name;
+}
+
+// Enough of what the GPU needs lies in the PC's memory to be felt. (A few images may on any PC.)
+bool VideoIsShort(const VideoMemory& video) {
+	return video.in_ram >= uint64_t {256} << 20u;
 }
 
 ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVec2 corner, float unit) {
@@ -487,7 +488,7 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 	                       {Hatched, of(video.reserved)}};
 	const Key   on_card_keys[] {{Mem1, gb("Textures", of(video.textures))}, {Mem2, gb("Buffers", of(video.buffers))},
 	                            {Mem3, gb("Other", of(video.other))},       {Mem4, gb("Driver", of(video.driver))},
-	                            {Hatched, gb("Reserved", of(video.reserved))}};
+	                            {Hatched, gb("Reserved", of(video.reserved))}, {VideoIsShort(video) ? Gold : Empty, gb("In RAM", of(video.in_ram))}};
 	memory(573.0f, "Video memory", on_card, of(video.used), of(video.budget));
 	p.Keys(L0, 596.0f, on_card_keys);
 	const double game = std::min(of(machine.ram_game), of(machine.ram_used));
@@ -513,7 +514,8 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 	             {data.weave_workers != 0 ? Text("Weave, %u", data.weave_workers) : "Weave", data.weave_load, data.weave_workers != 0},
 	             {"Upload", data.upload_load, true},
 	             {"Present", machine.present_thread, machine.valid},
-	             {"Game, busiest", machine.game_thread, machine.valid}};
+	             {"Game, busiest", machine.game_thread, machine.valid},
+	             {"Other programs", machine.other_programs, machine.valid}}; // (of the whole processor)
 	for (const auto& thread: threads) {
 		p.Put(fonts.regular, Em, Label, R0, y + LineAscent, thread.name);
 		constexpr float M0 = R0 + 98.0f, M1 = R1 - 40.0f;
@@ -522,48 +524,51 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 		p.ValueAt(R1, y + LineAscent, thread.known ? Text("%.0f", thread.load * 100.0) : "-", thread.known ? "%" : "");
 		y += Line;
 	}
-	const auto row = [&](const std::string& name, const std::string& number, const std::string& unit_text = {}) {
-		p.Row(R0, R1, y, name, number, unit_text);
+	// (A name that would meet its figure loses its last words: "RTX 4080 SUPER Laptop".)
+	const auto pieces = [&](std::string name, std::span<const Painter::Piece> of) {
+		const float room = R1 - R0 - p.Values(R1, y + LineAscent, of) - 6.0f;
+		for (size_t at; p.Width(fonts.regular, Em, name) > room && (at = name.rfind(' ')) != std::string::npos;) name.erase(at);
+		p.Put(fonts.regular, Em, Label, R0, y + LineAscent, name);
 		y += Line;
+	};
+	const auto row = [&](const std::string& name, const std::string& number, const std::string& unit_text = {}) {
+		const Painter::Piece one[] {{number, unit_text}};
+		pieces(name, one);
 	};
 	const auto title = [&](float top, const char* name) {
 		y = top;
 		p.Title(R0, R1, y, name);
 		y += Line + TitleGap;
 	};
-	title(216.0f, "Weave, per frame");
+	title(226.0f, "Weave, per frame");
 	const double draws = data.draws_workers + data.draws_own;
 	if (data.weave_workers != 0) {
 		row("Parcels opened", Text("%.0f of %.0f", data.parcels_opened, data.parcels));
 		row("Late, refused", PerFrame(data.parcels_late) + ", " + PerFrame(data.parcels_refused));
-		p.Put(fonts.regular, Em, Label, R0, y + LineAscent, "Worker draws");
 		const Painter::Piece share[] {{Count(data.draws_workers) + Text(" (%.0f", draws > 0 ? data.draws_workers / draws * 100.0 : 0.0), "%"},
 		                              {")", ""}};
-		p.Values(R1, y + LineAscent, share);
-		y += Line;
+		pieces("Worker draws", share);
 	} else {
 		row("Parcels opened", "off");
 		row("Late, refused", "-");
 		row("Worker draws", "-");
 	}
-	row("GPU thread draws", Count(data.draws_own));
-	title(349.0f, "Shaders");
-	row("Compiled in play", Count(static_cast<double>(data.compiles)));
-	row("Time lost to them", data.compile_ms < 1000 ? Count(data.compile_ms) : Text("%.1f", data.compile_ms / 1000), data.compile_ms < 1000 ? " ms" : " s");
-	title(439.0f, "Traffic, per frame");
+	title(326.0f, "Traffic, per frame");
 	const double uploaded = data.upload_bytes / (1024.0 * 1024.0);
 	row("Uploaded", uploaded < 100 ? Text("%.1f", uploaded) : Count(uploaded), " MB");
 	row("Read back", PerFrame(data.readbacks));
 	row("Page faults", PerFrame(data.page_faults));
 	row("Presented, replaced", Count(data.presented) + ", " + Count(data.replaced), " /s");
-	title(572.0f, "Machine");
+	title(447.0f, "Stalls");
+	const auto [compiled, compiled_unit] = Time(data.compile_ms, false);
+	row("Shaders in play", Count(static_cast<double>(data.compiles)) + ", " + compiled, compiled_unit);
+	const auto [read, read_unit] = Time(data.slowest_read_ms, false);
+	row("Slowest file read", read, read_unit);
+	title(526.0f, "Machine");
 	row(ShortName(machine.gpu_name), machine.gpu_clock != 0 ? Count(machine.gpu_clock) : "-", machine.gpu_clock != 0 ? " MHz" : "");
-	if (machine.gpu_temperature != 0 || machine.gpu_power != 0) {
-		const Painter::Piece heat[] {{machine.gpu_temperature != 0 ? Text("%u", machine.gpu_temperature) : "-", "\xC2\xB0" "C"},
-		                             {machine.gpu_power != 0 ? Text(", %u", machine.gpu_power) : ", -", " W"}};
-		p.Values(R1, y + LineAscent, heat);
-	}
-	y += Line;
+	const Painter::Piece heat[] {{machine.gpu_temperature != 0 ? Text("%u", machine.gpu_temperature) : "-", machine.gpu_temperature != 0 ? "\xC2\xB0" "C" : ""},
+	                             {machine.gpu_power != 0 ? Text(", %u", machine.gpu_power) : "", machine.gpu_power != 0 ? " W" : ""}};
+	pieces(machine.pcie_lanes != 0 ? Text("PCIe %u.0 x%u", machine.pcie_generation, machine.pcie_lanes) : "", heat);
 	// (A hybrid processor: its performance cores' clock.)
 	double     clock = 0;
 	uint32_t   clocked = 0;
@@ -572,8 +577,14 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 		if (machine.core_clock[i] != 0 && (i >= machine.core_class.size() || machine.core_class[i] == top_class))
 			clock += machine.core_clock[i], ++clocked;
 	row(ShortName(machine.cpu_name), clocked != 0 ? Text("%.1f", clock / clocked / 1000.0) : "-", clocked != 0 ? " GHz" : "");
+	row(machine.ram_soldered || machine.ram_modules == 0 ? "RAM" : Text(machine.ram_modules == 1 ? "RAM, %u stick" : "RAM, %u sticks", machine.ram_modules),
+	    machine.ram_speed != 0 ? Count(machine.ram_speed) : "-", machine.ram_speed != 0 ? " MT/s" : "");
+	const auto stands_out = StandsOut(data);
+	// (Nothing is said before the first look at the machine.)
+	if (machine.valid || !stands_out.empty())
+		p.Put(fonts.semibold, Em, stands_out.empty() ? Label : Gold, R0, 667.0f + LineAscent, stands_out.empty() ? "Nothing stands out" : stands_out);
 	if (const auto cores = static_cast<float>(machine.core_load.size()); cores > 0) {
-		constexpr float CoresTop = 664.0f, CoresHeight = 26.0f;
+		constexpr float CoresTop = 640.0f, CoresHeight = 18.0f;
 		const float     gap  = cores <= 32 ? 2.0f : 1.0f;
 		const float     each = (R1 - R0 - gap * (cores - 1.0f)) / cores;
 		for (size_t i = 0; i < machine.core_load.size(); ++i) {
@@ -604,6 +615,21 @@ std::string Version() {
 	const std::string tag = KYTY_RELEASE_TAG, described = KYTY_GIT_VERSION;
 	if (!tag.empty()) return tag;
 	return described.starts_with('v') && described.find('-') == std::string::npos ? described : KYTY_GIT_HASH;
+}
+
+std::string StandsOut(const Data& data) {
+	const auto& machine = data.machine;
+	if (data.safe_gpu_mode) return "Safe GPU mode is on"; // (about 37 % slower)
+	if (VideoIsShort(data.video)) return "Video memory is full";
+	if (machine.ram_total != 0 && machine.ram_total - std::min(machine.ram_total, machine.ram_used) < uint64_t {1} << 30u) return "RAM is nearly full";
+	if (machine.on_battery) return "Running on battery";
+	if (machine.other_programs >= 0.2f) return Text("Other programs use %.0f%%", static_cast<double>(machine.other_programs) * 100.0);
+	// (Less than PCIe 3.0 x8: 8 GB/s. Judged while the card works, since some rest at a lower speed.)
+	if (machine.pcie_lanes != 0 && machine.gpu_load >= 50 && machine.pcie_lanes << machine.pcie_generation < 8u << 3u)
+		return Text("Slow slot: PCIe %u.0 x%u", machine.pcie_generation, machine.pcie_lanes);
+	if (machine.ram_modules == 1 && !machine.ram_soldered) return "Only one RAM stick";
+	if (machine.valid && data.weave_workers == 0 && !data.mode4) return "The weave is off";
+	return {};
 }
 
 size_t GraphSlots(bool detailed) {

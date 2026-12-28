@@ -9,6 +9,7 @@
 #include "gpu_blit_shaders/present_hdr_tonemap_spv.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/render.h"
+#include "graphics/host_gpu/renderer/demonsSouls.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/videoMemory.h"
 #include "graphics/host_gpu/vulkanCommon.h"
@@ -517,6 +518,8 @@ struct Presenter::Impl {
 		uint64_t parcels = 0, opened = 0, late = 0, refused = 0, draws = 0, worker_draws = 0;
 		uint64_t upload_bytes = 0, readbacks = 0, faults = 0, presents = 0, replaced = 0;
 	} panel_totals;
+	std::array<uint32_t, 30> slowest_reads {}; // (microseconds)
+	size_t                   slowest_next = 0;
 	static PanelTotals ReadPanelTotals() {
 		using C          = LiveCounters::Id;
 		const auto total = [](auto... ids) { return (LiveCounters::Value(ids) + ...); };
@@ -549,6 +552,13 @@ struct Presenter::Impl {
 		p.long_frame    = PerfOverlay::LastLongFrame();
 		p.video         = ReadVideoMemory(window.graphic_ctx);
 		p.weave_workers = Weave::Enabled() ? Weave::Workers() : 0;
+		p.mode4         = kyty_local_speculate_mode.load(std::memory_order_relaxed) != 0;
+		p.safe_gpu_mode = DemonsSouls::IsSupportedGame() && !DemonsSouls::ComputeChains();
+		// (The slowest read of each second, 30 of them. The first look has all since the last: not counted.)
+		const auto slowest = OverlayTally::g_slowest_read_us.exchange(0, std::memory_order_relaxed);
+		if (last.tsc == 0) slowest_reads.fill(0);
+		else slowest_reads[slowest_next++ % slowest_reads.size()] = slowest;
+		p.slowest_read_ms = *std::max_element(slowest_reads.begin(), slowest_reads.end()) / 1000.0;
 		const auto made = renderer.GetPipelineCache().GetPlayCompiles();
 		p.compiles      = made.count;
 		p.compile_ms    = static_cast<double>(made.us) / 1000.0;

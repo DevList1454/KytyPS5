@@ -50,11 +50,18 @@ struct Data {
 	double                 presented = 0, replaced = 0;                                            // a second
 	uint64_t               compiles = 0; // pipelines made in play, and the time they took
 	double                 compile_ms = 0;
+	double                 slowest_read_ms = 0; // of the game's small file reads in the last 30 s
+	bool                   safe_gpu_mode = false; // KYTY_COMPUTE_CHAIN=0
+	bool                   mode4         = false; // KYTY_SPECULATE=4, in the weave's place
 };
 
 // The graph's length, and its steps for each panel (PerfOverlay::Graph).
 constexpr double     GraphSeconds = 10.0;
 [[nodiscard]] size_t GraphSlots(bool detailed);
+
+// What most likely slows this PC, of what the panel knows (the first that applies, the costliest first); empty: nothing
+// stands out.
+[[nodiscard]] std::string StandsOut(const Data& data);
 
 // Draws the panel with its top right corner at `corner`; `unit`: a 1080th of the picture's height. Returns its size.
 ImVec2 Draw(ImDrawList& list, const Fonts& fonts, const Data& data, ImVec2 corner, float unit);
