@@ -214,11 +214,13 @@ seconds (60 and 30 fps lines, stutters in red). While an upscaler or frame gener
 graph names it, with the heights it goes from and to and the game's own frame rate; the large number then
 counts the generated frames too, the rest only the game's own. "Detailed" adds:
 
-- **Where the frame goes:** the graphics card's load, and how long the emulator's GPU thread, its recording
-  thread and the weave's workers work in each frame. The GPU thread's bar also shows what it waits for: shaders
-  being compiled, readbacks (the game reading what the graphics card made), the recording thread, the graphics
-  card or the display (an earlier picture not shown yet), and the game's next commands. The busiest part is named: it is what limits the frame rate.
-- **The last long frame:** the same split for the last stutter, and how much new video memory it asked for.
+- **Where the frame goes:** how long the graphics card, the emulator's GPU thread, its recording thread and the weave's
+  workers are busy in each frame. The GPU thread's time is split into the game's compute work, putting the workers'
+  draws in place ("Weaving"), draws it makes itself, reading the game's commands, requests the game waits for, keeping
+  the game's memory and the card's in step ("Memory"), shaders being compiled, and waiting: for the graphics card or
+  the display, or for the game. The busiest part is named: it is what limits the frame rate.
+- **The last long frame:** the same split for the last stutter, and how much new video memory it asked for. One from
+  before "Detailed" was switched on shows its work as one part.
 - **Memory:** the video memory by use ("Reserved" is held by the emulator and free inside), and the PC's RAM by
   the game, the emulator and all other programs.
 - **On the right:** each thread's load, the weave's work, shaders compiled while playing, data sent to and read

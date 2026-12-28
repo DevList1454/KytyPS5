@@ -13,6 +13,7 @@
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace Libs::Graphics::PerfPanel {
 
@@ -29,8 +30,11 @@ constexpr ImU32 White = IM_COL32(255, 255, 255, 255), Value = IM_COL32(240, 240,
 constexpr ImU32 Blue = IM_COL32(90, 169, 255, 255), Red = IM_COL32(255, 107, 107, 255), Meter = IM_COL32(76, 155, 245, 255);
 constexpr ImU32 Hairline = IM_COL32(255, 255, 255, 28), Track = IM_COL32(255, 255, 255, 26), Empty = IM_COL32(255, 255, 255, 20);
 // What the render thread did, and what waits (Rest: for the game, or idle).
-constexpr ImU32 Work = IM_COL32(169, 185, 201, 255), Shaders = IM_COL32(152, 135, 239, 255), Readbacks = IM_COL32(221, 85, 144, 255),
-                Commands = IM_COL32(196, 140, 28, 255), Card = IM_COL32(18, 163, 180, 255), Rest = IM_COL32(255, 255, 255, 61);
+constexpr ImU32 Work = IM_COL32(169, 185, 201, 255), Rest = IM_COL32(255, 255, 255, 61);
+// The GPU thread's kinds of work, and its waits (greys): told apart by eyes that miss a color too, each beside the next.
+constexpr ImU32 KindCompute = IM_COL32(61, 143, 240, 255), KindWeaving = IM_COL32(232, 112, 58, 255), KindDraws = IM_COL32(18, 163, 180, 255),
+                KindCommands = IM_COL32(196, 140, 28, 255), KindMemory = IM_COL32(79, 174, 58, 255), KindRequests = IM_COL32(221, 85, 144, 255),
+                KindShaders = IM_COL32(152, 135, 239, 255), WaitCard = IM_COL32(139, 149, 158, 255);
 // Memory, light to dark.
 constexpr ImU32 Mem1 = IM_COL32(211, 222, 232, 255), Mem2 = IM_COL32(157, 178, 198, 255), Mem3 = IM_COL32(111, 135, 157, 255),
                 Mem4 = IM_COL32(80, 101, 120, 255);
@@ -340,17 +344,42 @@ std::string Ago(double seconds) {
 	return seconds < 60 ? Text("%.0f s", seconds) : seconds < 3600 ? Text("%.0f min", seconds / 60) : Text("%.0f h", seconds / 3600);
 }
 
-// The render thread's part of a frame as a bar's parts and their keys.
-std::array<Part, 6> SplitParts(const PerfOverlay::Split& split) {
-	return {{{Work, split.Work()}, {Shaders, split.shaders}, {Readbacks, split.readback}, {Commands, split.record}, {Card, split.gpu},
-	         {Rest, split.guest}}};
-}
-std::array<Key, 6> SplitKeys(const PerfOverlay::Split& split, bool known, const char* format) {
-	const auto key = [&](ImU32 color, const char* name, double ms) {
-		return Key {color, std::string(name) + " " + (known ? Text(format, ms) : std::string("-"))};
+// The GPU thread's part of a frame as a bar's parts and their keys, in one order. Its work by kind where that was sampled
+// (Split::by_kind). Where not: one part, "Working" (a long frame from before the panel was on), or with `soon` the kinds
+// without figures (the mean frame, in the moment the panel comes on). Uploads and the protection of the game's pages are
+// one kind here ("Memory": the game's memory kept in step with the card's), command buffers handed over with the commands.
+struct SplitView {
+	std::vector<Part> parts;
+	std::vector<Key>  keys;
+};
+SplitView ViewOf(const PerfOverlay::Split& split, bool known, bool soon, const char* format) {
+	SplitView  view;
+	const auto add = [&](ImU32 color, const char* name, double ms, bool sampled = true) {
+		view.parts.push_back({color, ms});
+		view.keys.push_back({color, std::string(name) + " " + (known && sampled ? Text(format, ms) : std::string("-"))});
 	};
-	return {{key(Work, "Working", split.Work()), key(Shaders, "Shaders", split.shaders), key(Readbacks, "Readbacks", split.readback),
-	         key(Commands, "For Record", split.record), key(Card, "Card, display", split.gpu), key(Rest, "For game", split.guest)}};
+	const double card = split.gpu + split.readback + split.record;
+	if (known && !split.by_kind && !soon) {
+		add(Work, "Working", split.Work());
+		add(WaitCard, "Card, display", card);
+		add(Rest, "For game", split.guest);
+		add(KindShaders, "Shaders", split.shaders);
+		return view;
+	}
+	namespace W      = GpuThreadWork;
+	const auto& work = split.work;
+	const bool  kind = split.by_kind;
+	if (!kind) view.parts.push_back({Work, split.Work()});
+	add(KindCompute, "Compute", work[W::Compute], kind);
+	add(KindWeaving, "Weaving", work[W::Weaving], kind);
+	add(KindDraws, "Own draws", work[W::Draws], kind);
+	add(KindCommands, "Commands", work[W::Commands] + work[W::Submits], kind);
+	add(KindRequests, "Game requests", work[W::Requests], kind);
+	add(KindMemory, "Memory", work[W::Uploads] + work[W::Pages], kind);
+	add(KindShaders, "Shaders", split.shaders);
+	add(WaitCard, "Card, display", card);
+	add(Rest, "For game", split.guest);
+	return view;
 }
 
 // "NVIDIA GeForce RTX 4080", "AMD Radeon RX 9070 XT (RADV NAVI48)", "AMD Ryzen 7 9700X": without the maker and the driver.
@@ -362,7 +391,7 @@ std::string ShortName(std::string name) {
 }
 
 ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVec2 corner, float unit) {
-	constexpr float Width = 610.0f, Height = 662.0f, PadX = 18.0f, PadY = 14.0f;
+	constexpr float Width = 610.0f, Height = 704.0f, PadX = 18.0f, PadY = 14.0f;
 	constexpr float L0 = PadX, L1 = PadX + 362.0f, R0 = L1 + 28.0f, R1 = Width - PadX;
 	constexpr float TitleGap = 5.0f;
 	const auto&     frame    = data.summary.split;
@@ -414,19 +443,21 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 		p.ValueAt(L1, y + LineAscent, number, unit_text);
 		y += Line + 2.0f;
 	};
-	const auto  parts = SplitParts(frame);
-	const Part  card[] {{Work, machine.gpu_valid ? static_cast<double>(machine.gpu_load) : 0.0}};
+	const auto  render = ViewOf(frame, known, true, "%.1f");
+	// (The card's time in a frame: the driver's load of it, of the frame's length.)
+	const double card_load = machine.gpu_valid ? machine.gpu_load / 100.0 : 0.0;
+	const Part   card[] {{Work, card_load}, {Rest, machine.gpu_valid ? 1.0 - card_load : 0.0}};
 	const Part  record[] {{Work, data.record_load}, {Rest, 1.0 - data.record_load}};
 	const Part  weave[] {{Work, data.weave_load}, {Rest, 1.0 - data.weave_load}};
-	stage("Graphics card", card, 100.0, machine.gpu_valid ? Text("%u", machine.gpu_load) : "-", machine.gpu_valid ? "%" : "");
-	stage("GPU thread", parts, frame.frame, Text("%.1f", frame.Work() + frame.shaders), " ms");
+	stage("Graphics card", card, 1.0, machine.gpu_valid ? Text("%.1f", card_load * frame.frame) : "-", machine.gpu_valid ? " ms" : "");
+	stage("GPU thread", render.parts, frame.frame, Text("%.1f", frame.Work() + frame.shaders), " ms");
 	stage("Record", record, 1.0, Text("%.1f", data.record_load * frame.frame), " ms");
 	if (data.weave_workers != 0) stage("Weave workers", weave, 1.0, Text("%.1f", data.weave_load * frame.frame), " ms");
 	else stage("Weave workers", {}, 1.0, "off", "");
-	p.Keys(L0, y + 2.0f, SplitKeys(frame, known, "%.1f"));
+	p.Keys(L0, y + 2.0f, render.keys);
 
 	// The last long frame, by the same parts.
-	y               = 407.0f;
+	y               = 428.0f;
 	const auto& bad = data.long_frame;
 	if (bad.valid) {
 		const auto made = static_cast<double>(bad.made_bytes) / (1024.0 * 1024.0);
@@ -435,11 +466,12 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 	} else {
 		p.Title(L0, L1, y, "No long frame yet");
 	}
-	p.Bar(L0, L1, y + Line + TitleGap, SplitParts(bad.split), bad.split.frame);
-	p.Keys(L0, y + 41.5f, SplitKeys(bad.split, bad.valid, "%.0f"));
+	const auto longest = ViewOf(bad.split, bad.valid, false, "%.0f");
+	p.Bar(L0, L1, y + Line + TitleGap, longest.parts, bad.split.frame);
+	p.Keys(L0, y + 41.5f, longest.keys);
 
 	// Memory: the emulator's on the card, and all of the machine's.
-	y = 505.0f;
+	y = 547.0f;
 	p.Title(L0, L1, y, "Memory");
 	constexpr double Gb     = 1024.0 * 1024.0 * 1024.0;
 	const auto       memory = [&](float top, const char* name, std::span<const Part> of, double used, double all) {
@@ -456,15 +488,15 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 	const Key   on_card_keys[] {{Mem1, gb("Textures", of(video.textures))}, {Mem2, gb("Buffers", of(video.buffers))},
 	                            {Mem3, gb("Other", of(video.other))},       {Mem4, gb("Driver", of(video.driver))},
 	                            {Hatched, gb("Reserved", of(video.reserved))}};
-	memory(531.0f, "Video memory", on_card, of(video.used), of(video.budget));
-	p.Keys(L0, 554.0f, on_card_keys);
+	memory(573.0f, "Video memory", on_card, of(video.used), of(video.budget));
+	p.Keys(L0, 596.0f, on_card_keys);
 	const double game = std::min(of(machine.ram_game), of(machine.ram_used));
 	const double emulator = std::min(of(machine.ram_emulator), of(machine.ram_used) - game);
 	const double others   = of(machine.ram_used) - game - emulator;
 	const Part   ram[] {{Mem1, game}, {Mem2, emulator}, {Mem4, others}};
 	const Key    ram_keys[] {{Mem1, gb("Game", game)}, {Mem2, gb("Emulator", emulator)}, {Mem4, gb("Other apps", others)}};
-	memory(601.0f, "RAM", ram, of(machine.ram_used), of(machine.ram_total));
-	p.Keys(L0, 624.0f, ram_keys);
+	memory(643.0f, "RAM", ram, of(machine.ram_used), of(machine.ram_total));
+	p.Keys(L0, 666.0f, ram_keys);
 
 	// The right column.
 	p.Put(fonts.bold, Em, Gold, R0 - 0.8f, PadY + LineAscent, Name);
@@ -499,7 +531,7 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 		p.Title(R0, R1, y, name);
 		y += Line + TitleGap;
 	};
-	title(208.0f, "Weave, per frame");
+	title(216.0f, "Weave, per frame");
 	const double draws = data.draws_workers + data.draws_own;
 	if (data.weave_workers != 0) {
 		row("Parcels opened", Text("%.0f of %.0f", data.parcels_opened, data.parcels));
@@ -515,16 +547,16 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 		row("Worker draws", "-");
 	}
 	row("GPU thread draws", Count(data.draws_own));
-	title(332.0f, "Shaders");
+	title(349.0f, "Shaders");
 	row("Compiled in play", Count(static_cast<double>(data.compiles)));
 	row("Time lost to them", data.compile_ms < 1000 ? Count(data.compile_ms) : Text("%.1f", data.compile_ms / 1000), data.compile_ms < 1000 ? " ms" : " s");
-	title(414.0f, "Traffic, per frame");
+	title(439.0f, "Traffic, per frame");
 	const double uploaded = data.upload_bytes / (1024.0 * 1024.0);
 	row("Uploaded", uploaded < 100 ? Text("%.1f", uploaded) : Count(uploaded), " MB");
 	row("Read back", PerFrame(data.readbacks));
 	row("Page faults", PerFrame(data.page_faults));
 	row("Presented, replaced", Count(data.presented) + ", " + Count(data.replaced), " /s");
-	title(538.0f, "Machine");
+	title(572.0f, "Machine");
 	row(ShortName(machine.gpu_name), machine.gpu_clock != 0 ? Count(machine.gpu_clock) : "-", machine.gpu_clock != 0 ? " MHz" : "");
 	if (machine.gpu_temperature != 0 || machine.gpu_power != 0) {
 		const Painter::Piece heat[] {{machine.gpu_temperature != 0 ? Text("%u", machine.gpu_temperature) : "-", "\xC2\xB0" "C"},
@@ -541,7 +573,7 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 			clock += machine.core_clock[i], ++clocked;
 	row(ShortName(machine.cpu_name), clocked != 0 ? Text("%.1f", clock / clocked / 1000.0) : "-", clocked != 0 ? " GHz" : "");
 	if (const auto cores = static_cast<float>(machine.core_load.size()); cores > 0) {
-		constexpr float CoresTop = 630.0f, CoresHeight = 18.0f;
+		constexpr float CoresTop = 664.0f, CoresHeight = 26.0f;
 		const float     gap  = cores <= 32 ? 2.0f : 1.0f;
 		const float     each = (R1 - R0 - gap * (cores - 1.0f)) / cores;
 		for (size_t i = 0; i < machine.core_load.size(); ++i) {
