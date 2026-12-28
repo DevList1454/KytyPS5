@@ -22,6 +22,7 @@
 // - Each costs its size in video memory, held earlier than needed, or longer. Fetched only with 1 GiB to spare under the line where the
 //   caches make room; kept, and given back one by one, 512 MiB under it; at the end, and as soon as the driver refuses the allocator memory, which then asks again. The
 //   caches' figures of what is in use and of what they may use are without it (Held): none lets go of anything sooner for it.
+// - Where the small things of video memory have blocks of 64 MiB of their own (KYTY_SMALL_BLOCKS), up to as many of those are kept beside.
 // Each block made, kept, handed over or given back is a line of the log (400 at the most, and the counts at the end); counted, with
 // those the GPU thread fetched itself: spare_block_made, _kept, _used, _missed, _wait_us.
 
@@ -36,8 +37,11 @@ struct Driver {
 	VkDevice             device   = nullptr;
 };
 // Before the allocator is made: the call it is to ask for memory with; null where the switch is off (then as without this). `block`: the
-// size the allocator asks for blocks in; `refresh`: has the driver's figure of the memory in use read again.
-[[nodiscard]] PFN_vkAllocateMemory Start(const Driver& driver, const VkPhysicalDeviceMemoryProperties& types, uint64_t block, void (*refresh)());
+// size the allocator asks for blocks in; `small_block`: that of its small things' pool, or 0; `refresh`: has the driver's figure of the memory in
+// use read again.
+[[nodiscard]] PFN_vkAllocateMemory Start(const Driver& driver, const VkPhysicalDeviceMemoryProperties& types, uint64_t block, uint64_t small_block, void (*refresh)());
+// That pool is made: the keeper of its blocks begins (a driver may not have it, or a card too little memory).
+void SmallPoolThere() noexcept;
 // ... and the call it is to give memory back with, where Start gave one.
 [[nodiscard]] PFN_vkFreeMemory FreeCall() noexcept;
 #endif

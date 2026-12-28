@@ -118,7 +118,7 @@ bool GraphicContext::CreateAllocator() {
 	if (const auto ready = SpareBlock::Start({functions.vkAllocateMemory != nullptr ? functions.vkAllocateMemory : VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory,
 	                                                functions.vkFreeMemory != nullptr ? functions.vkFreeMemory : VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory, device},
 	                                               physical_device_memory_properties,
-	                                               g_block, RereadBudget);
+	                                               g_block, LiveSwitch::AtStart("small_blocks") != 0 && g_block > SmallBlock ? SmallBlock : 0, RereadBudget);
 	    ready != nullptr) {
 		functions.vkAllocateMemory = ready;
 		functions.vkFreeMemory     = SpareBlock::FreeCall();
@@ -261,7 +261,7 @@ void GraphicContext::MakeSmallPool() {
 		pool.memoryTypeIndex = of_buffers;
 		if (vmaCreatePool(allocator, &pool, &small_pool) != VK_SUCCESS) small_pool = nullptr;
 	}
-	if (small_pool != nullptr) small_pool_type = of_buffers;
+	if (small_pool != nullptr) small_pool_type = of_buffers, SpareBlock::SmallPoolThere();
 	std::printf("Small blocks: %s (KYTY_SMALL_BLOCKS=0 turns them off)\n",
 	            small_pool != nullptr ? "things of video memory of 16 MiB and less in blocks of 64 MiB"
 	                                  : "no pool, this driver wants buffers and textures in different memory");
