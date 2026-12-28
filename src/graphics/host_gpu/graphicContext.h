@@ -252,6 +252,9 @@ struct GraphicContext {
 	// An allocation of so many bytes, a buffer of usages AllFlags has or a sampled colour image, asks for a place there, if there is such
 	// a pool and it is small. LeaveSmallPool: it got none there, and asks as if there were no such pool (false: it hadn't asked there).
 	void                          AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes) const;
+	void                          AskGamePool(VmaAllocationCreateInfo& info, uint64_t bytes) const; // (a game buffer: its own pool, else that one)
+	// A buffer made there if it is small, else, or with no place there, as vmaCreateBuffer makes one.
+	VkResult                      CreateSmallBuffer(const VkBufferCreateInfo& create, VmaAllocationCreateInfo& info, VkBuffer& buffer, VmaAllocation& memory) const;
 	bool                          LeaveSmallPool(VmaAllocationCreateInfo& info) const;
 	// KYTY_HOLES_FIRST (holes_first; vma.cpp): whether what can do without a place asks first for room the blocks have already. AskHole:
 	// an allocation (of the kinds above) is to get that or fail, never a new block.

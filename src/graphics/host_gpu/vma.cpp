@@ -278,6 +278,17 @@ void GraphicContext::AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes)
 	if (heap.usage + SmallBlock > heap.budget) info.flags |= VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT;
 }
 
+void GraphicContext::AskGamePool(VmaAllocationCreateInfo& info, uint64_t bytes) const {
+	info.pool = game_buffer_pool;
+	if (game_buffer_pool == nullptr) AskSmallPool(info, bytes);
+}
+
+VkResult GraphicContext::CreateSmallBuffer(const VkBufferCreateInfo& create, VmaAllocationCreateInfo& info, VkBuffer& buffer, VmaAllocation& memory) const {
+	AskSmallPool(info, create.size);
+	const auto result = vmaCreateBuffer(allocator, &create, &info, &buffer, &memory, nullptr);
+	return result != VK_SUCCESS && LeaveSmallPool(info) ? vmaCreateBuffer(allocator, &create, &info, &buffer, &memory, nullptr) : result;
+}
+
 bool GraphicContext::LeaveSmallPool(VmaAllocationCreateInfo& info) const {
 	if (small_pool == nullptr || info.pool != small_pool) return false;
 	info.pool = nullptr;
