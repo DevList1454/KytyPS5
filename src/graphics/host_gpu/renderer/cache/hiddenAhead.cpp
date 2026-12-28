@@ -1297,7 +1297,10 @@ std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point
 			continue;
 		}
 		if (texture->begun) return texture;
-		if (undrawn == UINT64_MAX) undrawn = Undrawn();
+		if (undrawn == UINT64_MAX) {
+			undrawn  = Undrawn();
+			m_capped = undrawn + texture->Size() > UndrawnImages;
+		}
 		if (holes) { // (room by the line is the nearest's alone; a hole it doesn't fit is taken from it by none)
 			const bool fits = undrawn + texture->Size() <= UndrawnImages;
 			const bool next = !std::exchange(asked, true);
@@ -1552,6 +1555,13 @@ bool HiddenAhead::Proven(const Ahead::Piece& piece, uint64_t address, uint64_t s
 	return same;
 }
 
+const char* HiddenAhead::WhyWaits() const {
+	if (m_short) return " (video memory short)";
+	if (!m_full) return "";
+	if (m_capped) return " (as many images as are held at most)";
+	return m_graphics.HolesFirst() ? " (textures: under 1 GiB left to the caches' line, no hole for the next)" : " (textures: under 1 GiB left to the caches' line)";
+}
+
 // Nothing made for 2 s after something was: one line. And one every 30 s at most where nothing could be made.
 void HiddenAhead::Report(Clock::time_point now) {
 	if (m_told.runs + m_told.textures + m_told.shaders == 0) {
@@ -1582,7 +1592,7 @@ void HiddenAhead::Report(Clock::time_point now) {
 	            "%llu there already, %llu let go; %zu wait%s; %.0f MB of images not drawn yet%s\n",
 	            static_cast<unsigned long long>(__rdtsc()), u(m_told.runs), MB(m_told.bytes), u(m_told.textures), MB(m_told.texture_bytes),
 	            u(m_told.shaders), hidden, m_world.zone, u(m_told.skipped), u(m_told.let_go), m_waiting.size() + m_waiting_textures.size(),
-	            m_short ? " (video memory short)" : m_full ? " (as many images as are held at most)" : "", MB(Undrawn()), why.c_str());
+	            WhyWaits(), MB(Undrawn()), why.c_str());
 	std::fflush(stdout);
 	m_told      = {};
 	m_last_work = {};

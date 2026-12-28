@@ -289,6 +289,7 @@ private:
 	void               Verify();                      // (value 2) this batch read back
 	void               Again();                       // (value 3)
 	void               Report(Clock::time_point now);
+	[[nodiscard]] const char* WhyWaits() const; // (for the log)
 	[[nodiscard]] bool Room(uint64_t bytes, Clock::time_point now);
 	[[nodiscard]] bool RoomUnderLine(uint64_t bytes, Clock::time_point now); // (as Room's figure has it, m_short left alone)
 	void               AskUsage(Clock::time_point now); // the figure of this moment, ten times a second at most
@@ -369,6 +370,7 @@ private:
 	bool                                      m_urgent    = false; // past the collectors' line: the share of the frame limit
 	bool                                      m_pace_spent = false; // its last yes came out of the share
 	bool                                      m_full = false; // the textures that wait have no room (as of the last batch)
+	bool                                      m_capped = false; // ... for as many images are held as may be, not for the card
 	Clock::time_point                         m_next_give {};
 	Clock::time_point                         m_next_hole {}; // until then none is looked for as large as this, or larger: none was found
 	uint64_t                                  m_no_hole = 0;
