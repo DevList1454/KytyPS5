@@ -77,6 +77,7 @@ constexpr uint64_t UndrawnImages = uint64_t {2048} << 20u; // (at most, of image
 constexpr uint64_t PoolBlock = uint64_t {64} << 20u;       // (the helper's memory, a block at a time: 2.5 ms of its own)
 constexpr auto     AskLater = 500ms;                       // (what couldn't be made is asked for again)
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
+constexpr auto     HoleEvery = 1000ms;                     // (after no room was found between the things in the card's blocks)
 
 // The driver's own functions: the recording layer's stand in the default dispatcher.
 const vk::detail::DispatchLoaderDynamic& Vk() {
@@ -414,11 +415,11 @@ uint64_t HiddenAhead::Undrawn() {
 }
 
 // (`caches`: of those taken over in a wait too. They are the texture cache's: no longer kept from going stale there, which frees
-// nothing yet, so they don't count.)
+// nothing yet, so they don't count. That is for the card's sake: not those that lie in holes.)
 void HiddenAhead::GiveBack(uint64_t bytes, float beyond, bool caches) {
 	std::vector<Texture*> farthest;
 	for (const auto& [begin, texture]: m_textures)
-		if (texture->begun && texture->distance > beyond &&
+		if (texture->begun && texture->distance > beyond && !(caches && texture->in_hole) &&
 		    (!texture->taken.load(std::memory_order_relaxed) || (caches && texture->early.load(std::memory_order_relaxed))))
 			farthest.push_back(texture.get());
 	std::ranges::sort(farthest, std::ranges::greater {}, &Texture::distance);
@@ -955,26 +956,40 @@ void HiddenAhead::Usage() {
 bool HiddenAhead::StillFull() {
 	size_t         looked  = 0;
 	const Texture* nearest = nullptr; // (of those without an image: none goes before it)
+	const bool     holes   = m_graphics.HolesFirst();
+	const auto     now     = Clock::now();
+	bool           hole    = false; // (one is to be looked for)
 	for (const auto& texture: m_waiting_textures) {
 		if (++looked % 16 == 0) Turn();
 		const auto known = m_textures.find(texture->begin);
 		if (texture->begun || known == m_textures.end() || known->second != texture || texture->copied >= texture->wanted)
 			return false; // (a further level of one that has its image, or one to leave the queue: no room is needed)
 		if (nearest == nullptr) nearest = texture.get();
+		hole |= holes && WorthAHole(texture->Size(), now);
 	}
 	if (nearest == nullptr) return false;
 	constexpr uint64_t Apart = uint64_t {16} << 20u;
 	const uint64_t     line  = Line();
+	if (hole && Undrawn() + nearest->Size() <= UndrawnImages && m_usage < line) return false;
 	return Undrawn() + nearest->Size() > UndrawnImages || m_usage >= line ||
 	       line - m_usage < nearest->Size() + ImagesLeft - RoomLeft + RoomAgain + Apart;
 }
 
 // (Before something is made: the figure of this moment. Where nothing is shown, as a level loads, no flip brings one.)
+void HiddenAhead::AskUsage(Clock::time_point now) {
+	if (now < m_next_usage) return;
+	m_next_usage = now + UsageEvery;
+	m_usage      = m_graphics.CanReportMemoryUsage() ? m_graphics.GetDeviceMemoryUsage() : UINT64_MAX;
+}
+
+bool HiddenAhead::RoomUnderLine(uint64_t bytes, Clock::time_point now) {
+	AskUsage(now);
+	const uint64_t line = Line();
+	return m_usage <= line && bytes <= line - m_usage;
+}
+
 bool HiddenAhead::Room(uint64_t bytes, Clock::time_point now) {
-	if (now >= m_next_usage) {
-		m_next_usage = now + UsageEvery;
-		m_usage      = m_graphics.CanReportMemoryUsage() ? m_graphics.GetDeviceMemoryUsage() : UINT64_MAX;
-	}
+	AskUsage(now);
 	const uint64_t line = Line();
 	m_short = m_usage > line || m_usage + bytes + (m_short ? RoomAgain : RoomLeft) > line;
 	return !m_short;
@@ -1053,11 +1068,67 @@ bool HiddenAhead::Begin(Run& run) {
 	return true;
 }
 
+bool HiddenAhead::Within(const vk::ImageCreateInfo& create, uint64_t size) const {
+	vk::ImageFormatProperties limits {};
+	return m_graphics.GetImageFormatProperties(create.format, create.imageType, create.tiling, create.usage, create.flags, &limits) == vk::Result::eSuccess &&
+	       create.mipLevels <= limits.maxMipLevels && create.extent.width <= limits.maxExtent.width &&
+	       create.extent.height <= limits.maxExtent.height && size <= limits.maxResourceSize;
+}
+
+void HiddenAhead::Made(Texture& texture, const vk::ImageCreateInfo& create, VkImage image, VmaAllocation memory) {
+	auto& made      = texture.image;
+	made.image      = image;
+	made.allocation = memory;
+	made.format     = create.format;
+	made.image_type = create.imageType;
+	made.extent     = create.extent;
+	made.layers     = create.arrayLayers;
+	made.mip_levels = create.mipLevels;
+	made.usage      = create.usage;
+	made.flags      = create.flags;
+	// (As an upload leaves it. Its first batch gives it the layout.)
+	made.state = {.access_mask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, .layout = vk::ImageLayout::eGeneral};
+}
+
+bool HiddenAhead::WorthAHole(uint64_t size, Clock::time_point now) const {
+	return size <= GraphicContext::SmallThing && (now >= m_next_hole || size < m_no_hole);
+}
+
+// (KYTY_HOLES_FIRST) Begin's image in room the card's small blocks have already, among the caches' own things: no block is fetched, so
+// whoever else wants a place there waits for the look alone. (Bound here: the allocator keeps a block's own lock while the driver binds,
+// for which others wait with its large one in their hand.) Freed as any of theirs, by whom it belongs to then.
+bool HiddenAhead::BeginInHole(Texture& texture, Clock::time_point now) {
+	if (!WorthAHole(texture.Size(), now)) return false;
+	const auto        create = ImageOps::TextureCreateInfo(m_graphics, texture.info);
+	VkImageCreateInfo info   = create;
+	const uint32_t    families[] {m_graphics.queue_family, m_graphics.readback_family};
+	Ahead::ForBothQueues(info, families);
+	VmaAllocationCreateInfo allocation {};
+	m_graphics.AskHole(allocation, texture.Size());
+	allocation.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
+	VkImage           image  = VK_NULL_HANDLE;
+	VmaAllocation     memory = nullptr;
+	VmaAllocationInfo place {};
+	bool              there = Within(create, texture.Size()) && vmaCreateImage(m_graphics.allocator, &info, &allocation, &image, &memory, &place) == VK_SUCCESS;
+	if (there && Vk().vkBindImageMemory(m_graphics.device, image, place.deviceMemory, place.offset) != VK_SUCCESS) {
+		vmaDestroyImage(m_graphics.allocator, image, memory);
+		there = false;
+	}
+	if (!there) {
+		m_no_hole = now < m_next_hole ? std::min(m_no_hole, texture.Size()) : texture.Size();
+		if (now >= m_next_hole) m_next_hole = now + HoleEvery;
+		return false;
+	}
+	Made(texture, create, image, memory);
+	texture.in_hole = true;
+	LiveCounters::Add(LiveCounters::HiddenAheadInHoles);
+	return true;
+}
+
 // A texture's image, as the texture cache makes one (Image::Image), but for both queues. (Its own memory is asked after by who
 // copies it, as far as it is copied: StageTextures.)
 bool HiddenAhead::Begin(Texture& texture) {
 	const auto              create = ImageOps::TextureCreateInfo(m_graphics, texture.info);
-	vk::ImageFormatProperties limits {};
 	VkImageCreateInfo       info = create;
 	const uint32_t          families[] {m_graphics.queue_family, m_graphics.readback_family};
 	Ahead::ForBothQueues(info, families);
@@ -1076,28 +1147,13 @@ bool HiddenAhead::Begin(Texture& texture) {
 	allocation.flags          = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
 	VkImage       image       = VK_NULL_HANDLE;
 	VmaAllocation memory      = nullptr;
-	const bool    within      = m_graphics.GetImageFormatProperties(create.format, create.imageType, create.tiling, create.usage, create.flags,
-	                                                                &limits) == vk::Result::eSuccess &&
-	                    create.mipLevels <= limits.maxMipLevels && create.extent.width <= limits.maxExtent.width &&
-	                    create.extent.height <= limits.maxExtent.height && texture.Size() <= limits.maxResourceSize;
-	if (m_graphics.ahead_image_pool == nullptr || !within ||
+	if (m_graphics.ahead_image_pool == nullptr || !Within(create, texture.Size()) ||
 	    vmaCreateImage(m_graphics.allocator, &info, &allocation, &image, &memory, nullptr) != VK_SUCCESS) {
 		m_images.GiveUp(texture, Why::NoMemory);
 		return false;
 	}
-	auto& made      = texture.image;
-	made.image      = image;
-	made.allocation = memory;
+	Made(texture, create, image, memory);
 	m_graphics.TagAheadImage(memory);
-	made.format     = create.format;
-	made.image_type = create.imageType;
-	made.extent     = create.extent;
-	made.layers     = create.arrayLayers;
-	made.mip_levels = create.mipLevels;
-	made.usage      = create.usage;
-	made.flags      = create.flags;
-	// (As an upload leaves it. Its first batch gives it the layout.)
-	made.state = {.access_mask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, .layout = vk::ImageLayout::eGeneral};
 	VkMemoryPropertyFlags properties = 0;
 	vmaGetAllocationMemoryProperties(m_graphics.allocator, memory, &properties);
 	if ((properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0) {
@@ -1226,9 +1282,11 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 // The first of the queue that has its image, or room for one: what waits for room keeps none behind it from a level that came in.
 // Those that are over leave the queue. (Taken between two batches: the rest is the texture cache's, and its image isn't looked at
 // here any more.)
-std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point now) {
-	uint64_t undrawn = UINT64_MAX; // (asked once, where it is needed)
-	bool     room    = true;
+std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point now, bool& room) {
+	uint64_t   undrawn = UINT64_MAX; // (asked once, where it is needed)
+	const bool holes   = m_graphics.HolesFirst();
+	bool       asked = false, capped = false;
+	room = true;
 	for (auto at = m_waiting_textures.begin(); at != m_waiting_textures.end();) {
 		const auto& texture = *at;
 		const auto  known   = m_textures.find(texture->begin);
@@ -1240,6 +1298,15 @@ std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point
 		}
 		if (texture->begun) return texture;
 		if (undrawn == UINT64_MAX) undrawn = Undrawn();
+		if (holes) { // (room by the line is the nearest's alone; a hole it doesn't fit is taken from it by none)
+			const bool fits = undrawn + texture->Size() <= UndrawnImages;
+			const bool next = !std::exchange(asked, true);
+			capped |= next && !fits;
+			room = next && fits && RoomUnderLine(texture->Size() + ImagesLeft, now);
+			if (room || (fits && !capped && WorthAHole(texture->Size(), now))) return texture;
+			++at;
+			continue;
+		}
 		room = room && undrawn + texture->Size() <= UndrawnImages && Room(texture->Size() + ImagesLeft - RoomLeft, now); // (none farther goes before it)
 		if (room) return texture;
 		++at;
@@ -1253,7 +1320,8 @@ std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point
 void HiddenAhead::StageTextures(Clock::time_point now) {
 	std::vector<Ahead::LevelCopy> copies;
 	while (m_batch < BatchBytes && Quiet()) {
-		const auto texture = NextTexture(now);
+		bool       room    = true;
+		const auto texture = NextTexture(now, room);
 		if (texture == nullptr || !Pace()) return;
 		const auto done = [&] {
             texture->queued = false;
@@ -1276,8 +1344,14 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 			}
 			// (Before an image is made for it: whether the game has given memory to the levels it says are there, and shows it at
 			// no other address, where a write would meet no watch. Asked again with each part copied: Table::Watch.)
-			const bool alone = Alone(texture->begin, texture->wanted);
+			const bool alone  = Alone(texture->begin, texture->wanted);
+			const bool placed = alone && m_graphics.HolesFirst() && BeginInHole(*texture, now);
+			if (alone && !placed && !room) { // (it keeps its place in the queue; a smaller one may find a hole)
+				Unspent();
+				continue;
+			}
 			if (!alone || !m_images.Add(texture)) {
+				if (placed) vmaDestroyImage(m_graphics.allocator, std::exchange(texture->image.image, nullptr), std::exchange(texture->image.allocation, nullptr));
 				const auto why = alone ? Why::InTheWay : Mapped(texture->begin, texture->wanted) ? Why::Shared : Why::NotThere;
 				Tell(true, why);
 				Refuse(texture->object);
@@ -1286,11 +1360,11 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 				unmade();
 				continue;
 			}
-			if (!Begin(*texture)) {
+			if (!placed && !Begin(*texture)) {
 				unmade();
 				continue;
 			}
-			m_usage += texture->Size();
+			if (!placed) m_usage += texture->Size();
 			texture->begun = true;
 			m_new_images.push_back(texture->image.image);
 		}

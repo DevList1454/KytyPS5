@@ -59,7 +59,9 @@
 // that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 1 GiB
 // under the line where the caches' collectors begin to take things, whose work is the GPU thread's: a hall's frame alone can ask for half
 // of that. A 16 GB card leaves about 4 GiB under the line there in play. Within 768 MiB of it the farthest go again, before a collector
-// starts; past it all goes, the images first, 24 protections a frame (those of two at most). A buffer, small beside them, needs 256 MiB (512 once it was short). Where a T# isn't held whole (12 GB cards and less) buffers
+// starts; past it all goes, the images first, 24 protections a frame (those of two at most). What finds a place in the room between
+// the things in the card's small blocks takes nothing of the card: textures of 16 MiB and less are made there first, up to the 256 MiB under
+// the line a buffer needs, and don't go again for the 768 (KYTY_HOLES_FIRST, vma.cpp). Where the nearest finds none, a smaller one may. A buffer, small beside them, needs 256 MiB (512 once it was short). Where a T# isn't held whole (12 GB cards and less) buffers
 // alone are made, as long as they fit under the same line.
 #include "ahead-table.h"
 #include "common/slotVector.h"
@@ -125,6 +127,7 @@ public:
 		uint64_t                copied = 0; // its bytes on the card so far (whole 64 KB blocks)
 		uint64_t                wanted = 0; // ... and to be: up to the largest level streamed in
 		bool                    queued = false, begun = false; // (the helper's: in its queue; its image made)
+		bool                    in_hole = false; // (its image lies in room the card's blocks had: letting it go gives the card nothing back)
 		float                   distance = 0.0f;               // (the nearest package's that names it, at the last choice)
 		std::vector<uint32_t>   owners;
 		std::atomic<uint64_t>   slot {0}; // (taken: its image's in the texture cache, as SlotOf has it)
@@ -265,13 +268,18 @@ private:
 	bool               Make(Clock::time_point now); // one batch; false: nothing to do
 	void               StageRuns(Clock::time_point now);
 	void               StageTextures(Clock::time_point now);
-	[[nodiscard]] std::shared_ptr<Texture> NextTexture(Clock::time_point now); // ... whose part comes next; null: none, or no room
+	// ... whose part comes next; null: none, or no room. `room`: for one without an image, whether the card has it (else only a hole will do).
+	[[nodiscard]] std::shared_ptr<Texture> NextTexture(Clock::time_point now, bool& room);
 	void               Rank();                                      // the textures' distances, and the queue in their order
 	void               GiveBack(uint64_t bytes, float beyond, bool caches); // the farthest images nobody has drawn, farther than that
 	[[nodiscard]] uint64_t Undrawn();                               // the bytes of images made and not drawn yet
 	[[nodiscard]] uint64_t Line() const;                            // the video memory in use from which a collector works
 	[[nodiscard]] bool Begin(Run& run);             // its buffer; false: none for now
 	[[nodiscard]] bool Begin(Texture& texture);     // its image
+	[[nodiscard]] bool BeginInHole(Texture& texture, Clock::time_point now); // ... in room the card's blocks have; false: none found
+	static void        Made(Texture& texture, const vk::ImageCreateInfo& create, VkImage image, VmaAllocation memory);
+	[[nodiscard]] bool Within(const vk::ImageCreateInfo& create, uint64_t size) const; // the limits of such images
+	[[nodiscard]] bool WorthAHole(uint64_t size, Clock::time_point now) const; // whether to look for one so large now
 	void               LetGo(bool all); // (`all`: at once, not at the frames' pace)
 	[[nodiscard]] bool Pace(); // a protection may be made, or ended, now
 	void               Unspent(); // ... and wasn't: its share is another's
@@ -282,6 +290,8 @@ private:
 	void               Again();                       // (value 3)
 	void               Report(Clock::time_point now);
 	[[nodiscard]] bool Room(uint64_t bytes, Clock::time_point now);
+	[[nodiscard]] bool RoomUnderLine(uint64_t bytes, Clock::time_point now); // (as Room's figure has it, m_short left alone)
+	void               AskUsage(Clock::time_point now); // the figure of this moment, ten times a second at most
 	void               Usage(); // as the GPU thread found it at the last flip
 
 	GraphicContext&     m_graphics;
@@ -360,6 +370,8 @@ private:
 	bool                                      m_pace_spent = false; // its last yes came out of the share
 	bool                                      m_full = false; // the textures that wait have no room (as of the last batch)
 	Clock::time_point                         m_next_give {};
+	Clock::time_point                         m_next_hole {}; // until then none is looked for as large as this, or larger: none was found
+	uint64_t                                  m_no_hole = 0;
 	uint64_t                                  m_usage = 0, m_usage_flip = 0; // (and the flip it was read after: Usage)
 	bool                                      m_short = false;
 	struct {

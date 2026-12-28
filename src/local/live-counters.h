@@ -608,6 +608,7 @@ enum Id : uint32_t {
 	HiddenAheadCalmNs, // ... of them, in frames that took nothing over
 	HiddenAheadProtects, // ... write protections the helper made
 	HiddenAheadFaults, // ... write faults that ended one
+	HiddenAheadInHoles, // ... textures' images made in room the card's blocks had already (KYTY_HOLES_FIRST)
 	HiddenAheadImages, // ... textures it filled up to the largest level streamed in (one filled further later counts again)
 	HiddenAheadImageBytes, // ... their bytes copied
 	HiddenAheadImageTaken, // ... taken over at a first lookup
@@ -744,7 +745,7 @@ inline constexpr const char* Names[Count] = {
     "hidden_ahead_made", "hidden_ahead_made_bytes", "hidden_ahead_let_go", "hidden_ahead_taken",
     "hidden_ahead_taken_bytes", "hidden_ahead_written_pages", "hidden_ahead_missed", "hidden_ahead_late",
     "hidden_ahead_busy", "hidden_ahead_refused", "hidden_ahead_held", "hidden_ahead_held_ns", "hidden_ahead_take_ns", "hidden_ahead_calm_ns",
-    "hidden_ahead_protects", "hidden_ahead_faults", "hidden_ahead_images", "hidden_ahead_image_bytes",
+    "hidden_ahead_protects", "hidden_ahead_faults", "hidden_ahead_in_holes", "hidden_ahead_images", "hidden_ahead_image_bytes",
     "hidden_ahead_image_taken", "hidden_ahead_image_partly", "hidden_ahead_image_take_ns", "hidden_ahead_image_missed", "hidden_ahead_compared",
     "hidden_ahead_mismatch", "hidden_ahead_batches",
     "hidden_ahead_read_us", "hidden_ahead_work_us", "shaders_ahead_lock_ns", "shaders_ahead_us",
