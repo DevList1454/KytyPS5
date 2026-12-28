@@ -239,9 +239,11 @@ std::atomic<uint64_t> g_forced_failure_bytes {[] {
 
 } // namespace
 
-static void NoteBufferMade(int64_t bytes) {
+// The bytes of video memory of a buffer made now, tallied (OverlayTally).
+static int64_t NoteBufferMade(int64_t bytes) {
 	OverlayTally::g_buffer_bytes.fetch_add(bytes, std::memory_order_relaxed);
 	OverlayTally::g_made_bytes.fetch_add(static_cast<uint64_t>(bytes), std::memory_order_relaxed);
+	return bytes;
 }
 
 Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsage usage,
@@ -340,7 +342,7 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 		DeviceFault::NoteCreated(m_device_address, size, cpu_address);
 	}
 
-	NoteBufferMade(VideoMemoryOf(graphics, m_allocation));
+	m_tallied = NoteBufferMade(VideoMemoryOf(graphics, m_allocation));
 	VkMemoryPropertyFlags properties = 0;
 	vmaGetAllocationMemoryProperties(graphics.allocator, m_allocation, &properties);
 	m_coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
@@ -378,7 +380,7 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t c
 	EXIT_NOT_IMPLEMENTED(vmaBindBufferMemory(graphics.allocator, allocation, native_buffer) != VK_SUCCESS);
 	m_buffer     = native_buffer;
 	m_allocation = allocation;
-	NoteBufferMade(VideoMemoryOf(graphics, m_allocation));
+	m_tallied = NoteBufferMade(VideoMemoryOf(graphics, m_allocation));
 	if (flags & vk::BufferUsageFlagBits::eShaderDeviceAddress) {
 		vk::BufferDeviceAddressInfo address_info {};
 		address_info.buffer = m_buffer;
@@ -396,7 +398,8 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, uint64_t c
 	vmaGetAllocationMemoryProperties(graphics.allocator, allocation, &properties);
 	m_coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
 	DeviceFault::NoteCreated(m_device_address, size, cpu_address);
-	OverlayTally::g_buffer_bytes.fetch_add(VideoMemoryOf(graphics, m_allocation), std::memory_order_relaxed); // (made ahead)
+	m_tallied = VideoMemoryOf(graphics, m_allocation); // (made ahead)
+	OverlayTally::g_buffer_bytes.fetch_add(m_tallied, std::memory_order_relaxed);
 }
 
 static vk::BufferCreateInfo GameBufferInfo(const GraphicContext& graphics, vk::BufferUsageFlags flags, uint64_t size, uint32_t (&families)[2]) {
@@ -465,14 +468,14 @@ std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint6
 	memory->m_address = AddressOf(graphics, memory->m_whole);
 	EXIT_IF(memory->m_address == 0);
 	DeviceFault::NoteCreated(memory->m_address, size, cpu_address); // (once for all buffers in it)
-	NoteBufferMade(VideoMemoryOf(graphics, memory->m_allocation));   // (so too: ~Buffer takes nothing off for one in it)
+	memory->m_tallied = NoteBufferMade(VideoMemoryOf(graphics, memory->m_allocation)); // (so too: a buffer in it tallies none)
 	return memory;
 }
 
 BufferMemory::~BufferMemory() {
 	if (m_whole == VK_NULL_HANDLE) return;
 	DeviceFault::NoteDestroyed(m_address);
-	OverlayTally::g_buffer_bytes.fetch_sub(VideoMemoryOf(m_graphics, m_allocation), std::memory_order_relaxed);
+	OverlayTally::g_buffer_bytes.fetch_sub(m_tallied, std::memory_order_relaxed);
 	if (kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) != 0) Reclaimer().Push(m_graphics.allocator, m_whole, m_allocation);
 	else vmaDestroyBuffer(m_graphics.allocator, m_whole, m_allocation);
 }
@@ -508,7 +511,7 @@ Buffer::~Buffer() {
 	}
 	DeviceFault::NoteDestroyed(m_device_address);
 	if (m_buffer != nullptr) {
-		OverlayTally::g_buffer_bytes.fetch_sub(VideoMemoryOf(*m_graphics, m_allocation), std::memory_order_relaxed);
+		OverlayTally::g_buffer_bytes.fetch_sub(m_tallied, std::memory_order_relaxed);
 		if (kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) != 0) {
 			Reclaimer().Push(m_graphics->allocator, m_buffer, m_allocation);
 		} else {

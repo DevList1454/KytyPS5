@@ -85,6 +85,7 @@ private:
 	uint64_t          m_cpu_address = 0, m_size = 0;
 	VkBuffer          m_whole      = VK_NULL_HANDLE; // (over all of it: what the allocator made it for, and the device fault report's)
 	VmaAllocation     m_allocation = nullptr;
+	int64_t           m_tallied    = 0; // its bytes in OverlayTally
 	vk::DeviceAddress m_address    = 0;
 	uint32_t          m_users         = 0;
 	uint64_t          m_used          = 0;
@@ -203,6 +204,8 @@ private:
 	vk::DeviceAddress             m_device_address = 0;
 	vk::Buffer                    m_buffer     = nullptr;
 	VmaAllocation                 m_allocation = nullptr;
+	// Its bytes in OverlayTally::g_buffer_bytes, taken off as it goes: it may have no allocation by then (ReleaseAllocation).
+	int64_t                       m_tallied = 0;
 	uint64_t                      m_size;
 	bool                          m_coherent = false;
 	bool                          m_in_system_memory = false;
