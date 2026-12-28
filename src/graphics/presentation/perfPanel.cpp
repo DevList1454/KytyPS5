@@ -620,7 +620,7 @@ std::string Version() {
 std::string StandsOut(const Data& data) {
 	const auto& machine = data.machine;
 	if (data.safe_gpu_mode) return "Safe GPU mode is on"; // (about 37 % slower)
-	if (VideoIsShort(data.video)) return "Video memory is full";
+	if (VideoIsShort(data.video)) return "Short of video memory"; // (not full: textures are put elsewhere before it is)
 	if (machine.ram_total != 0 && machine.ram_total - std::min(machine.ram_total, machine.ram_used) < uint64_t {1} << 30u) return "RAM is nearly full";
 	if (machine.on_battery) return "Running on battery";
 	if (machine.other_programs >= 0.2f) return Text("Other programs use %.0f%%", static_cast<double>(machine.other_programs) * 100.0);

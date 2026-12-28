@@ -230,7 +230,7 @@ counts the generated frames too, the rest only the game's own. "Detailed" adds:
   temperature and power, the card's PCIe link, the memory modules and their speed, and a bar for each core. The card's
   sensors and link are read on AMD and NVIDIA cards; one the driver doesn't give is left out, and on Linux the memory
   modules aren't known.
-- **The last line, at the bottom right,** names what most likely slows the PC, in gold: safe GPU mode, full video memory,
+- **The last line, at the bottom right,** names what most likely slows the PC, in gold: safe GPU mode, too little video memory,
   nearly full RAM, running on battery, other programs taking a fifth of the processor or more, a slow slot for the
   graphics card, a single memory module, or the weave being off. "Nothing stands out" means none of these, not that the
   PC is fast enough. A picture of this panel is a good thing to add to a report of low performance.
