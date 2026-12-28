@@ -3,6 +3,9 @@
 // The numbers of the performance panel (KYTY_FPS_HUD, drawn by PerfPanel): the guest's frame times (flip to flip) with
 // what the render thread did in each, and in the detailed panel the threads' and the machine's: the GPU (NVIDIA: the
 // driver's NVML; AMD: the driver's ADL on Windows, amdgpu's sysfs on Linux), video memory, the processor and memory.
+#include "gpu-thread-work.h"
+
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -29,6 +32,9 @@ struct Split {
 	double record = 0;   // the recording worker
 	double gpu = 0;      // the GPU, and an earlier picture to be shown
 	double guest = 0;    // the game's next work
+	// Its work by kind (GpuThreadWork), as often as each was met while the detailed panel was on; not known without it.
+	bool                                     by_kind = false;
+	std::array<double, GpuThreadWork::Kinds> work {};
 	[[nodiscard]] double Work() const {
 		const double rest = frame - shaders - readback - record - gpu - guest;
 		return rest > 0 ? rest : 0;

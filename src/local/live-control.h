@@ -929,6 +929,7 @@ inline void Start() {
 	g_render_thread = LocalPlatform::CurrentThreadHandle();
 	g_render_tid.store(LocalPlatform::ThreadId());
 	LiveCensus::g_render = true;
+	GpuThreadWork::g_watched.store(&GpuThreadWork::t_kind, std::memory_order_release);
 	LiveCounters::g_single_writer = true;
 	(void)LocalPlatform::CurrentThreadStack(&g_stack_low, &g_stack_high);
 	g_render_known.store(true);

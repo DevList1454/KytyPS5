@@ -11,6 +11,7 @@
 #include "async-upload.h"
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 #include "vulkan-recording.h"
+#include "gpu-thread-work.h"
 #include "device-fault.h"
 #endif
 #include "live-trace-gpu.h"
@@ -752,6 +753,7 @@ SubmitInfo CommandScheduler::AfterCopies(SubmitInfo submit) {
 }
 
 uint64_t CommandScheduler::Submit(SubmitInfo submit) {
+	GpuThreadWork::Scope work(GpuThreadWork::Submits);
 	if (Rec() != nullptr) throw RecorderRefusal {"Submit"};
 	EXIT_IF(m_command.IsInvalid());
 	m_command.EndRendering();

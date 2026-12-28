@@ -25,6 +25,7 @@
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "kernel/pthread.h"
 #include "common/hostException.h"
+#include "gpu-thread-work.h"
 #include "live-counters.h"
 #include "local-platform.h"
 #include "native-resource-state.h"
@@ -2546,6 +2547,7 @@ bool TextureCache::RefillUpload(Image& image) {
 }
 
 void TextureCache::InitializeImage(ImageId id, bool window) {
+	GpuThreadWork::Scope work(GpuThreadWork::Uploads);
 	using Clock = std::chrono::steady_clock;
 	auto&             image = m_slot_images[id];
 	Clock::time_point marks[3] {Clock::now()};
@@ -3428,6 +3430,7 @@ void TextureCache::PrepareDccClear(ImageId id, const ImageDesc& desc) {
 }
 
 void TextureCache::RefreshImage(ImageId id, bool window) {
+	GpuThreadWork::Scope work(GpuThreadWork::Uploads);
 	DeferredImageProtects protects {m_buffer_cache, m_page_manager};
 	protects.Track([&] { TrackImage(id); });
 	auto& image = m_slot_images[id];

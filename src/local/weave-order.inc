@@ -325,6 +325,7 @@ bool CommandProcessor::WeaveStart() {
 }
 
 uint32_t CommandProcessor::WeaveIndirectDraw(std::span<const uint32_t> packet) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	using Prospero::PrimitiveType;
 	// What CpOpDrawIndirect and DrawIndirect take as a draw of vertices (0xc0032400, draw initiator 2, an argument
 	// base), of a type drawn as it is, a triangle list or strip.
@@ -420,6 +421,7 @@ void CommandProcessor::WeavePause() {
 }
 
 bool CommandProcessor::WeaveAt(Pm4Execution& execution) {
+	GpuThreadWork::Scope work(GpuThreadWork::Weaving);
 	auto& order = g_weave_order;
 	if (!order.started && !WeaveStart()) {
 		order.turns = nullptr;

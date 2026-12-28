@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <x86intrin.h>
 
+#include "gpu-thread-work.h"
+
 namespace LiveCensus {
 
 enum Kind : uint32_t {
@@ -107,6 +109,7 @@ public:
 	WaitScope& operator=(const WaitScope&) = delete;
 
 private:
+	GpuThreadWork::Scope                  m_work {GpuThreadWork::Waiting};
 	Wait                                  m_wait;
 	bool                                  m_on;
 	std::chrono::steady_clock::time_point m_start {};

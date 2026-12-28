@@ -30,6 +30,7 @@
 #include "async-upload.h"
 #include "live-trace.h"
 #include "live-trace-gpu.h"
+#include "gpu-thread-work.h"
 #include "overlay-tally.h"
 #include "live-census.h"
 #include "live-switch.h"
@@ -185,6 +186,9 @@ struct CommandScope {
 	~CommandScope() { --t_command_depth; }
 	CommandScope(const CommandScope&)            = delete;
 	CommandScope& operator=(const CommandScope&) = delete;
+
+private:
+	GpuThreadWork::Scope m_work {GpuThreadWork::Requests};
 };
 
 void GuestGpu::SendCommand(Common::UniqueFunction<void>&& command) {
@@ -1656,11 +1660,13 @@ void GuestGpu::ThreadRun(void* data) {
 				const auto idle = std::chrono::steady_clock::now();
 				LiveControl::NoteRenderIdle(idle.time_since_epoch().count());
 				GpuIdle::g_idle.store(true, std::memory_order_release); // (gpu-idle.h)
+				GpuThreadWork::t_kind.store(GpuThreadWork::Waiting, std::memory_order_relaxed);
 				if (resources.FreedReadbackSubmitted())
 					gpu->m_work_available.WaitFor(&gpu->m_queue_mutex, 2000); // (us)
 				else
 					gpu->m_work_available.Wait(&gpu->m_queue_mutex);
 				GpuIdle::g_idle.store(false, std::memory_order_release);
+				GpuThreadWork::t_kind.store(GpuThreadWork::Commands, std::memory_order_relaxed);
 				LiveControl::g_render_idle_ns += (std::chrono::steady_clock::now() - idle).count();
 				LiveTrace::Event(LiveTrace::RenderIdle, 0, 0);
 			}
@@ -1703,8 +1709,10 @@ void GuestGpu::ThreadRun(void* data) {
 					const auto idle = std::chrono::steady_clock::now();
 					LiveControl::NoteRenderIdle(idle.time_since_epoch().count());
 					GpuIdle::g_idle.store(true, std::memory_order_release); // (gpu-idle.h)
+					GpuThreadWork::t_kind.store(GpuThreadWork::Waiting, std::memory_order_relaxed);
 					gpu->m_work_available.WaitFor(&gpu->m_queue_mutex, 100);
 					GpuIdle::g_idle.store(false, std::memory_order_release);
+					GpuThreadWork::t_kind.store(GpuThreadWork::Commands, std::memory_order_relaxed);
 					LiveControl::g_render_idle_ns += (std::chrono::steady_clock::now() - idle).count();
 					LiveTrace::Event(LiveTrace::RenderIdle, 0, 1);
 					for (auto& queue: gpu->m_queues) {
@@ -1731,6 +1739,7 @@ void GuestGpu::ThreadRun(void* data) {
 			}
 		}
 		if (should_stop) {
+			GpuThreadWork::g_watched.store(nullptr, std::memory_order_release);
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 			if (Weave::Enabled()) Weave::StopAll(); // (before the scout: its threads read the scout's write clock)
 #endif
@@ -3339,6 +3348,7 @@ void CommandProcessor::SetPredication(uint32_t condition, uint32_t op, uint32_t 
 }
 
 bool CommandProcessor::DrawIndex(DrawIndexArgs args) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	CheckBuffer();
 
 	args.index_type_and_size = m_index_type_and_size;
@@ -3392,6 +3402,7 @@ bool CommandProcessor::TryGpuIndirectDraw(uint64_t args, uint32_t count, uint32_
 }
 
 void CommandProcessor::DrawIndexOffset(uint32_t index_offset, uint32_t index_count) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	uint64_t index_size = 0;
 	switch (m_index_type_and_size) {
 		case 0: index_size = 2; break;
@@ -3488,6 +3499,7 @@ bool CommandProcessor::NativeDirectDrawArgs(std::span<const uint32_t> packet, Na
 #endif
 
 uint32_t CommandProcessor::TryNativeXprDraws(std::span<const uint32_t> packets, bool clean) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	LiveCensus::Scope census(LiveCensus::NativeXpr, 0);
 	LiveTrace::MarkAfter gpu_mark {[&] { return GetScheduler().Current().RawHandle(); }, LiveTrace::MarkNativeXpr,
 	                               m_sh_ctx.GetPs().ps_regs.data_addr};
@@ -3521,6 +3533,7 @@ uint32_t CommandProcessor::TryNativeXprDraws(std::span<const uint32_t> packets, 
 }
 
 uint32_t CommandProcessor::TryNativeMultiDraw(std::span<const uint32_t> packet) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	LiveCensus::Scope census(LiveCensus::NativeXpr, 0);
 	LiveTrace::MarkAfter gpu_mark {[&] { return GetScheduler().Current().RawHandle(); }, LiveTrace::MarkNativeXpr,
 	                               m_sh_ctx.GetPs().ps_regs.data_addr};
@@ -3550,6 +3563,7 @@ uint32_t CommandProcessor::TryNativeMultiDraw(std::span<const uint32_t> packet) 
 }
 
 uint32_t CommandProcessor::TryNativeDirectDraw(std::span<const uint32_t> packet) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	LiveCensus::Scope census(LiveCensus::NativeXpr, 1);
 	LiveTrace::MarkAfter gpu_mark {[&] { return GetScheduler().Current().RawHandle(); }, LiveTrace::MarkNativeXpr,
 	                               m_sh_ctx.GetPs().ps_regs.data_addr};
@@ -3580,6 +3594,7 @@ uint32_t CommandProcessor::TryNativeDirectDraw(std::span<const uint32_t> packet)
 }
 
 uint32_t CommandProcessor::TryNativeAutoDraw(std::span<const uint32_t> packet) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	LiveCensus::Scope census(LiveCensus::NativeXpr, 2);
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 	using Prospero::PrimitiveType;
@@ -3620,6 +3635,7 @@ uint32_t CommandProcessor::TryNativeAutoDraw(std::span<const uint32_t> packet) {
 }
 
 uint32_t CommandProcessor::TryNativeIndirectAutoDraw(std::span<const uint32_t> packet) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	LiveCensus::Scope census(LiveCensus::NativeXpr, 3);
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 	using Prospero::PrimitiveType;
@@ -3716,6 +3732,7 @@ static void ReadIndirectArgs(void* args, uint64_t address, uint64_t size) {
 }
 
 uint32_t CommandProcessor::TryDrawIndirectRun(std::span<const uint32_t> packets) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	constexpr uint32_t max_draws = DrawIndirectRunMax;
 	if (FrameCapture::Active()) return 0; // one record per draw while a frame is recorded
 	if (m_draw_run_skip) {
@@ -3782,6 +3799,7 @@ uint32_t CommandProcessor::TryDrawIndirectRun(std::span<const uint32_t> packets)
 }
 
 void CommandProcessor::DrawIndirect(uint32_t data_offset, uint32_t draw_initiator, bool indexed) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	EXIT_NOT_IMPLEMENTED((draw_initiator & ~0x20u) != 2u);
 	EXIT_NOT_IMPLEMENTED(m_draw_indirect_args_base_addr == 0);
 
@@ -3851,6 +3869,7 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
                                          const volatile uint32_t* count_addr,
                                          uint32_t stride_in_bytes, uint32_t draw_initiator,
                                          bool indexed) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	EXIT_NOT_IMPLEMENTED((draw_initiator & ~0x20u) != 2u);
 	EXIT_NOT_IMPLEMENTED(m_draw_indirect_args_base_addr == 0);
 
@@ -3948,6 +3967,7 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 void CommandProcessor::DispatchDirect(uint32_t thread_group_x, uint32_t thread_group_y,
                                       uint32_t thread_group_z, uint32_t mode,
                                       uint64_t indirect_args) {
+	GpuThreadWork::Scope work(GpuThreadWork::Compute);
 	m_sh_ctx.SetCsWaveSize(Pm4::ComputeWaveSize(mode));
 	if (m_state_only) {
 		if (auto* record = Spec::Record(); record != nullptr && indirect_args == 0)
@@ -4003,6 +4023,7 @@ void CommandProcessor::DispatchIndirect(uint32_t data_offset, uint32_t mode) {
 }
 
 void CommandProcessor::DispatchIndirectAddress(uint64_t args_addr, uint32_t mode) {
+	GpuThreadWork::Scope work(GpuThreadWork::Compute);
 	// (A state pass: its state only.)
 	if (m_state_only) return m_sh_ctx.SetCsWaveSize(Pm4::ComputeWaveSize(mode));
 	struct DispatchIndirectArgs {
@@ -4034,6 +4055,7 @@ void CommandProcessor::DispatchIndirectAddress(uint64_t args_addr, uint32_t mode
 }
 
 bool CommandProcessor::DrawIndexAuto(DrawAutoArgs args) {
+	GpuThreadWork::Scope work(GpuThreadWork::Draws);
 	CheckBuffer();
 
 	if (args.instance_count == 0) {

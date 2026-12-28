@@ -152,6 +152,7 @@ public:
 	// guest commands queued meanwhile (g_serve_hook).
 	void Wait(uint64_t sequence, bool serve = false) {
 		if (m_done.load(std::memory_order_acquire) >= sequence) return;
+		GpuThreadWork::Scope work(GpuThreadWork::Uploads);
 		const auto start = std::chrono::steady_clock::now();
 		const auto note  = [&] {
 			const auto ns = (std::chrono::steady_clock::now() - start).count();

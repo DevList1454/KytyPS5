@@ -60,10 +60,15 @@ struct FlipNote {
 	std::atomic<int64_t>  ns {0}, idle_ns {0};
 	std::atomic<int64_t>  waits_ns[LiveCensus::Waits] {};
 	std::atomic<uint64_t> made_bytes {0};
+	std::atomic<uint32_t> work[GpuThreadWork::Kinds] {};
 };
 constexpr size_t      Ring = 8192;
 FlipNote              g_ring[Ring];
 std::atomic<uint64_t> g_flips {0};
+
+// How often each kind of work was met on the GPU thread, since the start (the work sampler's; it runs while the panel is on).
+std::atomic<uint32_t> g_work[GpuThreadWork::Kinds] {};
+constexpr int64_t     WorkSampleNs = 500'000;
 
 std::mutex g_long_mutex;
 LongFrame  g_long;           // (g_long_mutex) seconds_ago unset
@@ -111,6 +116,15 @@ Split SplitOf(const FlipNote& a, const FlipNote& b, double frames) {
 	                 ms(a.waits_ns[LiveCensus::WaitFlip], b.waits_ns[LiveCensus::WaitFlip]);
 	split.readback = ms(a.waits_ns[LiveCensus::WaitReadback], b.waits_ns[LiveCensus::WaitReadback]) +
 	                 ms(a.waits_ns[LiveCensus::WaitDownload], b.waits_ns[LiveCensus::WaitDownload]);
+	// The work: the time not waited, by how often each kind was met. (Fewer than 8 in all say nothing.)
+	uint32_t met[GpuThreadWork::Kinds] {}, all = 0;
+	for (uint32_t kind = 0; kind < GpuThreadWork::Kinds; ++kind) {
+		met[kind] = b.work[kind].load(std::memory_order_relaxed) - a.work[kind].load(std::memory_order_relaxed);
+		if (kind != GpuThreadWork::Waiting) all += met[kind];
+	}
+	split.by_kind = all >= 8;
+	for (uint32_t kind = 0; split.by_kind && kind < GpuThreadWork::Kinds; ++kind)
+		if (kind != GpuThreadWork::Waiting) split.work[kind] = split.Work() * met[kind] / all;
 	return split;
 }
 
@@ -736,6 +750,60 @@ void Run(GpuId gpu) {
 
 #endif
 
+// The GPU thread's label looked at every WorkSampleNs while the detailed panel is on. (Its own thread: Run's samples take
+// milliseconds.) Every 30 s a log line with what it found.
+void SampleWork() {
+	LocalPlatform::SetThreadName("Kyty.OverlayWork");
+#if defined(_WIN32)
+	// (A timer of its own resolution, Windows 10 1803 on; else Sleep's 1 to 15.6 ms, which only samples less.)
+	const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
+#endif
+	const auto rest = [&] {
+#if defined(_WIN32)
+		LARGE_INTEGER due;
+		due.QuadPart = -WorkSampleNs / 100;
+		if (timer != nullptr && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != 0)
+			(void)WaitForSingleObject(timer, INFINITE);
+		else Sleep(1);
+#else
+		std::this_thread::sleep_for(std::chrono::nanoseconds(WorkSampleNs));
+#endif
+	};
+	uint32_t told[GpuThreadWork::Kinds] {};
+	int64_t  told_ns = 0;
+	for (;;) {
+		const auto* watched = GpuThreadWork::g_watched.load(std::memory_order_acquire);
+		if (watched == nullptr || Level() < 2) {
+			told_ns = 0;
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			continue;
+		}
+		const uint8_t kind = watched->load(std::memory_order_relaxed);
+		if (kind < GpuThreadWork::Kinds) g_work[kind].fetch_add(1, std::memory_order_relaxed);
+		if (const int64_t now = NowNs(); told_ns == 0 || now - told_ns >= 30'000'000'000) {
+			static constexpr const char* names[] = {"commands", "compute", "weaving", "own draws", "uploads",
+			                                        "page protection", "game requests", "submits", "waiting"};
+			static_assert(std::size(names) == GpuThreadWork::Kinds);
+			uint32_t met[GpuThreadWork::Kinds] {}, all = 0;
+			for (uint32_t k = 0; k < GpuThreadWork::Kinds; ++k) {
+				const auto count = g_work[k].load(std::memory_order_relaxed);
+				all += met[k]    = count - std::exchange(told[k], count);
+			}
+			if (told_ns != 0 && all != 0) {
+				std::string line;
+				for (uint32_t k = 0; k < GpuThreadWork::Kinds; ++k) {
+					char part[48];
+					std::snprintf(part, sizeof(part), "%s%s %.1f %%", k != 0 ? ", " : "", names[k], 100.0 * met[k] / all);
+					line += part;
+				}
+				std::printf("Overlay: the GPU thread's time over %.0f s, %u samples: %s\n", static_cast<double>(now - told_ns) / 1e9, all, line.c_str());
+			}
+			told_ns = now;
+		}
+		rest();
+	}
+}
+
 } // namespace
 
 std::atomic<int>& LevelState() {
@@ -766,6 +834,8 @@ void NoteFlip(int64_t now_ns, int64_t idle_ns) {
 	for (uint32_t wait = 0; wait < LiveCensus::Waits; ++wait)
 		note.waits_ns[wait].store(LiveCensus::g_outer_waits_ns[0][wait], std::memory_order_relaxed);
 	note.made_bytes.store(OverlayTally::g_made_bytes.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	for (uint32_t kind = 0; kind < GpuThreadWork::Kinds; ++kind)
+		note.work[kind].store(g_work[kind].load(std::memory_order_relaxed), std::memory_order_relaxed);
 	g_flips.store(flip + 1, std::memory_order_release);
 	static int64_t frame_before = 0; // (the GPU thread's)
 	const auto&    before       = g_ring[(flip + Ring - 1) % Ring];
@@ -874,7 +944,10 @@ void NoteGameThread(uint64_t os_thread_id) {
 }
 
 void StartMachine(const GpuId& gpu) {
-	std::call_once(g_machine_started, [&] { std::thread(Run, gpu).detach(); });
+	std::call_once(g_machine_started, [&] {
+		std::thread(Run, gpu).detach();
+		std::thread(SampleWork).detach();
+	});
 }
 
 Machine LatestMachine() {

@@ -4037,6 +4037,7 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 
 // The CPU-dirty pages of a mapped range copied into the buffer (the written ones then GPU-owned).
 void BufferCache::UploadDirtyRanges(Buffer& buffer, uint64_t vaddr, uint64_t size, bool is_written) {
+	GpuThreadWork::Scope work(GpuThreadWork::Uploads);
 	// Texture bytes of an image that went come back asynchronously (texture-offload.h): read after they land, not the
 	// discarded pages' zeros (dark textures after a death's reload under a small video memory budget). The restore's
 	// download is submitted first; the offload worker writes the bytes back when the GPU is done.
@@ -4179,6 +4180,7 @@ void BufferCache::SynchronizeBufferHot(Buffer& buffer, uint64_t vaddr, uint64_t 
 // the region marked as holding skipped pages). What it uploads is noted (HotConstants::NoteUpload). Its twin is
 // UploadDirtyRanges: a change there belongs here too.
 void BufferCache::UploadDirtyRangesExcept(Buffer& buffer, uint64_t vaddr, uint64_t size) {
+	GpuThreadWork::Scope work(GpuThreadWork::Uploads);
 	// Texture bytes of an image that went come back asynchronously (texture-offload.h): read after they land, not the
 	// discarded pages' zeros (dark textures after a death's reload under a small video memory budget). The restore's
 	// download is submitted first; the offload worker writes the bytes back when the GPU is done.
@@ -5778,6 +5780,7 @@ uint32_t BufferCache::RegisteredOverSince(uint64_t epoch, uint64_t vaddr, uint64
 }
 
 void BufferCache::SynchronizeRegionRequest(SyncRegionRequest& request) {
+	GpuThreadWork::Scope work(GpuThreadWork::Uploads);
 	SlowLog::Scope slow([&](double ms) {
 		std::printf("SLOW SynchronizeRegionRequest %.1f ms addr=0x%llx size=0x%llx\n", ms,
 		            static_cast<unsigned long long>(request.address), static_cast<unsigned long long>(request.size));
