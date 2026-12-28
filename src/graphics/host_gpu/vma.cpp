@@ -442,6 +442,38 @@ void GraphicContext::LogVideoMemory(const char* label) const {
 	std::fflush(stdout);
 }
 
+// (A function, not a lambda: one more would renumber this file's others, and the compiler's profile knows them by number.)
+static bool MovedMuch(uint64_t now, uint64_t told) {
+	return (now > told ? now - told : told - now) >= (uint64_t {256} << 20u);
+}
+
+void GraphicContext::LogBlocks(uint64_t flip, uint64_t line) const {
+	if (allocator == nullptr) return;
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+	VmaStatistics video {}, pool {};
+	for (uint32_t heap = 0; heap < physical_device_memory_properties.memoryHeapCount; heap++) {
+		if (!(physical_device_memory_properties.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) continue;
+		video.blockCount += budgets[heap].statistics.blockCount;
+		video.blockBytes += budgets[heap].statistics.blockBytes;
+		video.allocationBytes += budgets[heap].statistics.allocationBytes;
+	}
+	const uint64_t room = video.blockBytes - std::min(video.blockBytes, video.allocationBytes);
+	// (The GPU thread's.)
+	static uint64_t told_blocks = 0, told_room = 0, lines = 0;
+	static auto     told_at = std::chrono::steady_clock::time_point {};
+	const auto      now     = std::chrono::steady_clock::now();
+	if (!MovedMuch(video.blockBytes, told_blocks) && !MovedMuch(room, told_room) && now - told_at < std::chrono::minutes(5)) return;
+	if (lines++ >= 1000) return;
+	told_blocks = video.blockBytes, told_room = room, told_at = now;
+	if (small_pool != nullptr) vmaGetPoolStatistics(allocator, small_pool, &pool);
+	std::printf("Video memory blocks (flip %" PRIu64 "): %u from the driver, %" PRIu64 " MiB, %" PRIu64 " MiB of it room between things; %u of them the small things', %" PRIu64
+	            " MiB, room %" PRIu64 "; in use %" PRIu64 " MiB, the caches clear from %" PRIu64 "\n",
+	            flip, video.blockCount, static_cast<uint64_t>(video.blockBytes) >> 20u, room >> 20u, pool.blockCount, static_cast<uint64_t>(pool.blockBytes) >> 20u,
+	            static_cast<uint64_t>(pool.blockBytes - pool.allocationBytes) >> 20u, GetDeviceMemoryUsage() >> 20u, line >> 20u);
+	std::fflush(stdout);
+}
+
 uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 	if (!CanReportMemoryUsage() || allocator == nullptr) {
 		return 0;

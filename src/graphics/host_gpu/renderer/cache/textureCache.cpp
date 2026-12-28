@@ -6677,6 +6677,7 @@ void TextureCache::RunGarbageCollector() {
 			m_graphics.LogVideoMemory(label);
 		}
 	}
+	if (tick % 60 == 0) m_graphics.LogBlocks(tick, std::min(m_trigger_gc_memory, m_buffer_cache.CriticalMemory()));
 	// And one on the PC's memory when the emulator's working set or private bytes moved by 1 GiB, or the memory the
 	// system has left went under 2 GiB or back (checked every 60 flips; issue #47: "the emulator uses all 32 GB of my
 	// RAM", with spiky frame times, and nothing in its log said how much it held).

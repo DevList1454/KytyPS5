@@ -213,6 +213,9 @@ struct GraphicContext {
 	[[nodiscard]] uint64_t DriverVideoMemory() const;
 	// A log line on where the video memory goes (Windows' and VMA's figures): diagnostics.
 	void                   LogVideoMemory(const char* label) const;
+	// ... and one on the allocator's blocks of it and the room between things in them, when either moved by 256 MiB, or after five minutes
+	// (asked every 60 flips; `line`: from where the caches clear). Cheap: of the allocator's sums, nothing is walked.
+	void                   LogBlocks(uint64_t flip, uint64_t line) const;
 	[[nodiscard]] uint64_t GetTotalMemoryBudget() const;
 	// `guest_texture`: an image of the guest's (Image, image.cpp), not one of the emulator's own (presenter, frame generation, super
 	// resolution): KYTY_TEXTURE_HOST_MODE=pd places only those flexibly.
