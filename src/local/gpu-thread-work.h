@@ -1,6 +1,6 @@
 #pragma once
 // What the GPU thread is doing right now, for the detailed panel (perf-overlay.h): a label the thread writes where it goes
-// from one kind of work to another (a store, nothing decided by it), read by the panel's sampling thread some 2,000 times
+// from one kind of work to another (a store, nothing decided by it), read by a thread of the panel's 1,000 to 2,000 times
 // a second while that panel is on. How often a kind is met is its share of the thread's time.
 
 #include <atomic>

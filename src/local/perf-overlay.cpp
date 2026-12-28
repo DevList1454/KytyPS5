@@ -750,7 +750,8 @@ void Run(GpuId gpu) {
 
 #endif
 
-// The GPU thread's label looked at every WorkSampleNs while the detailed panel is on. (Its own thread: Run's samples take
+// The GPU thread's label looked at while the detailed panel is on: every WorkSampleNs, on Windows by its timer's steps every
+// millisecond. (Its own thread: Run's samples take
 // milliseconds.) Every 30 s a log line with what it found.
 void SampleWork() {
 	LocalPlatform::SetThreadName("Kyty.OverlayWork");
