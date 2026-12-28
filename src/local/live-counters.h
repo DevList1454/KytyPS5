@@ -676,6 +676,7 @@ enum Id : uint32_t {
 	PieceMemories,       // KYTY_BUFFER_PIECES: pieces of the game's memory given one memory of the card's
 	PieceMemoryBytes,    // ... their bytes
 	PieceMemoryUs,       // ... the GPU thread's time to make them, microseconds
+	PieceInHoles,        // ... of the memories made: in room the card's blocks had already (KYTY_HOLES_FIRST)
 	PieceRefused,        // ... pieces not given one: no room on the card, or a driver whose buffers can't lie so
 	PieceBuffers,        // buffers bound into such a memory: none of their own asked for
 	PieceJoins,          // ... old ones joined into them where they lay
@@ -758,7 +759,7 @@ inline constexpr const char* Names[Count] = {
     "levels_current_compared", "levels_current_mismatch", "flat_volume_shown", "flat_volume_kept", "flat_volume_copies",
     "video_memory_wait_us", "weave_hold_wait_us", "window_let_go", "window_let_go_out", "lock_wait_us", "freed_block_us", "spare_block_made", "spare_block_used", "spare_block_missed",
     "spare_block_kept", "spare_block_wait_us",
-    "piece_memories", "piece_memory_bytes", "piece_memory_us", "piece_refused", "piece_buffers", "piece_joins", "piece_join_bytes",
+    "piece_memories", "piece_memory_bytes", "piece_memory_us", "piece_in_holes", "piece_refused", "piece_buffers", "piece_joins", "piece_join_bytes",
     "piece_taken_over", "piece_compared", "piece_mismatch", "piece_no_area", "piece_over_edge", "piece_part_mapped", "piece_old_lives", "piece_cut", "piece_runs_cut", "piece_behind_copies", "piece_behind_bytes", "piece_behind_uploads", "piece_behind_compared", "piece_behind_mismatch", "piece_across", "piece_across_far", "piece_areas_told", "piece_areas_freed", "piece_old_cut", "piece_seldom",
     "weave_hole_packet", "weave_hole_pair", "weave_hole_shaders", "weave_hole_variant", "weave_hole_state", "weave_hole_targets",
     "weave_hole_tables", "weave_hole_set", "weave_hole_buffer", "weave_hole_ring_room", "weave_hole_memory", "weave_hole_other",

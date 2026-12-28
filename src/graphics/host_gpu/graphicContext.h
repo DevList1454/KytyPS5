@@ -250,6 +250,10 @@ struct GraphicContext {
 	// a pool and it is small. LeaveSmallPool: it got none there, and asks as if there were no such pool (false: it hadn't asked there).
 	void                          AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes) const;
 	bool                          LeaveSmallPool(VmaAllocationCreateInfo& info) const;
+	// KYTY_HOLES_FIRST (holes_first; vma.cpp): whether what can do without a place asks first for room the blocks have already. AskHole:
+	// an allocation (of the kinds above) is to get that or fail, never a new block.
+	[[nodiscard]] bool            HolesFirst() const;
+	void                          AskHole(VmaAllocationCreateInfo& info, uint64_t bytes) const;
 	// The buffers the hidden scenery's helper makes (KYTY_HIDDEN_AHEAD): a pool of its own, whose lock no other thread's
 	// allocations take.
 	VmaPool                       ahead_buffer_pool = nullptr;

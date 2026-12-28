@@ -444,7 +444,7 @@ static bool FitByPages(const GraphicContext& graphics, vk::BufferUsageFlags flag
 	return g_fit != 0;
 }
 
-std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint64_t cpu_address, vk::BufferUsageFlags flags, uint64_t size) {
+std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint64_t cpu_address, vk::BufferUsageFlags flags, uint64_t size, bool in_hole) {
 	EXIT_IF(graphics.allocator == nullptr || size == 0);
 	if (!FitByPages(graphics, flags)) return nullptr;
 	uint32_t   families[2] {};
@@ -455,6 +455,7 @@ std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint6
 	allocation.flags         = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
 	allocation.usage         = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 	allocation.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+	if (in_hole) graphics.AskHole(allocation, size);
 	std::shared_ptr<BufferMemory> memory(new BufferMemory(graphics, cpu_address, size));
 	if (vmaCreateBuffer(graphics.allocator, &info, &allocation, &memory->m_whole, &memory->m_allocation, nullptr) != VK_SUCCESS) {
 		memory->m_whole      = VK_NULL_HANDLE;

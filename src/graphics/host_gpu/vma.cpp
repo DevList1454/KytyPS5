@@ -285,6 +285,29 @@ bool GraphicContext::LeaveSmallPool(VmaAllocationCreateInfo& info) const {
 	return true;
 }
 
+// KYTY_HOLES_FIRST (holes_first, 1 with the weave, 0 without; `set` live; only beside the pool above): a hole is room.
+//
+// What is asked whether the card has room for it (a memory for one of the game's large areas, KYTY_BUFFER_PIECES; a hidden texture,
+// KYTY_HIDDEN_AHEAD) was measured against the video memory in use, by whole blocks, and as if it took a new one. But the blocks have room
+// between things, 2 to 4 GB of it on a 16 GB card after some worlds, and what goes there takes nothing of the card. An area refused is
+// made anew at each growth instead, in memory of its own: 693 times in the ten minutes after a card had passed the line, 255 MiB a second
+// at the end, which kept it past the line for good (KytyPS5 v3 S433, S434).
+// So the allocator is asked first, for a place in a block it has: no block is fetched under its lock. No place: the rule as before.
+bool GraphicContext::HolesFirst() const {
+	static const auto& on = LiveSwitch::FindBase("holes_first");
+	return small_pool != nullptr && on.load(std::memory_order_relaxed) != 0;
+}
+
+void GraphicContext::AskHole(VmaAllocationCreateInfo& info, uint64_t bytes) const {
+	info.pool           = bytes <= SmallThing ? small_pool : nullptr;
+	info.memoryTypeBits = 1u << small_pool_type; // (not the video memory the processor sees, which is for other things)
+	info.requiredFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+	info.flags |= VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT;
+	// (Every 30 of its operations the allocator has the driver tell it the budget, with its lock held: here, before, without it.)
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+}
+
 // Whether an image may lie in the small things' pool: a colour image shaders only sample, without what may ask for other memory.
 static bool IsSmallImage(const vk::ImageCreateInfo& info) {
 	constexpr auto apart = vk::ImageCreateFlagBits::eSparseBinding | vk::ImageCreateFlagBits::eSparseResidency |
