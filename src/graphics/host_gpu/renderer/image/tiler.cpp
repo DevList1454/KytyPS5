@@ -126,7 +126,10 @@ TileManager::Scratch TileManager::AllocateScratch(uint64_t size) {
 	VkBuffer      buffer = VK_NULL_HANDLE;
 	VmaAllocation memory = nullptr;
 	const auto    raw    = static_cast<VkBufferCreateInfo>(create);
+	m_graphics.AskSmallPool(allocate, capacity); // (KYTY_SMALL_BLOCKS)
 	auto          result = vmaCreateBuffer(m_graphics.allocator, &raw, &allocate, &buffer, &memory, nullptr);
+	if (result != VK_SUCCESS && m_graphics.LeaveSmallPool(allocate))
+		result = vmaCreateBuffer(m_graphics.allocator, &raw, &allocate, &buffer, &memory, nullptr);
 	// Out of video memory (a GPU with less of it, or a texture of over a GiB: 10-11 a 1.6 GiB one asked for 2 GiB and the
 	// emulator exited): without the pooled buffers, then in system memory (the GPU reads it slower; the game goes on).
 	if (result != VK_SUCCESS) {

@@ -88,7 +88,7 @@ inline bool Set(const char* name, int64_t value) {
 // buffer_pieces' and shared_page_reads' verify value, 2, is their variable's or a `set`'s. plan_ahead's and pipeline_ahead's lists are made as the pipeline cache is
 // (BaseAsked), hidden_ahead's helper and the game's hook at the start: set on later in a run that began without them, they find
 // nothing. What flat_volumes has the shader prefetch list is decided at the start too (VolumeForms), and all of shader_reserve and
-// prefetch_flat_later; so is wait_log. spare_block's thread is made at the start: set on later in a run that began without it, it does nothing.
+// prefetch_flat_later; so are wait_log and small_blocks. spare_block's thread is made at the start: set on later in a run that began without it, it does nothing.
 // prefetch_forms and prefetch_pieces are here for the record: the pipeline cache reads their variables once, at the start,
 // and no `set` or FollowWeave reaches them after.
 struct BaseValue {
@@ -109,7 +109,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"levels_current", 1},    {"flat_volumes", 1},        {"shader_reserve", 120},
     {"prefetch_flat_later", 1}, {"wait_log", 1},          {"empty_handed", 1},
     {"page_patience", 200},   {"spare_block", 3},         {"buffer_pieces", 1},
-    {"shared_page_reads", 1},
+    {"shared_page_reads", 1}, {"small_blocks", 1},
 };
 
 // A base switch's value while the weave runs (0 for any other name).

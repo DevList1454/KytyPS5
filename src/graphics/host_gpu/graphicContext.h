@@ -188,6 +188,7 @@ struct GraphicContext {
 	[[nodiscard]] bool CreateAllocator();
 	void               DestroyAllocator();
 	void               DestroyAheadPools();
+	void               MakeSmallPool();
 	// Images of the helper's own memory (ahead_image_pool), whose lock it holds while the driver gives it more: DeleteImage hands one
 	// it would free to the helper, which frees them here (FreeAheadImages; DestroyAheadPools those left).
 	void               TagAheadImage(VmaAllocation allocation);
@@ -240,6 +241,15 @@ struct GraphicContext {
 	// The game buffers' own VMA pool (BufferCache), whose blocks BufferCache::Defragment compacts. KYTY_BUFFER_DEFRAG:
 	// on with a small video memory, 0 off, 1 on any GPU. Null: off, game buffers in VMA's default pools.
 	VmaPool                       game_buffer_pool = nullptr;
+	// KYTY_SMALL_BLOCKS (MakeSmallPool, vma.cpp): video memory's small things in blocks of 64 MiB of their own, on cards whose blocks
+	// are larger. Null: where VMA puts them.
+	static constexpr uint64_t     SmallBlock = uint64_t {64} << 20u, SmallThing = uint64_t {16} << 20u;
+	VmaPool                       small_pool      = nullptr;
+	uint32_t                      small_pool_type = UINT32_MAX; // its memory type: video memory
+	// An allocation of so many bytes, a buffer of usages AllFlags has or a sampled colour image, asks for a place there, if there is such
+	// a pool and it is small. LeaveSmallPool: it got none there, and asks as if there were no such pool (false: it hadn't asked there).
+	void                          AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes) const;
+	bool                          LeaveSmallPool(VmaAllocationCreateInfo& info) const;
 	// The buffers the hidden scenery's helper makes (KYTY_HIDDEN_AHEAD): a pool of its own, whose lock no other thread's
 	// allocations take.
 	VmaPool                       ahead_buffer_pool = nullptr;

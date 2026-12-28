@@ -32,6 +32,7 @@
 #include "graphics/host_gpu/videoMemory.h"
 #include "frame-gen.h"
 #include "live-counters.h"
+#include "live-switch.h"
 #include "local-platform.h"
 #include "overlay-tally.h"
 #include "spare-block.h"
@@ -41,6 +42,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <vulkan/vulkan_format_traits.hpp>
 
 namespace Libs::Graphics {
 
@@ -206,6 +208,7 @@ bool GraphicContext::CreateAllocator() {
 		std::printf("Game buffers: %s\n", game_buffer_pool != nullptr ? "own pool, compacted (KYTY_BUFFER_DEFRAG=0 turns it off)"
 		                                                               : "pool failed, default pools");
 	}
+	if (LiveSwitch::AtStart("small_blocks") != 0 && g_block > SmallBlock && !small_video_memory) MakeSmallPool();
 	LogVideoMemory("start");
 	g_report_allocator          = allocator;
 	g_report_context            = this;
@@ -215,6 +218,93 @@ bool GraphicContext::CreateAllocator() {
 }
 
 static void DestroyImagePool(VmaAllocator allocator);
+
+// KYTY_SMALL_BLOCKS (small_blocks, 1 with the weave, 0 without; read at the start): the small things of video memory in blocks of 64 MiB
+// of their own, on cards whose blocks are 256 MiB.
+//
+// Why. The driver gets a block back only when nothing lies in it. While a level loads, its buffers and textures are made between those of
+// the level before, which go some 20 s later: then every block holds a few that stay. In 27 minutes through five worlds on a 16 GB card
+// no block of the first minute ever went back, one of them for the sake of 0.3 MiB; at the end 4.5 GB of the 14.2 in use were room
+// between things (KytyPS5 v3 S433). All that watches the video memory in use goes by whole blocks: past the caches' critical level the
+// large areas get no memory of their own any more (KYTY_BUFFER_PIECES), so that each time one grows it is made anew, which takes more
+// blocks and keeps the card there.
+// - What goes in: things of 16 MiB and less, some 99 in 100: the game's buffers, the tiler's scratch buffers, and images that shaders
+//   only sample. A block of 64 MiB is empty sooner, and what is larger no longer has them between itself and the next: it fits again
+//   where another large one was. What the GPU draws into stays where it was: few come and go.
+// - Not where blocks are 64 MiB already (a card under 13 GiB), nor on one short of video memory, whose buffers have a pool of their own.
+// - A block of 64 MiB is fetched from AMD's Windows driver in 2.3 ms, one of 256 in 6.0. How many there are costs a submission nothing
+//   there (16 to 128 of them, S434).
+// VMA doesn't look whether a thing may lie in the memory type of a pool it is named. The specification does: the types are the same for
+// all buffers of the same usages, a buffer of fewer usages has at least these; and the same for all colour images of optimal tiling,
+// whatever their format, size and other usages, but for a few flags (IsSmallImage). So the pool is made if one of each kind has the same.
+void GraphicContext::MakeSmallPool() {
+	VkBufferCreateInfo buffer {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+	buffer.size  = uint64_t {64} << 10u;
+	buffer.usage = static_cast<VkBufferUsageFlags>(AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress);
+	VkImageCreateInfo image {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+	image.imageType   = VK_IMAGE_TYPE_2D;
+	image.format      = VK_FORMAT_R8G8B8A8_UNORM;
+	image.extent      = {256, 256, 1};
+	image.mipLevels   = 1;
+	image.arrayLayers = 1;
+	image.samples     = VK_SAMPLE_COUNT_1_BIT;
+	image.tiling      = VK_IMAGE_TILING_OPTIMAL;
+	image.usage       = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	VmaAllocationCreateInfo allocation {};
+	allocation.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+	allocation.usage         = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	uint32_t          of_buffers = UINT32_MAX, of_images = UINT32_MAX;
+	VmaPoolCreateInfo pool {};
+	pool.blockSize = SmallBlock;
+	if (vmaFindMemoryTypeIndexForBufferInfo(allocator, &buffer, &allocation, &of_buffers) == VK_SUCCESS &&
+	    vmaFindMemoryTypeIndexForImageInfo(allocator, &image, &allocation, &of_images) == VK_SUCCESS && of_buffers == of_images) {
+		pool.memoryTypeIndex = of_buffers;
+		if (vmaCreatePool(allocator, &pool, &small_pool) != VK_SUCCESS) small_pool = nullptr;
+	}
+	if (small_pool != nullptr) small_pool_type = of_buffers;
+	std::printf("Small blocks: %s (KYTY_SMALL_BLOCKS=0 turns them off)\n",
+	            small_pool != nullptr ? "things of video memory of 16 MiB and less in blocks of 64 MiB"
+	                                  : "no pool, this driver wants buffers and textures in different memory");
+}
+
+void GraphicContext::AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes) const {
+	if (small_pool == nullptr || bytes > SmallThing) return;
+	info.pool = small_pool;
+	// (A pool with a block size of its own takes a new block past the system's budget too, where the others go elsewhere: so near it only
+	// the room it has.)
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+	const auto& heap = budgets[physical_device_memory_properties.memoryTypes[small_pool_type].heapIndex];
+	if (heap.usage + SmallBlock > heap.budget) info.flags |= VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT;
+}
+
+bool GraphicContext::LeaveSmallPool(VmaAllocationCreateInfo& info) const {
+	if (small_pool == nullptr || info.pool != small_pool) return false;
+	info.pool = nullptr;
+	info.flags &= ~static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT);
+	return true;
+}
+
+// Whether an image may lie in the small things' pool: a colour image shaders only sample, without what may ask for other memory.
+static bool IsSmallImage(const vk::ImageCreateInfo& info) {
+	constexpr auto apart = vk::ImageCreateFlagBits::eSparseBinding | vk::ImageCreateFlagBits::eSparseResidency |
+	                       vk::ImageCreateFlagBits::eSparseAliased | vk::ImageCreateFlagBits::eProtected |
+	                       vk::ImageCreateFlagBits::eSplitInstanceBindRegions;
+	return info.pNext == nullptr && info.tiling == vk::ImageTiling::eOptimal && !(info.flags & apart) &&
+	       GraphicContext::IsTextureUsage(info.usage) && !vk::hasDepthComponent(info.format) && !vk::hasStencilComponent(info.format);
+}
+
+// About what an image takes: its levels' texel blocks.
+static uint64_t ImageBytes(const vk::ImageCreateInfo& info) {
+	const auto block  = vk::blockExtent(info.format);
+	uint64_t   blocks = 0;
+	for (uint32_t level = 0; level < info.mipLevels; ++level) {
+		const uint64_t width = std::max(info.extent.width >> level, 1u), height = std::max(info.extent.height >> level, 1u),
+		               depth = std::max(info.extent.depth >> level, 1u);
+		blocks += ((width + block[0] - 1u) / block[0]) * ((height + block[1] - 1u) / block[1]) * ((depth + block[2] - 1u) / block[2]);
+	}
+	return blocks * vk::blockSize(info.format) * info.arrayLayers * static_cast<uint32_t>(info.samples);
+}
 
 // (KYTY_HIDDEN_AHEAD's; only empty ones, as the game buffers' pool.)
 void GraphicContext::DestroyAheadPools() {
@@ -244,6 +334,12 @@ void GraphicContext::DestroyAllocator() {
 		vmaGetPoolStatistics(allocator, game_buffer_pool, &statistics);
 		if (statistics.allocationCount == 0) vmaDestroyPool(allocator, game_buffer_pool);
 		game_buffer_pool = nullptr;
+	}
+	if (small_pool != nullptr) {
+		VmaStatistics statistics {}; // (as the game buffers' pool)
+		vmaGetPoolStatistics(allocator, small_pool, &statistics);
+		if (statistics.allocationCount == 0) vmaDestroyPool(allocator, small_pool);
+		small_pool = nullptr;
 	}
 	DestroyAheadPools();
 	vmaDestroyAllocator(allocator);
@@ -707,6 +803,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		if (prefer_device) alloc_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 		else alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
 	}
+	if (small_pool != nullptr && IsSmallImage(image_info)) AskSmallPool(alloc_info, ImageBytes(image_info));
 	vk::Result result = vk::Result::eSuccess;
 	const auto create = [&] {
 		vk::Image::CType native_image = VK_NULL_HANDLE;
@@ -718,7 +815,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 	};
 	// Out of video memory: without the freed images kept for reuse, then in system memory (slower
 	// to sample, but the game goes on).
-	if (!create()) {
+	if (!create() && !(LeaveSmallPool(alloc_info) && create())) {
 		TrimImagePool();
 		if (!create()) {
 			alloc_info.requiredFlags  = 0;

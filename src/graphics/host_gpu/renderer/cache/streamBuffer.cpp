@@ -300,6 +300,8 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 	// A game buffer goes in the game buffers' pool (graphicContext.h), with no room there where VMA puts it.
 	if (usage == MemoryUsage::DeviceLocal && with_bda && cpu_address != 0 && !forced_spill)
 		allocation_info.pool = graphics.game_buffer_pool;
+	if (allocation_info.pool == nullptr && usage == MemoryUsage::DeviceLocal && with_bda && cpu_address != 0 && !forced_spill)
+		graphics.AskSmallPool(allocation_info, size); // (KYTY_SMALL_BLOCKS; so too with no room there)
 
 	// KYTY_TEST_BUFFER_FAIL_MB=<n> (a test): the first game buffer of at least n MiB fails its first 5 tries, as when
 	// memory runs short, so that the retry (GraphicContext::RetryAllocation) can be watched.
@@ -318,6 +320,7 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 	};
 	bool created = create();
 	if (!created && allocation_info.pool != nullptr) {
+		(void)graphics.LeaveSmallPool(allocation_info);
 		allocation_info.pool = nullptr;
 		created              = create();
 	}
