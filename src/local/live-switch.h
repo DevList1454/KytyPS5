@@ -112,7 +112,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"shared_page_reads", 1}, {"small_blocks", 1},      {"holes_first", 1},
     {"old_world_first", 1},   {"keep_pairs", 1},          {"layers_at_once", 1},
     {"world_plans", 1},       {"hidden_near", 2048},   {"hidden_again", 1},
-    {"holes_past", 1},        {"empty_blocks", 1},     {"large_alone", 1},
+    {"holes_past", 1},        {"empty_blocks", 1},
 };
 
 // A base switch's value while the weave runs (0 for any other name).

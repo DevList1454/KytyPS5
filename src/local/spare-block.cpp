@@ -87,8 +87,4 @@ uint64_t Held() noexcept {
 	return Large::Held() + Small::Held();
 }
 
-bool LargeReady() noexcept {
-	return Large::Held() != 0;
-}
-
 } // namespace SpareBlock

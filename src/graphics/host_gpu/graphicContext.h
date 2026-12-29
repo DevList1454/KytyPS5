@@ -258,12 +258,6 @@ struct GraphicContext {
 	// the closer it comes the more room hidden scenery leaves for what is drawn (HiddenAhead::RoomKept).
 	static constexpr uint64_t     NearLine = uint64_t {1536} << 20u;
 	uint32_t                      small_pool_type = UINT32_MAX; // its memory type: video memory
-	// KYTY_LARGE_ALONE (large_alone; vma.cpp): whether something of so many bytes that finds no hole gets memory of its own now, not a block of many
-	// for others to stay in. NoteFill: once a flip, what is in use, and from where the caches clear (TextureCache::ClearsFrom).
-	[[nodiscard]] bool            LargeAlone(uint64_t bytes) const;
-	static void                   NoteFill(uint64_t used, uint64_t line) noexcept;
-	// Whether the allocator's own blocks have a hole for so many bytes. (Under a read lock: some 10 us.)
-	[[nodiscard]] bool            LargeHole(uint64_t bytes) const;
 	// An allocation of so many bytes, a buffer of usages AllFlags has or a sampled colour image, asks for a place there, if there is such
 	// a pool and it is small. LeaveSmallPool: it got none there, and asks as if there were no such pool (false: it hadn't asked there).
 	void                          AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes) const;

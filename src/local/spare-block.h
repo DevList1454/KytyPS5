@@ -51,8 +51,6 @@ void Stop();
 void AtFlip(uint64_t used, uint64_t line) noexcept;
 // What of the memory the driver says is in use may be the spare's (never less than is): the caches' figure is without it.
 [[nodiscard]] uint64_t Held() noexcept;
-// Whether one of the allocator's own size lies ready, or is on its way (KYTY_LARGE_ALONE).
-[[nodiscard]] bool LargeReady() noexcept;
 
 } // namespace SpareBlock
 

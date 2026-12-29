@@ -44,9 +44,9 @@ inline constexpr vk::BufferUsageFlags AllFlags =
 class BufferMemory {
 public:
 	// Null where the card has no room for it, or wants buffers placed otherwise than by 16 KiB (then a buffer gets memory of its own, as
-	// without this). `in_hole`: only in room the card's blocks have already (GraphicContext::AskHole). `alone`: memory of its own (LargeAlone).
+	// without this). `in_hole`: only in room the card's blocks have already (GraphicContext::AskHole).
 	[[nodiscard]] static std::shared_ptr<BufferMemory> Make(GraphicContext& graphics, uint64_t cpu_address, vk::BufferUsageFlags flags,
-	                                                        uint64_t size, bool in_hole = false, bool alone = false);
+	                                                        uint64_t size, bool in_hole = false);
 	~BufferMemory();
 	KYTY_CLASS_NO_COPY(BufferMemory);
 

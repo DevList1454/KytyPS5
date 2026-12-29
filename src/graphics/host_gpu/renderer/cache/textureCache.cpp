@@ -6863,7 +6863,6 @@ void TextureCache::RunGarbageCollector() {
 	m_collects_above.store(collect_above, std::memory_order_relaxed);
 	m_used_at_flip.store(m_total_used_memory, std::memory_order_relaxed);
 	SpareBlock::AtFlip(m_total_used_memory, ClearsFrom()); // (KYTY_SPARE_BLOCK)
-	GraphicContext::NoteFill(m_total_used_memory, ClearsFrom()); // (KYTY_LARGE_ALONE)
 	if (m_total_used_memory < collect_above || below == 0) {
 		return;
 	}
