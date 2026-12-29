@@ -5267,7 +5267,7 @@ bool RenderExecutor::TableDispatch(CommandBuffer& buffer, uint32_t groups_x, uin
 		if (indirect_args != 0) {
 			// As DispatchDirect's: the arguments' owner, made current.
 			cache.EnsureBufferContents(indirect_args, 3u * sizeof(uint32_t));
-			const auto id = cache.FindBuffer(indirect_args, 3u * sizeof(uint32_t));
+			const auto id = cache.FindBufferToRead(indirect_args, 3u * sizeof(uint32_t)); // (as they were looked up just now)
 			if (Spec::Current() != nullptr && Spec::Current()->refused != nullptr) return false;
 			auto& owner     = cache.GetBuffer(id);
 			indirect_buffer = owner.Handle();
