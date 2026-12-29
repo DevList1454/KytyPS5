@@ -1525,10 +1525,16 @@ bool TryWriteBacking(uint64_t vaddr, const void* data, uint64_t size) {
 	       ToldAhead(g_guest_address_space->TryWriteBacking(vaddr, data, size), vaddr, size);
 }
 
+// (Nor where something made ahead of its first use may lie, KYTY_HIDDEN_AHEAD: its table is to be told, and its lock may be waited for. A call
+// for a call, so that the caller keeps its shape.)
+static bool MayWaitToWrite(uint64_t vaddr, uint64_t size) {
+	return TextureOffload::AnyEnabled() || Graphics::HiddenAhead::MayHold(vaddr, size);
+}
+
 bool TryWriteBackingNoWait(uint64_t vaddr, uint64_t size, const uint8_t* data, const BackingPart* parts, size_t count,
                            bool dry) {
 	// (With an offload on, never: its ranges' backing views may have no access, and giving them back can wait.)
-	if (TextureOffload::AnyEnabled()) return false;
+	if (MayWaitToWrite(vaddr, size)) return false;
 	return g_guest_address_space != nullptr &&
 	       ToldAhead(g_guest_address_space->TryWriteBackingNoWait(vaddr, size, data, parts, count, dry), vaddr, size);
 }

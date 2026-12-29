@@ -167,6 +167,11 @@ public:
 			ahead->m_images.Written(address, size);
 		}
 	}
+	// Whether something made ahead may lie over it, without a lock (Ahead::Table::MayHold).
+	[[nodiscard]] static bool MayHold(uint64_t address, uint64_t size) {
+		const auto* ahead = Active();
+		return ahead != nullptr && (ahead->m_buffers.MayHold(address, size) || ahead->m_images.MayHold(address, size));
+	}
 	// A write fault: true when a watch here ended with it.
 	[[nodiscard]] bool WriteFault(uint64_t address);
 	void               Unmapped(uint64_t address, uint64_t size);
