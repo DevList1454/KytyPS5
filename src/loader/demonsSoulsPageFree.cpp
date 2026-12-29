@@ -242,10 +242,10 @@ void EmitHandOutThunk(Xbyak::CodeGenerator& c, uint64_t resume) {
 	c.jmp(reinterpret_cast<const void*>(resume), Xbyak::CodeGenerator::T_NEAR);
 }
 
-// Where the hand-out's end is, 0: not as 01.007.000 has it, or KYTY_BUFFER_PIECES=0 at the start (then nothing of this is there, as before).
+// Where the hand-out's end is, 0: not as 01.007.000 has it, or the areas aren't used by the start's word (KYTY_BUFFER_PIECES=0, or no weave): then
+// nothing of this is there.
 uint64_t FindHandOut(const Program& program) {
-	const char* const value = std::getenv("KYTY_BUFFER_PIECES");
-	if (value != nullptr && *value != '\0' && std::strtoll(value, nullptr, 10) == 0) return 0;
+	if (LiveSwitch::AtStart("buffer_pieces") == 0) return 0;
 	const auto found = GuestCode::FindUnique(program, GuestCode::Pattern(HandOut));
 	const auto as    = [&](size_t at, std::string_view text) {
 		const GuestCode::Pattern pattern(text);
