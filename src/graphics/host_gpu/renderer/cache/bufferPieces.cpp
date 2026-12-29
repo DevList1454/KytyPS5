@@ -760,7 +760,7 @@ std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t 
 	LiveCounters::Add(LiveCounters::PieceMemoryUs, static_cast<uint64_t>(us));
 	std::erase_if(m_pieces, [](const Piece& piece) { return piece.memory.expired(); });
 	m_pieces.push_back({room.begin, room.end, memory, {}});
-	if (static uint32_t lines = 0; lines++ < 200) { // (the GPU thread's)
+	if (static uint32_t lines = 0; lines++ < 1000) { // (the GPU thread's; some 190 in 23 minutes)
 		uint64_t held = 0, used = size; // (this first buffer: not made yet)
 		for (const auto& piece: m_pieces)
 			if (const auto one = piece.memory.lock()) held += one->Size(), used += one->Used();

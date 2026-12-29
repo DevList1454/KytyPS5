@@ -255,7 +255,7 @@ void HiddenAhead::NoteMissed(uint64_t address, uint64_t size) {
 }
 
 // (Instrument) A frame that made eight sampled images or more itself, once it is over: one line, how many for which reason, as the helper's own
-// lists stand a moment later. 400 lines at the most.
+// lists stand a moment later. 2,000 lines at the most (some 400 in 23 minutes).
 void HiddenAhead::TellMissed() {
 	constexpr size_t Several = 8;
 	std::vector<Missed> missed;
@@ -274,7 +274,7 @@ void HiddenAhead::TellMissed() {
 	for (size_t first = 0; first < missed.size();) {
 		size_t end = first;
 		while (end < missed.size() && missed[end].flip == missed[first].flip) ++end;
-		if (end - first >= Several && m_missed_told < 400) {
+		if (end - first >= Several && m_missed_told < 2000) {
 			std::array<std::pair<size_t, uint64_t>, Went + static_cast<size_t>(Why::Count)> counts {};
 			std::string places;
 			uint64_t    bytes = 0;
