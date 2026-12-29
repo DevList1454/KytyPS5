@@ -512,7 +512,7 @@ void HiddenAhead::Rank() {
 }
 
 uint64_t HiddenAhead::Undrawn() {
-	uint64_t bytes = 0, looked = 0; // (one taken over in a wait too: whether it has been drawn since isn't asked)
+	uint64_t bytes = 0, looked = 0; // (one taken over in a wait too, until TouchKept finds it drawn or gone)
 	for (const auto& [begin, texture]: m_textures) {
 		if (++looked % 16 == 0) Turn();
 		if (texture->begun && (!texture->taken.load(std::memory_order_relaxed) || texture->early.load(std::memory_order_relaxed)))
@@ -2060,6 +2060,7 @@ bool HiddenAhead::TakeOne() {
 		m_offered.store(static_cast<uint32_t>(m_offers.size()), std::memory_order_release);
 	}
 	if (offer.piece == nullptr) return false;
+	if (offer.piece->taken.load(std::memory_order_acquire)) return true; // (its first use came before: drawn, and not for a moment one nobody has drawn)
 	Common::SlotId id {};
 	offer.piece->early.store(true, std::memory_order_relaxed); // (before it is taken: GiveBack may end it at once)
 	if (!offer.image) {
@@ -2118,6 +2119,8 @@ void HiddenAhead::TouchKept() {
 		if (still) {
 			m_kept_at++;
 		} else {
+			// (No longer one of those nobody has drawn: its place there is another's, Undrawn.)
+			kept.offer.piece->early.store(false, std::memory_order_relaxed);
 			kept = std::move(m_kept.back());
 			m_kept.pop_back();
 		}
