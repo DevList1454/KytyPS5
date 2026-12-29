@@ -500,6 +500,7 @@ void GraphicContext::LogBlocks(uint64_t flip, uint64_t line) const {
 	const auto      now     = std::chrono::steady_clock::now();
 	if (!MovedMuch(video.blockBytes, told_blocks) && !MovedMuch(room, told_room) && now - told_at < std::chrono::minutes(5)) return;
 	if (lines++ >= 1000) return;
+	if (lines == 1000) std::printf("Video memory blocks: no more lines like the next\n");
 	told_blocks = video.blockBytes, told_room = room, told_at = now;
 	if (small_pool != nullptr) vmaGetPoolStatistics(allocator, small_pool, &pool);
 	std::printf("Video memory blocks (flip %" PRIu64 "): %u from the driver, %" PRIu64 " MiB, %" PRIu64 " MiB of it room between things; %u of them the small things', %" PRIu64

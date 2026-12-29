@@ -360,7 +360,9 @@ private:
 		m_fillers.Save();
 	}
 
-	void Tell(uint32_t made) const {
+	void Tell(uint32_t made) {
+		if (m_told >= 400) return;
+		if (++m_told == 400) std::printf("Shader memory: no more lines like the next\n");
 		using L = LiveCounters::Id;
 		const auto count = [](L id) { return static_cast<int64_t>(LiveCounters::Value(id)); };
 		const auto held = count(L::PipelineAheadAsked) - count(L::PipelineAheadReady) - count(L::PipelineAheadDropped) -
@@ -377,6 +379,7 @@ private:
 	bool               m_whole  = false;
 	vk::ShaderModule   m_module = nullptr;
 	vk::PipelineLayout m_layout = nullptr;
+	uint32_t           m_told = 0; // (lines of the log)
 	std::thread        m_thread;
 };
 

@@ -23,7 +23,7 @@
 //   caches make room; kept, and given back one by one, 512 MiB under it; at the end, and as soon as the driver refuses the allocator memory, which then asks again. The
 //   caches' figures of what is in use and of what they may use are without it (Held): none lets go of anything sooner for it.
 // - Where the small things of video memory have blocks of 64 MiB of their own (KYTY_SMALL_BLOCKS), up to as many of those are kept beside.
-// Each block made, kept, handed over or given back is a line of the log (400 at the most, and the counts at the end); counted, with
+// Each block made, kept, handed over or given back is a line of the log (400 of each size at the most, and the counts at the end); counted, with
 // those the GPU thread fetched itself: spare_block_made, _kept, _used, _missed, _wait_us.
 
 #include <cstdint>

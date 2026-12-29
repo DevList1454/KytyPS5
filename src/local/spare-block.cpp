@@ -65,15 +65,19 @@ PFN_vkFreeMemory FreeCall() noexcept {
 	return g_two ? Small::FreeCall() : Large::FreeCall();
 }
 
+static void Tell() {
+	std::printf("Spare block: %llu made, %llu kept, %llu handed over (the GPU thread waited %.1f ms for them), %llu times none was there\n",
+	     static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMade)), static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockKept)), static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockUsed)),
+	     static_cast<double>(LiveCounters::Value(LiveCounters::SpareBlockWaitUs)) / 1000.0, static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMissed)));
+	std::fflush(stdout);
+}
+
 void Stop() {
 	if (!std::exchange(g_one, false)) return;
 	Small::Stop(); // (first: it gives back through the other)
 	Large::Stop();
 	g_pool = false;
-	std::printf("Spare block: %llu made, %llu kept, %llu handed over (the GPU thread waited %.1f ms for them), %llu times none was there\n",
-	     static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMade)), static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockKept)), static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockUsed)),
-	     static_cast<double>(LiveCounters::Value(LiveCounters::SpareBlockWaitUs)) / 1000.0, static_cast<unsigned long long>(LiveCounters::Value(LiveCounters::SpareBlockMissed)));
-	std::fflush(stdout);
+	Tell();
 }
 
 void End() {
@@ -81,6 +85,7 @@ void End() {
 	if (g_two) Small::Leave();
 	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
 	while (((g_one && !Large::Left()) || (g_two && !Small::Left())) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	if (g_one) Tell();
 }
 
 // (The small one is told what the large one holds as in use: so both together stay as far under the line as each asks for. Told so of each

@@ -442,6 +442,8 @@ private:
 	bool                                      m_short = false;
 	bool                                      m_past  = false; // past the line where nothing goes into holes: no buffer or texture is made
 	Clock::time_point                         m_past_until {}; // ... until then at the earliest
+	std::string                               m_report_why; // the reasons of the last line that told of nothing made
+	uint32_t                                  m_reports = 0;
 	struct {
 		uint64_t runs = 0, bytes = 0, textures = 0, texture_bytes = 0, shaders = 0, let_go = 0, skipped = 0;
 		std::array<std::array<uint64_t, static_cast<size_t>(Ahead::Why::Count)>, 2> why {}; // (buffers, images)

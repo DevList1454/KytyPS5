@@ -301,6 +301,7 @@ void HiddenAhead::TellMissed() {
 		size_t end = first;
 		while (end < missed.size() && missed[end].flip == missed[first].flip) ++end;
 		if (end - first >= Several && m_missed_told < 2000) {
+			if (m_missed_told == 1999) std::printf("Hidden scenery missed: no more lines like the next\n");
 			std::array<std::pair<size_t, uint64_t>, Went + static_cast<size_t>(Why::Count)> counts {};
 			std::string places;
 			uint64_t    bytes = 0;
@@ -1970,6 +1971,15 @@ void HiddenAhead::Report(Clock::time_point now) {
 			first = false;
 		}
 	}
+	// (Nothing made, and for the reasons of the last such line: no news. 2,000 lines at the most, some 270 an hour.)
+	const bool made = m_told.runs + m_told.textures + m_told.shaders != 0;
+	if ((!made && why == m_report_why) || m_reports >= 2000) {
+		m_told      = {};
+		m_last_work = {};
+		return;
+	}
+	m_report_why = made ? std::string() : why;
+	if (++m_reports == 2000) std::printf("Hidden scenery ahead: no more lines like the next\n");
 	std::printf("[tsc %llu] Hidden scenery ahead: %llu runs (%.1f MB), %llu textures (%.1f MB), %llu shader jobs made of %zu packages' lists in "
 	            "zone 0x%x; "
 	            "%llu there already, %llu let go; %zu wait%s; %.0f MB of images not drawn yet%s\n",

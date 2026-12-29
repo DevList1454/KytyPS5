@@ -110,10 +110,10 @@ void Refresh() {
 	if (g_returned.load() >= from) (void)ReadLater(Now());
 }
 
+std::atomic<uint32_t> g_lines {0}; // (of all kinds: a counter in the function would be one for each kind)
 template <typename... Args>
 void Line(const char* format, Args... args) {
-	static std::atomic<uint32_t> lines {0};
-	const auto                   line = lines.fetch_add(1, std::memory_order_relaxed);
+	const auto line = g_lines.fetch_add(1, std::memory_order_relaxed);
 	if (line >= 400) return;
 	std::printf(format, args...);
 	if (line == 399) std::printf("Spare block: no more lines like these (400 so far); the counters go on\n");
@@ -440,8 +440,9 @@ PFN_vkAllocateMemory Start(const Driver& driver, const VkPhysicalDeviceMemoryPro
 	g_over    = false;
 	g_left    = false;
 	g_thread  = new std::thread(Main);
-	std::printf("Spare block: on, %llu MiB kept ready once the GPU thread's own fetch took 1 ms or longer, and up to %u of those the allocator gives back (KYTY_SPARE_BLOCK=0: off)\n",
-	            static_cast<unsigned long long>(block >> 20u), Limit());
+	// (The switch itself follows once the weave runs.)
+	std::printf("Spare block: on, %llu MiB kept ready once the GPU thread's own fetch took 1 ms or longer; with those the allocator gives back %u held at the most (KYTY_SPARE_BLOCK=0: off)\n",
+	            static_cast<unsigned long long>(block >> 20u), static_cast<uint32_t>(std::clamp<int64_t>(LiveSwitch::AtStart("spare_block"), 0, Most)));
 	std::fflush(stdout);
 	return Allocate;
 }

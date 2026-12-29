@@ -933,6 +933,7 @@ std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t 
 	std::erase_if(m_pieces, [](const Piece& piece) { return piece.memory.expired(); });
 	m_pieces.push_back({room.begin, room.end, memory, {}});
 	if (static uint32_t lines = 0; lines++ < 1000) { // (the GPU thread's; some 190 in 23 minutes)
+		if (lines == 1000) std::printf("Buffer pieces: no more lines like the next\n");
 		uint64_t held = 0, used = size; // (this first buffer: not made yet)
 		for (const auto& piece: m_pieces)
 			if (const auto one = piece.memory.lock()) held += one->Size(), used += one->Used();
