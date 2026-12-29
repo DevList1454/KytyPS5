@@ -162,6 +162,9 @@ public:
 	void Resolve(Image& source, const ImageSubresourceRange& source_range,
 	             const ImageSubresourceRange& destination_range);
 	void CopyImageWithBuffer(Image& source, Buffer& buffer);
+	// (KYTY_LAYERS_AT_ONCE) A level's first `slices` layers or depth slices of `source` through it, as many at once as it holds; false: not so.
+	[[nodiscard]] bool CopyLayersWithBuffer(Image& source, Buffer& buffer, vk::BufferImageCopy from, vk::BufferImageCopy to, uint32_t slices,
+	                                        uint64_t slice_size, vk::CommandBuffer command);
 	void CopyMip(Image& source, uint32_t mip, uint32_t layer);
 
 	// Moves whenever an image becomes (maybe) CPU-dirty: a proof that bound images were clean
