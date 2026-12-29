@@ -1161,7 +1161,7 @@ uint64_t HiddenAhead::LimitShare() {
 bool HiddenAhead::Pace() {
 	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
 	if (flips != m_pace_flip) {
-		const uint64_t share = m_urgent || AtLimit(flips) ? LimitShare() : PacePerFlip;
+		const uint64_t share = m_urgent ? PaceAtLimit : AtLimit(flips) ? LimitShare() : PacePerFlip; // (past the line as fast as may be, however few the frames)
 		m_pace_left          = static_cast<uint32_t>(std::min<uint64_t>(m_pace_left + (flips - m_pace_flip) * share, 2 * share));
 		m_pace_flip = flips;
 	}
