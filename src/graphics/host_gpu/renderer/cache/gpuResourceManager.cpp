@@ -282,6 +282,10 @@ void GpuResourceManager::MapMemoryBatch(const std::vector<std::pair<uint64_t, ui
 	const auto map = [this, &ranges, &areas, aliased] {
 		if (aliased) m_buffer_cache.DrainGuestReadback();
 		for (size_t i = 0; i < ranges.size(); ++i) {
+			// (Since the batch's unmap a draw that claims past its own memory may have sent a range through a buffer reaching
+			// over it, which a freed neighbour then cut to what the table knows, not this range yet: its pages counted as sent
+			// with no buffer there, and the next one would never be given their bytes. All of it is to be sent again.)
+			m_buffer_cache.InvalidateMemory(ranges[i].first, ranges[i].second);
 			m_buffer_cache.PieceMapped(ranges[i].first, ranges[i].second, areas[i].first, areas[i].second);
 			MapOnGpuThread(ranges[i].first, ranges[i].second);
 		}
