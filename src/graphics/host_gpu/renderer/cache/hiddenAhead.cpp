@@ -1160,8 +1160,8 @@ void HiddenAhead::ForgetThings() {
 }
 
 // (As many a second at a higher limit as at 120.)
-static uint64_t LimitShare() {
-	return std::min<uint64_t>(PaceAtLimit, uint64_t {PaceAtLimit} * 120 / Config::GetVblankFrequency());
+uint64_t HiddenAhead::LimitShare() {
+	return std::min<uint64_t>(PaceAtLimit, uint64_t {PaceAtLimit} * 120 / Limit());
 }
 
 bool HiddenAhead::Pace() {
@@ -2021,8 +2021,10 @@ bool HiddenAhead::HeldWork() const {
 	return AtLimit(flips);
 }
 
-// The frames a second at which the emulated display holds the game (60 unless it is set otherwise).
-uint64_t HiddenAhead::Limit() { return Config::GetVblankFrequency(); }
+// The frames a second at which the emulated display holds the game: its own rate (60 unless it is set otherwise), or a part of it.
+uint64_t HiddenAhead::Limit() {
+	return std::max<uint64_t>(Config::GetVblankFrequency() / LiveControl::g_flip_periods.load(std::memory_order_relaxed), 1);
+}
 
 // By the flips' own times: as many as the limit in the last second, less one. (Not so: two loads, no clock read.)
 bool HiddenAhead::AtLimit(uint64_t flips) {

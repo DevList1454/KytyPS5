@@ -82,6 +82,9 @@ inline std::atomic_uint64_t g_flips {0};
 // The steady-clock time (ns) of flip n at [n % FlipTimes], for frame-time percentiles (Measure).
 constexpr size_t             FlipTimes = 8192;
 inline std::atomic<int64_t>  g_flip_times[FlipTimes] {};
+// How many of the display's periods a frame stays at the least, as the last one shown had it (videoOut.cpp): 1, or 2 where the game or the emulator
+// holds it at half the display's rate (30 frames a second at 60 Hz, a menu or generated frames at 120).
+inline std::atomic<uint32_t> g_flip_periods {1};
 // The buffer registrations counter at flip n at [n % FlipTimes] (live `flipsx`: the spike walk's crossing frame,
 // tools/local/SPIKE-WALK.md). Two relaxed loads and a store a flip.
 inline std::atomic<uint64_t> g_flip_registrations[FlipTimes] {};

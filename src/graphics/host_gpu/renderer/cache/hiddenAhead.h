@@ -26,7 +26,7 @@
 // memory tracker, pages the game wrote since left CPU-dirty for that draw's own upload. So does the first lookup that would
 // have made a texture's image (TextureCache::MakeImage), the levels not copied and the pages written since left dirty.
 //
-// Held at the game's frame limit (the emulated display's: 60 a second, or what is set), the GPU thread waits for the game some of each
+// Held at the game's frame limit (the emulated display's: 60 a second, or what is set, or a part of it, as with frames held at 30), the GPU thread waits for the game some of each
 // frame, and takes finished things over in those waits, 5 us at a time (TakeHeld): their first use then finds them in the caches. Only
 // while the last second had as many flips as that, less one; else a thing waits in the table for its first use, and the thread does
 // nothing for it before.
@@ -255,6 +255,7 @@ private:
 
 	[[nodiscard]] bool HeldWork() const;
 	[[nodiscard]] static uint64_t Limit();
+	[[nodiscard]] static uint64_t LimitShare(); // the protections a frame there
 	[[nodiscard]] static bool AtLimit(uint64_t flips); // the game is held there
 	void               Offers(std::shared_ptr<Ahead::Piece> piece, bool image);
 	bool               TakeOne();

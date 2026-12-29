@@ -1,5 +1,6 @@
 #include "graphics/presentation/videoOut.h"
 #include "live-census.h"
+#include "live-control.h"
 #include "live-counters.h"
 #include "live-trace.h"
 #include "time-census.h"
@@ -1476,6 +1477,7 @@ bool FlipQueue::Flip(uint32_t micros, bool between_vblanks) {
 		}
 		if (FlipTimesWanted()) NoteFlip(now, r.done_qpc, between_vblanks);
 		r.cfg->flip_status.count++;
+		LiveControl::g_flip_periods.store(static_cast<uint32_t>(std::max(floor, r.cfg->flip_rate)) + 1u, std::memory_order_relaxed);
 		r.cfg->last_flip_vblank                     = r.cfg->vblank_status.count;
 		r.cfg->flip_status.processTime              = LibKernel::KernelGetProcessTime();
 		r.cfg->flip_status.processTimeCounter       = LibKernel::KernelGetProcessTimeCounter();
