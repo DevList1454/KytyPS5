@@ -183,12 +183,14 @@ public:
 	void               NoteMoved(bool image, Common::SlotId from, Common::SlotId to);
 
 	// --- The GPU thread, in its waits for the game (GuestGpu::ThreadRun) ---
-	// Whether something is to be taken over, or kept from going stale, and the game is held at its limit.
+	// Whether something is to be taken over, and the game is held at its limit.
 	[[nodiscard]] static bool HeldReady() {
 		const auto* const ahead = Active();
 		return ahead != nullptr && ahead->HeldWork();
 	}
 	void TakeHeld();
+	// ... and once a flip, before the caches' collectors: what was taken over so, and nobody has drawn yet, kept from going stale.
+	void TouchKept();
 
 	[[nodiscard]] Ahead::Table& Buffers() { return m_buffers; }
 	[[nodiscard]] Ahead::Table& Images() { return m_images; }
@@ -259,7 +261,6 @@ private:
 	[[nodiscard]] static bool AtLimit(uint64_t flips); // the game is held there
 	void               Offers(std::shared_ptr<Ahead::Piece> piece, bool image);
 	bool               TakeOne();
-	void               TouchKept();
 	void               FindLost();
 	[[nodiscard]] bool PassedOverLeft();
 	void               TellMissed();
@@ -367,7 +368,7 @@ private:
 	// (The GPU thread's.)
 	std::vector<Kept>     m_kept;
 	size_t                m_kept_at   = 0;
-	uint64_t              m_kept_flip = 0; // the flip their last touch was over at
+	Clock::time_point     m_next_touch {}; // when they are touched again
 
 	struct Missed {
 		uint64_t address = 0, size = 0, flip = 0;

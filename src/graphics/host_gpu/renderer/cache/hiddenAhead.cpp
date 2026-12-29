@@ -76,7 +76,7 @@ constexpr auto     NoFlips     = 50ms; // (without one the game loads, or waits)
 constexpr auto     BusyFor     = 5ms;  // (waited for the workers before something is given back)
 constexpr auto     GiveSlice   = 1ms;  // (... and so long of that at a time)
 constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
-constexpr uint64_t TouchFlips  = 600;  // (at the most, five seconds' at the limit: a buffer nobody uses goes stale after 1,800, an image after 20 s)
+constexpr auto     TouchEvery  = 5000ms; // (an image nobody uses goes stale after 20 s, a buffer after 30 or 1,800 flips)
 constexpr size_t   TouchAtOnce = 64;
 constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u;
 constexpr uint64_t ImagesLeft = uint64_t {1024} << 20u, ImagesGiven = uint64_t {768} << 20u; // (under the line, for images: made; given back)
@@ -1035,8 +1035,8 @@ bool HiddenAhead::PassedOverLeft() {
 	});
 }
 
-// What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again, that thing alone. (Kept from going
-// stale only while the game is held at its limit: TouchKept.)
+// What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again, that thing alone. (Its cache let it go
+// for want of memory, or another thing took its place: TouchKept keeps it from going stale.)
 void HiddenAhead::FindLost() {
 	m_lost |= std::exchange(m_refused, false);
 	m_lost |= PassedOverLeft();
@@ -2017,8 +2017,7 @@ void HiddenAhead::Offers(std::shared_ptr<Ahead::Piece> piece, bool image) {
 
 bool HiddenAhead::HeldWork() const {
 	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
-	if (m_offered.load(std::memory_order_relaxed) == 0 && (m_kept.empty() || flips - m_kept_flip < std::min(TouchFlips, 5 * Limit()))) return false;
-	return AtLimit(flips);
+	return m_offered.load(std::memory_order_relaxed) != 0 && AtLimit(flips);
 }
 
 // The frames a second at which the emulated display holds the game: its own rate (60 unless it is set otherwise), or a part of it.
@@ -2040,7 +2039,6 @@ void HiddenAhead::TakeHeld() {
 	const auto start = Clock::now();
 	while (TakeOne())
 		if (Clock::now() - start >= HeldSlice) break;
-	if (m_offered.load(std::memory_order_relaxed) == 0) TouchKept();
 	LiveCounters::Add(LiveCounters::HiddenAheadHeldNs,
 	                  static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()));
 }
@@ -2090,9 +2088,10 @@ void HiddenAhead::NoteMoved(bool image, Common::SlotId from, Common::SlotId to) 
 	}
 }
 
-// Those not used yet touched in their caches, some a call: nothing else does, and they would go as stale. One used, let go or gone is
-// its cache's alone from then on.
+// Those not used yet touched in their caches, some a flip, whatever the frame rate: nothing else does, and they would go as stale while their
+// scenery is still hidden, to be made again. One used, let go or gone is its cache's alone from then on.
 void HiddenAhead::TouchKept() {
+	if (m_kept.empty() || Clock::now() < m_next_touch) return;
 	auto& buffers = m_resources.GetBufferCache();
 	auto& images  = m_resources.GetTextureCache();
 	const std::scoped_lock lock {images.m_lock};
@@ -2116,8 +2115,8 @@ void HiddenAhead::TouchKept() {
 		}
 	}
 	if (m_kept_at < m_kept.size()) return;
-	m_kept_at   = 0;
-	m_kept_flip = LiveControl::g_flips.load(std::memory_order_relaxed);
+	m_kept_at    = 0;
+	m_next_touch = Clock::now() + TouchEvery;
 }
 
 // --- The GPU thread: the buffer cache takes a run over ---

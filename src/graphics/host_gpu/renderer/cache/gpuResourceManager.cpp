@@ -1020,6 +1020,7 @@ void GpuResourceManager::FreshOverwrite(uint64_t vaddr, uint64_t size) {
 }
 
 void GpuResourceManager::RunCollectors() {
+	m_hidden_ahead.TouchKept();
 	// Collection runs per frame: per submission (dozens a frame here) its ages of 16 to 160 ticks
 	// were a few frames, and it deleted what the next frames used again.
 	m_texture_cache.RunGarbageCollector();
