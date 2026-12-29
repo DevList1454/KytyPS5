@@ -310,9 +310,6 @@ struct GraphicContext {
 	[[nodiscard]] bool            CreateImageElsewhere(const VulkanImage& like, uint64_t address, const SparseBlock& from, VulkanImage& made) const;
 	// Whether each of these textures, 1 MiB and larger, would find a hole elsewhere, all at once. (Asked for, and given back.)
 	[[nodiscard]] bool            HolesFor(const SparseBlock& from) const;
-	// (KYTY_MOVE_TEXTURES) A texture that dies in that memory isn't kept for reuse from now on (`gives`), or is again: its memory goes at once, by the
-	// buffers' reclaimer.
-	void                          GiveUpMemory(VkDeviceMemory memory, bool gives) const;
 	// A game buffer made in a hole of the small things' blocks, but not of that block, nor of one that holds less than it did. False: there is none.
 	[[nodiscard]] bool            CreateBufferElsewhere(uint64_t size, uint64_t address, const SparseBlock& from, VkBuffer& buffer, VmaAllocation& memory) const;
 	// So many at the most of the dead textures that lie in it go, their memory by the buffers' reclaimer: how many did.

@@ -6699,7 +6699,6 @@ void TextureCache::RetireStaleImages(uint64_t tick) {
 		m_scene_generation = generation;
 		m_scene_tick       = tick;
 	}
-	if (std::exchange(m_scene_load, SceneTags::Loads()) != m_scene_load) m_load_began = std::chrono::steady_clock::now();
 	if (tick <= MinIdleTicks) return;
 	const uint64_t below = std::min(m_tick_clock.Before(tick, RetireTime), tick - MinIdleTicks);
 	if (below == 0) return;
@@ -6773,6 +6772,7 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 	auto&              load   = m_world_load;
 	static const auto& on    = LiveSwitch::FindBase("old_world_first");
 	const auto         value = on.load(std::memory_order_relaxed);
+	if (std::exchange(m_scene_load, SceneTags::Loads()) != m_scene_load) m_load_began = now; // (after the world's count: SceneTags::Enter)
 	// (RetireStaleImages asked SceneTags just now. The same world's list read again while another world still goes: that comes first.)
 	const bool other = m_scene_generation != load.world, again = std::exchange(load.load, m_scene_load) != m_scene_load;
 	if (other || (again && value >= 2 && (load.same || now - load.began > 10s))) {

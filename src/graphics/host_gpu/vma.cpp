@@ -675,7 +675,6 @@ std::vector<PooledImage> g_image_pool;
 uint64_t                 g_image_pool_bytes = 0;
 std::atomic<uint64_t>    g_pairs_held {0}; // (HoldPairs)
 std::atomic<uint32_t>    g_image_pool_trims {0};
-std::vector<VkDeviceMemory> g_given_up; // (GiveUpMemory; under the pool's mutex)
 
 // (What of the pool's limit is left to it. Read under its mutex or not: the holder changes it once a flip.)
 uint64_t ImagePoolRoom() {
@@ -1051,14 +1050,6 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 		VmaAllocationInfo allocation_info {};
 		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
 		std::scoped_lock lock(g_image_pool_mutex);
-		// (Not one of the helper's own memory, whose block may have got the same handle since: that is freed by the helper.)
-		if (!g_given_up.empty() && allocation_info.pUserData != &g_ahead_image_tag && std::ranges::find(g_given_up, allocation_info.deviceMemory) != g_given_up.end()) [[unlikely]] {
-			VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(device), image.image, nullptr);
-			ReclaimMemory(*this, image.allocation);
-			image.image      = nullptr;
-			image.allocation = nullptr;
-			return;
-		}
 		g_image_pool.push_back({ImagePoolKey(image), image.image, image.allocation, allocation_info.size});
 		g_image_pool_bytes += allocation_info.size;
 		while (g_image_pool_bytes > ImagePoolRoom() && !g_image_pool.empty()) {
@@ -1086,14 +1077,6 @@ VkDeviceMemory GraphicContext::MemoryOf(VmaAllocation allocation) const {
 void GraphicContext::MarkImage(VmaAllocation allocation, uint64_t address) const {
 	if (small_pool == nullptr || allocation == nullptr || allocation->GetUserData() == &g_ahead_image_tag) return;
 	vmaSetAllocationUserData(allocator, allocation, ImageMark(address));
-}
-
-void GraphicContext::GiveUpMemory(VkDeviceMemory memory, bool gives) const {
-	const std::scoped_lock lock(g_image_pool_mutex);
-	if (const auto known = std::ranges::find(g_given_up, memory); gives == (known == g_given_up.end())) {
-		if (gives) g_given_up.push_back(memory);
-		else g_given_up.erase(known);
-	}
 }
 
 // The dead images' memory, sorted. (The image pool's lock is held.)
@@ -1140,6 +1123,8 @@ void GraphicContext::SortBlocks(VmaPool pool) {
 	SortNow(blocks);
 }
 
+static std::pair<bool, uint64_t> FewestFirst(const GraphicContext::SparseBlock& block) { return {block.with, block.bytes}; }
+
 std::vector<GraphicContext::SparseBlock> GraphicContext::SparseBlocks(uint64_t most, uint64_t most_with, const std::vector<VkDeviceMemory>& but) const {
 	std::vector<SparseBlock> found;
 	if (small_pool == nullptr) return found;
@@ -1171,7 +1156,7 @@ std::vector<GraphicContext::SparseBlock> GraphicContext::SparseBlocks(uint64_t m
 		}
 		blocks.GetMutex().UnlockWrite();
 	}
-	std::ranges::stable_sort(found, {}, [](const SparseBlock& block) { return std::pair {block.with, block.bytes}; });
+	std::ranges::stable_sort(found, {}, FewestFirst); // (no lambda: one more would renumber this file's others, by which the compiler's profile knows them)
 	return found;
 }
 

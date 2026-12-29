@@ -699,9 +699,12 @@ void BufferCache::EmptyWith() {
 	auto&              work = m_emptied;
 	const auto         now  = std::chrono::steady_clock::now();
 	if (now < work.next) return;
+	// (What died there since, the old images of what moved: kept for reuse they would hold the block.)
+	const auto dead = m_graphics.DropDeadTexturesIn(work.block.memory, AtOnce);
+	work.dead += dead;
 	GraphicContext::SparseBlock here;
 	const auto                  lives = m_graphics.LivesIn(work.block.memory, here);
-	bool                        done  = lives == GraphicContext::Lives::Gone || (lives == GraphicContext::Lives::Known && here.Empty());
+	bool                        done  = lives == GraphicContext::Lives::Gone || (lives == GraphicContext::Lives::Known && here.Empty() && dead == 0);
 	bool                        fails = lives == GraphicContext::Lives::Other || now >= work.until;
 	uint64_t                    bytes = 0;
 	if (!done && !fails) {
@@ -735,7 +738,6 @@ void BufferCache::EmptyWith() {
 		if (moves != 0) work.until = now + Still;
 		if (!fails) return;
 	}
-	m_graphics.GiveUpMemory(work.block.memory, false);
 	if (auto* const ahead = HiddenAhead::Active(); ahead != nullptr) ahead->Leave(VK_NULL_HANDLE);
 	LeaveBlock(done ? Soon : Later);
 	work.with = false;
@@ -748,7 +750,7 @@ void BufferCache::EmptyWith() {
 	}
 	if (static uint32_t lines = 0; lines++ < 1000) { // (the GPU thread's)
 		std::printf("Small blocks: one with textures %s, %u textures and %u buffers moved out of it (%" PRIu64 " MiB lived there), %u dead ones dropped; in use %" PRIu64
-		            " MiB\n", done ? "emptied" : "left as it is", work.textures, work.moved, work.block.bytes >> 20u, work.dead,
+		            " MiB\n", done ? "emptied" : "given up", work.textures, work.moved, work.block.bytes >> 20u, work.dead,
 		            m_resources->GetTextureCache().UsedAtFlip() >> 20u);
 		std::fflush(stdout);
 	}
@@ -784,7 +786,6 @@ void BufferCache::EmptyBlocks() {
 					if (++looked == 4) break;
 					continue;
 				}
-				m_graphics.GiveUpMemory(block.memory, true);
 				if (auto* const ahead = HiddenAhead::Active(); ahead != nullptr) ahead->Leave(block.memory);
 				work.block = std::move(block);
 				work.with  = true;
