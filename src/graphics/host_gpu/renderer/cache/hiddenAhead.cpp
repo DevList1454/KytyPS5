@@ -694,6 +694,7 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 				break;
 			}
 			span.begin = std::min(span.begin, run.begin), span.end = std::max(span.end, run.end);
+			run.keep.store(false, std::memory_order_relaxed); // (taken over in a wait, it goes by its age there: else the larger one would never be made)
 			m_buffers.GiveUp(run, Why::Joined);
 			at = m_runs.erase(at);
 		}
