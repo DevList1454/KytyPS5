@@ -697,6 +697,7 @@ void BufferCache::EmptyBlocks() {
 		const auto dead = m_graphics.DropDeadTexturesIn(work.block.memory, AtOnce);
 		work.dead += dead;
 		work.alone = dead < AtOnce;
+		if (dead != 0 && work.block.buffers.empty()) m_graphics.SweepEmptyBlock(/*look=*/false); // (these may be the last things in it)
 		return;
 	}
 	for (uint32_t n = 0; n < AtOnce && work.at < work.block.buffers.size(); ++n) {
