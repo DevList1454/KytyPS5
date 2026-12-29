@@ -1095,8 +1095,8 @@ static bool OnlyBuffers(const VmaBlockMetadata& block, uint32_t dead, std::vecto
 }
 
 // The allocator offers the first of a pool's blocks with room, and lets only its last one go when that is empty. Both are right once the fullest come
-// first, but it sorts by one swap a call: after a level's textures have gone, hundreds are out of place. Its whole sort, a defragmentation's, is
-// private: an explicit instantiation may name it.
+// first, but it sorts by one swap a call: after a level's textures have gone, hundreds of pairs can be out of order (S434). Its whole
+// sort, a defragmentation's, is private: an explicit instantiation may name it.
 static void SortNow(VmaBlockVector& blocks);
 template <void (VmaBlockVector::*Sort)()>
 struct SortOf {
