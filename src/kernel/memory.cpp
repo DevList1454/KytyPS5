@@ -187,7 +187,7 @@ static bool IsGpuAddressRange(uint64_t vaddr, uint64_t size) {
 // With the weave (KytyPS5 v3 S448): Demon's Souls keeps its frames' data in blocks of 120 MiB and takes another whenever two
 // frames in a row need more than those hold, 60 to 70 times in 24 minutes through six worlds. In the first world such a block
 // is one mapping; some worlds later free memory lies in pieces and it is 360 to 1,300. Told one by one, each waited for twice,
-// that was 1,400 turns of the GPU thread in one frame, which stood idle 9 to 19 ms of it for the game: 9 of a launch's 25
+// that was 1,400 turns of the GPU thread in one frame, which stood idle 7 to 21 ms of it for the game: 9 of a launch's 25
 // frames of 25 ms and more.
 struct BatchGpuSyncs {
 	bool                                       active = false, unmaps = false; // (unmaps: batch_map_syncs 2)
@@ -200,6 +200,13 @@ struct BatchGpuSyncs {
 		std::vector<std::pair<uint64_t, uint64_t>> committed;
 	};
 	std::vector<HoistedUnmap> unmap_entries;
+	// (Each range of a MAP_DIRECT entry the GPU's table held though nothing was mapped there, as an aperture's ground is
+	// (KernelSetPrtAperture), with its entry's index: for the rollback of one the call never ran.)
+	struct HoistedGround {
+		int      index = 0;
+		uint64_t start = 0, size = 0;
+	};
+	std::vector<HoistedGround> ground;
 	[[nodiscard]] bool Hoisted(uint64_t vaddr, uint64_t size) const {
 		for (const auto& [begin, bytes]: hoisted)
 			if (vaddr >= begin && size <= bytes && vaddr - begin <= bytes - size) return true;
@@ -256,6 +263,23 @@ static void RollBackHoistedUnmaps(int ran) {
 		RestoreGpuRangeProtection(entry.start, entry.size);
 		for (const auto& [start, size]: entry.committed) MapGpuRange(start, size);
 	}
+}
+
+// batch_map_syncs: a MAP_DIRECT entry the call unmaps on the GPU up front, and what the GPU's table held of it.
+static void HoistMap(int index, uint64_t start, uint64_t size) {
+	t_batch_gpu.hoisted.emplace_back(start, size);
+	Graphics::RangeSet held;
+	GetGpuResources().MappedRanges(start, size, held);
+	// (No lambda: one more here renumbers the file's later ones, which then lose their compiler profile.)
+	for (const auto& range: held.Intersections(start, size)) t_batch_gpu.ground.push_back({index, range.address, range.size});
+}
+
+// At the call's end: the ground of the MAP_DIRECT entries from `ran` on, where the call stopped, is in the GPU's table
+// again (with the call's deferred maps), as if the call had not come to them. (Before, an aperture lost it for good.)
+static void RollBackHoistedMaps(int ran) {
+	for (const auto& ground: t_batch_gpu.ground)
+		if (ground.index >= ran) MapGpuRange(ground.start, ground.size);
+	t_batch_gpu.ground.clear();
 }
 
 static bool DecodeMemoryProtection(int prot, VirtualMemory::Mode* mode, GpuAccessMode* gpu_mode) {
@@ -5190,6 +5214,7 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 		~BatchScope() {
 			if (!t_batch_gpu.active) return;
 			RollBackHoistedUnmaps(ran); // (their maps deferred with the others, below)
+			RollBackHoistedMaps(ran); // (as theirs)
 			t_batch_gpu.active = false;
 			if (!t_batch_gpu.maps.empty()) GetGpuResources().MapMemoryBatch(t_batch_gpu.maps);
 			HoistWatch::End();
@@ -5221,7 +5246,7 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 				    entry.length != 0 && IsGpuAddressRange(start, entry.length) &&
 				    g_virtual_ranges->QuerySpan(start, entry.length, &reserved) &&
 				    std::ranges::all_of(reserved, [](const auto& r) { return r.type == VirtualRangeType::Reserved; }))
-					t_batch_gpu.hoisted.emplace_back(start, entry.length);
+					HoistMap(i, start, entry.length);
 				else if (with_unmaps && entry.operation == MAP_OP_UNMAP && entry.length != 0 &&
 				         UINT64_MAX - start >= entry.length && IsGpuAddressRange(start, entry.length) &&
 				         g_virtual_ranges->QuerySpan(start, entry.length, &reserved)) {
@@ -5248,6 +5273,7 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 				t_batch_gpu.active  = true;
 			} else {
 				t_batch_gpu.hoisted.clear();
+				t_batch_gpu.ground.clear();
 				t_batch_gpu.unmap_entries.clear();
 			}
 		}
