@@ -176,6 +176,8 @@ public:
 	[[nodiscard]] Ahead::Table& Buffers() { return m_buffers; }
 	[[nodiscard]] Ahead::Table& Images() { return m_images; }
 	[[nodiscard]] static bool   SameTexture(const ImageInfo& a, const ImageInfo& b);
+	// (Instrument; the GPU thread) A sampled image it makes itself: told by the helper, with the reason, for a frame with several.
+	void                        NoteMissed(uint64_t address, uint64_t size);
 	// (Value 2, the one who takes) Whether the game's memory still holds what was copied of [address, address + size), whole pages.
 	[[nodiscard]] static bool   Proven(const Ahead::Piece& piece, uint64_t address, uint64_t size);
 	static void                 NoteMismatch(const char* what, uint64_t address, uint64_t size);
@@ -239,6 +241,7 @@ private:
 	void               TouchKept();
 	void               FindLost();
 	[[nodiscard]] bool PassedOverLeft();
+	void               TellMissed();
 	void               Unask(const Ahead::Span& span);
 	void               Miss(const Ahead::Span& span, uint64_t changes);
 	[[nodiscard]] static bool Flipping(); // a flip in the last 50 ms: something is shown
@@ -334,7 +337,15 @@ private:
 	size_t                m_kept_at   = 0;
 	uint64_t              m_kept_flip = 0; // the flip their last touch was over at
 
+	struct Missed {
+		uint64_t address = 0, size = 0, flip = 0;
+	};
+	std::mutex            m_missed_mutex;
+	std::vector<Missed>   m_missed_now; // (of the last few frames, until the helper has looked at them)
+
 	// --- The helper's alone ---
+	std::unordered_map<uint64_t, Ahead::Why>  m_went; // (instrument) the textures let go, by address: why
+	uint32_t                                  m_missed_told = 0;
 	Backing                                   m_backing;
 	uint64_t                                  m_manager = 0;
 	std::optional<SectionLists::Reader>       m_reader; // (one for as long as the world stands: a look takes no memory)

@@ -248,6 +248,60 @@ bool HiddenAhead::Quiet() {
 	return false;
 }
 
+void HiddenAhead::NoteMissed(uint64_t address, uint64_t size) {
+	const std::lock_guard lock(m_missed_mutex);
+	if (m_missed_now.size() < 1024) m_missed_now.push_back({address, size, LiveControl::g_flips.load(std::memory_order_relaxed)});
+}
+
+// (Instrument) A frame that made eight sampled images or more itself, once it is over: one line, how many for which reason, as the helper's own
+// lists stand a moment later. 400 lines at the most.
+void HiddenAhead::TellMissed() {
+	constexpr size_t Several = 8;
+	std::vector<Missed> missed;
+	const auto          flips = LiveControl::g_flips.load(std::memory_order_relaxed);
+	{
+		const std::lock_guard lock(m_missed_mutex);
+		if (m_missed_now.empty() || m_missed_now.back().flip == flips) return;
+		missed.swap(m_missed_now);
+	}
+	enum : size_t { Waits, Comes, Lately, Refused, Unlisted, Went };
+	static constexpr std::array<const char*, Went> Names {"waiting for a place", "on their way", "in the texture cache at the last choice", "refused before",
+	                                                      "in no list"};
+	static constexpr std::array<const char*, static_cast<size_t>(Why::Count)> Whys {
+	    "wanted no more", "joined to others", "memory not there yet", "memory shown elsewhere too", "memory changed", "used before it was ready",
+	    "another thing wanted there", "another in the way", "no video memory", "system memory given", "room for nearer ones", "not readable"};
+	for (size_t first = 0; first < missed.size();) {
+		size_t end = first;
+		while (end < missed.size() && missed[end].flip == missed[first].flip) ++end;
+		if (end - first >= Several && m_missed_told < 400) {
+			std::array<std::pair<size_t, uint64_t>, Went + static_cast<size_t>(Why::Count)> counts {};
+			std::string places;
+			uint64_t    bytes = 0;
+			for (size_t i = first; i < end; ++i) {
+				const auto& miss = missed[i];
+				size_t      why  = Unlisted;
+				if (const auto known = m_textures.find(miss.address); known != m_textures.end()) why = known->second->begun ? Comes : Waits;
+				else if (const auto went = m_went.find(miss.address); went != m_went.end()) why = Went + static_cast<size_t>(went->second);
+				else if (std::ranges::any_of(m_there, [&](const auto& item) { return item.second.begin == miss.address; })) why = Lately;
+				else if (std::ranges::any_of(m_later, [&](const auto& item) { return item.second.begin == miss.address; })) why = Refused;
+				counts[why].first++, counts[why].second += miss.size, bytes += miss.size;
+				if (i - first < 48) places += (i == first ? " 0x" : ",0x") + [&] { char text[24]; std::snprintf(text, sizeof(text), "%llx/%zu", u(miss.address), why); return std::string(text); }();
+			}
+			std::string reasons;
+			for (size_t why = 0; why < counts.size(); ++why) {
+				if (counts[why].first == 0) continue;
+				reasons += (reasons.empty() ? "" : ", ") + std::to_string(counts[why].first) + (why < Went ? " " : " let go: ") + (why < Went ? Names[why] : Whys[why - Went]);
+			}
+			++m_missed_told;
+			std::printf("Hidden scenery missed: flip %llu made %zu textures itself (%.1f MB): %s; %.0f MB undrawn of %.0f at most, room %.0f of %.0f kept, %zu wait; at%s\n",
+			            u(missed[first].flip), end - first, MB(bytes), reasons.c_str(), MB(Undrawn()), MB(UndrawnMost()), MB(m_small_room), MB(RoomKept()),
+			            m_waiting_textures.size(), places.c_str());
+			std::fflush(stdout);
+		}
+		first = end;
+	}
+}
+
 void HiddenAhead::Main() {
 	LocalPlatform::SetThreadName("Kyty.Ahead");
 	const LocalPlatform::NormalPriority normal;
@@ -268,6 +322,7 @@ void HiddenAhead::Main() {
 			std::this_thread::sleep_for(LookEvery);
 			continue;
 		}
+		TellMissed();
 		if (!Quiet()) break;
 		const auto now = Clock::now();
 		// (At the collector's critical level what nobody uses goes first; nothing is made for a while.)
@@ -1056,6 +1111,8 @@ void HiddenAhead::LetGo(bool all) {
 			run.buffer = VK_NULL_HANDLE;
 		} else {
 			auto& texture = static_cast<Texture&>(*image);
+			if (m_went.size() >= 8192) m_went.clear();
+			m_went.insert_or_assign(texture.begin, image->why);
 			if (const auto known = m_textures.find(texture.begin); known != m_textures.end() && known->second == image) {
 				Refuse(texture.object);
 				m_textures.erase(known);
@@ -2014,6 +2071,7 @@ ImageId TextureCache::MakeImage(const ImageDesc& desc, bool may_fail) {
 	if (auto* ahead = HiddenAhead::Active(); ahead != nullptr && desc.type == BindingType::Texture) [[unlikely]] {
 		if (const auto id = AheadTake(*ahead, desc.info)) return id;
 		LiveCounters::Add(LiveCounters::HiddenAheadImageMissed);
+		ahead->NoteMissed(desc.info.data.address, desc.info.data.size);
 	}
 	return InsertImage(desc.info, may_fail);
 }

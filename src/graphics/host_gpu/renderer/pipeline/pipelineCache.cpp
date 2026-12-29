@@ -1206,7 +1206,34 @@ struct PipelineCache::ProgramCache {
 		                      : source.plan_named ? ShaderAhead::Why::Unasked
 		                                          : ShaderAhead::Why::Unnamed,
 		                      begin);
+		NoteReadHere(source, begin);
 		return read;
+	}
+	// (Instrument) The plans the GPU thread read back itself in a frame, told where they took a millisecond or more: the shader, the plan's bytes
+	// unpacked, whether it was known to serve this world. 400 lines at the most.
+	struct ReadHere {
+		uint64_t hash = 0;
+		uint32_t raw = 0, us = 0, worlds = 0;
+	};
+	mutable std::vector<ReadHere> read_here;
+	uint32_t                      read_here_told = 0;
+	[[gnu::noinline]] void        NoteReadHere(const SourceEntry& source, int64_t begin) const {
+		if (read_here.size() < 256)
+			read_here.push_back({lookup_key.hash, source.plan_spilled.raw, static_cast<uint32_t>((ShaderAhead::NowNs() - begin) / 1000), source.plan_worlds});
+	}
+	[[gnu::noinline]] void TellReadHere() {
+		uint64_t us = 0;
+		for (const auto& read: read_here) us += read.us;
+		if (us >= 1000 && read_here_told < 400) {
+			++read_here_told;
+			std::string text;
+			for (size_t i = 0; i < std::min<size_t>(read_here.size(), 24); ++i)
+				text += fmt::format("{} {:016x}/{}/{}us/{}", i == 0 ? "" : ",", read_here[i].hash, read_here[i].raw, read_here[i].us,
+				                    world_bit == 0 ? "no world" : (read_here[i].worlds & world_bit) != 0 ? "of this world" : "of another");
+			std::printf("Shader plans read by the GPU thread in a frame: %zu in %llu us:%s\n", read_here.size(), static_cast<unsigned long long>(us), text.c_str());
+			std::fflush(stdout);
+		}
+		read_here.clear();
 	}
 
 	// An entry about to be erased: no queue keeps it (rare: a warm program whose code changed).
@@ -1419,6 +1446,7 @@ struct PipelineCache::ProgramCache {
 		RelistOnSwitch(); // (KYTY_PLAN_PRELOAD_USE)
 		DrainLoadedPlans();
 		FollowWorld(); // (KYTY_WORLD_PLANS)
+		TellReadHere();
 		if (!PlanEvictionEnabled() || ++plan_clock % PlanSweepFlips != 0) return;
 		if (unlocked_readers != 0) return; // (KYTY_SPEC_PIPECACHE_SPLIT: a plan read with the lock released; the next)
 		// KYTY_SPEC_PRELOAD_FIX: the previous sweep's clock: a preload restored before it has had a whole sweep period.
