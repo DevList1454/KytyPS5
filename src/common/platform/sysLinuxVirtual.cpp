@@ -983,44 +983,22 @@ bool SysVirtualWriteWatchByUffd() {
 
 // SIGBUS (before the fault handlers): a page not zapped whose PTE is missing, in minor mode (first touched in the view,
 // reclaimed, a zap's lift that found it mapped by a fault) mapped again, whatever its bits say (a registration they do
-// not show would fault forever), write-protected as its bits say once mapped (a protection's change meanwhile went to a
-// page not mapped: its bits changed first, SysVirtualProtectWriteWatch). And a write the kernel write-protects on a page
-// of a registered view whose bits say no write protection, not zapped: the kernel's protection lifted (a lift under way,
-// its bits cleared already; or one the kernel kept that the bits lost, which faulted forever). False for any other fault
+// not show would fault forever), write-protected at first, and dropped again when it was zapped meanwhile (below). And a
+// write the kernel write-protects on a page of a registered view whose bits say no write protection, not zapped: the
+// kernel's protection lifted (a page just mapped here; a lift under way, its bits cleared already; or one the kernel kept
+// that the bits lost, which faulted forever). False for any other fault
 // (a write protection the bits show, a zapped page's: the fault handlers serve them as protections'; a page outside
 // minor mode: UFFDIO_CONTINUE refuses it).
 static std::atomic<uint64_t> g_stale_write_protects {0};
 
-bool SysVirtualResolveMinorFault(uint64_t address, bool present, bool write) {
-	if (g_uffd < 0 || address >> 12u >= WATCH_PAGE_COUNT) return false;
-	const auto page  = address >> 12u;
-	auto       state = WatchPage(page);
-	if (present) {
-		if (!write || (state & (WATCH_REGISTERED | WATCH_ZAPPED | WATCH_WP)) != WATCH_REGISTERED ||
-		    (state & WATCH_PROT) != (PROT_READ | PROT_WRITE) || !WriteProtect(page << 12u, 0x1000u, false))
-			return false;
-		// (A protection of the page meanwhile, its bit set before this lift reached the kernel: set again.)
-		for (int tries = 0; tries < 8; tries++) {
-			const auto now = WatchPage(page);
-			if ((now & WATCH_ZAPPED) != 0 || ((now ^ state) & WATCH_WP) == 0) break;
-			(void)WriteProtect(page << 12u, 0x1000u, (now & WATCH_WP) != 0);
-			state = now;
-		}
-		// (Mostly a lift under way: another thread's write between its bits and its ioctl.)
-		if (const auto count = g_stale_write_protects.fetch_add(1, std::memory_order_relaxed); (count & (count - 1)) == 0) {
-			std::printf("KYTY_UFFD_WP: %llu write(s) the kernel still write-protected on pages whose bits had none (a lift "
-			            "under way, or a protection the bits lost), the protection lifted (0x%llx)\n",
-			            static_cast<unsigned long long>(count + 1), static_cast<unsigned long long>(page << 12u));
-			std::fflush(stdout);
-		}
-		return true;
-	}
-	if (!g_minor_on || (state & WATCH_ZAPPED) != 0) return false;
-	uffdio_continue map {};
-	map.range.start = page << 12u;
-	map.range.len   = 0x1000u;
-	map.mode        = (state & WATCH_WP) != 0 ? UFFDIO_CONTINUE_MODE_WP : 0;
-	if (ioctl(g_uffd, UFFDIO_CONTINUE, &map) != 0) return false;
+// The kernel's write protection of a page lifted for a write to it, where its bits have none.
+static bool LiftStaleWriteProtect(uint64_t page) {
+	auto state = WatchPage(page);
+	if ((state & (WATCH_REGISTERED | WATCH_ZAPPED | WATCH_WP)) != WATCH_REGISTERED ||
+	    (state & WATCH_PROT) != (PROT_READ | PROT_WRITE) || !WriteProtect(page << 12u, 0x1000u, false))
+		return false;
+	// (A protection of the page meanwhile, its bit set before this lift reached the kernel: set again. A write of another
+	// thread that passed in between is told with this one, which runs again and meets the protection.)
 	for (int tries = 0; tries < 8; tries++) {
 		const auto now = WatchPage(page);
 		if ((now & WATCH_ZAPPED) != 0 || ((now ^ state) & WATCH_WP) == 0) break;
@@ -1028,6 +1006,40 @@ bool SysVirtualResolveMinorFault(uint64_t address, bool present, bool write) {
 		state = now;
 	}
 	return true;
+}
+
+bool SysVirtualResolveMinorFault(uint64_t address, bool present, bool write) {
+	if (g_uffd < 0 || address >> 12u >= WATCH_PAGE_COUNT) return false;
+	const auto page = address >> 12u;
+	if (present) {
+		if (!write || !LiftStaleWriteProtect(page)) return false;
+		// (Mostly a lift under way: another thread's write between its bits and its ioctl.)
+		if (const auto count = g_stale_write_protects.fetch_add(1, std::memory_order_relaxed); (count & (count - 1)) == 0) {
+			std::printf("KYTY_UFFD_WP: %llu write(s) the kernel still write-protected on pages whose bits had none (a page "
+			            "just mapped, a lift under way, or a protection the bits lost), the protection lifted (0x%llx)\n",
+			            static_cast<unsigned long long>(count + 1), static_cast<unsigned long long>(page << 12u));
+			std::fflush(stdout);
+		}
+		return true;
+	}
+	const auto state = WatchPage(page);
+	if (!g_minor_on || (state & WATCH_ZAPPED) != 0) return false;
+	// (Write-protected though its bits have no write protection: a watch set between reading them and here would be open to
+	// the other threads' writes until it was noticed, and where this access is a read, nothing would ever tell of them. This
+	// write opens a page nobody watches, else its next one, above. Not a page whose bits show no registration: nothing would.)
+	uffdio_continue map {};
+	map.range.start = page << 12u;
+	map.range.len   = 0x1000u;
+	map.mode        = (state & WATCH_REGISTERED) != 0 ? UFFDIO_CONTINUE_MODE_WP : 0;
+	if (ioctl(g_uffd, UFFDIO_CONTINUE, &map) != 0) return false;
+	// (Zapped meanwhile: its bits say so before its PTE goes (ZapRun), which may have been before this one came. Left there,
+	// a page with no access stood open until its next protection. Dropped again: the fault is a protection's.)
+	if ((WatchPage(page) & WATCH_ZAPPED) != 0) {
+		(void)madvise(reinterpret_cast<void*>(page << 12u), 0x1000u, MADV_DONTNEED);
+		return false;
+	}
+	// (A watched page's write: the fault handlers', at once.)
+	return !write || (state & WATCH_REGISTERED) == 0 || LiftStaleWriteProtect(page);
 }
 #else
 bool SysVirtualProtectWriteWatch(uint64_t address, uint64_t size, VirtualMemory::Mode mode) {
