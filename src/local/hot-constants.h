@@ -522,7 +522,7 @@ private:
 	void EndBans(Region& region) {
 		if (region.banned == 0) return;
 		for (auto& p: region.pages)
-			if (p.banned && BanOver(p, m_tick)) p.banned = false, region.banned--;
+			if (p.banned) (void)EndBan(region, p);
 	}
 	// Hot from now; skipped only once holed, at the next flip (Holes).
 	void MakeHot(Region& region, uint32_t index, bool bda_read) {
