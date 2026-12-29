@@ -215,6 +215,7 @@ private:
 		SectionLists::Contents            contents;
 		uint32_t                          serial = 0;
 		uint64_t                          met    = 0;     // the look that found it last
+		uint32_t                          partless = 0;   // looks in a row that found no lists in it
 		bool                              sure   = false; // read the same twice
 		Clock::time_point                 read {}, shown {}; // (`shown`: when it left the hidden state; 0: it hasn't)
 		std::set<SectionLists::Range>     asked;          // the ranges runs were made of
@@ -369,6 +370,7 @@ private:
 	uint64_t                                  m_manager = 0;
 	std::optional<SectionLists::Reader>       m_reader; // (one for as long as the world stands: a look takes no memory)
 	uint64_t                                  m_looks = 0;
+	Clock::time_point                         m_unread {}; // since when the world's lists can't be read (0: they can)
 	bool                                      m_turns = true; // (what stands is looked at again: it can wait)
 	Clock::time_point                         m_turn {};      // since when it has the processor
 	SectionLists::World                       m_world;

@@ -65,6 +65,8 @@ constexpr auto     AskEvery = 10s; // (at most: the shaders of all that is hidde
 constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's lock is held for some 5 us (the first ones longer: cold)
 constexpr auto     TurnTime  = 7us;   // (at rest: what a thread whose processor it took waits, but for the last reads' own time)
 constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
+constexpr auto     UnreadFor = 500ms; // (a world's lists that can't be read: so long what was made for it stays)
+constexpr uint32_t PartlessLooks = 5; // (the same for a package's)
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
 constexpr uint32_t PacePerFlip = 3;    // (protections)
@@ -378,12 +380,15 @@ void HiddenAhead::Look(Clock::time_point now) {
 	auto& reader = *m_reader;
 	m_turns = true, m_turn = now;
 	if (!reader.ReadWorld(m_manager, m_world)) {
-		// (The world gone, or in the middle of a change: read again at the next look.)
+		// (In the middle of a change, or its memory just being mapped anew beside other: read again at the next look. The world gone, by its
+		// manager's own word, or not to be read for so long: all is let go.)
 		uint64_t vtable = 0;
-		if (!m_backing.Read(m_manager, &vtable, sizeof(vtable)) || vtable != SectionLists::ClassesAt(SectionLists::g_eboot).manager)
+		if (m_unread == Clock::time_point {}) m_unread = now;
+		if ((m_backing.Read(m_manager, &vtable, sizeof(vtable)) && vtable != SectionLists::ClassesAt(SectionLists::g_eboot).manager) || now >= m_unread + UnreadFor)
 			ForgetAll();
 		return;
 	}
+	m_unread = {};
 	bool sure = false;
 	++m_looks;
 	for (const auto& package: m_world.packages) {
@@ -391,12 +396,17 @@ void HiddenAhead::Look(Clock::time_point now) {
 		const bool hidden = package.state == State::Hidden && package.target == State::Hidden;
 		const bool shown = package.state == State::Shown || package.state == State::FadingIn;
 		const auto known = m_entries.find(package.object);
-		if (package.part == 0 || !(hidden || shown)) continue;
+		if (!(hidden || shown)) continue;
+		if (package.part == 0) { // (it has none; one that had is let be for some looks: what it lies in is being mapped anew perhaps)
+			if (known != m_entries.end() && known->second.partless++ < PartlessLooks) known->second.met = m_looks;
+			continue;
+		}
 		if (shown && known == m_entries.end()) continue; // (shown before it was met: its first uses are over)
 		auto& entry = known != m_entries.end() ? known->second : m_entries[package.object];
 		if (known == m_entries.end()) entry.serial = ++m_serials;
-		entry.met     = m_looks;
-		entry.package = package;
+		entry.met      = m_looks;
+		entry.partless = 0;
+		entry.package  = package;
 		if (shown) {
 			if (entry.shown == Clock::time_point {}) entry.shown = now, m_names_moved = true;
 			continue;
