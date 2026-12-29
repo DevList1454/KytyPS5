@@ -508,6 +508,20 @@ inline void Run(uint64_t id, const std::string& line) {
 		else if (std::sscanf(line.c_str(), "%*s %*s %*s %255s", path) == 1)
 			Profile(id, std::strtod(arg2, nullptr), path, false, false, tid);
 #endif
+	} else if (cmd == "traceb" && n == 3) {
+		// traceb <seconds> <path>: as trace, on a thread of its own: the commands behind it, a walk's, don't wait for its end. One at a time.
+		static std::atomic<bool> busy {false};
+		if (busy.exchange(true)) {
+			std::printf("LIVE_ERROR id=%" PRIu64 " line=traceb (one is under way)\n", id);
+		} else {
+			std::thread([id, text = std::string("trace ") + arg1 + " " + arg2] {
+				LocalPlatform::SetThreadName("Kyty.LiveTrace");
+				Run(id, text);
+				std::fflush(stdout);
+				busy.store(false);
+			}).detach();
+			std::printf("LIVE_TRACEB id=%" PRIu64 " begun\n", id);
+		}
 	} else if ((cmd == "trace" || cmd == "tracew" || cmd == "tracem") && n == 3) {
 		LiveTrace::g_count.store(0);
 		LiveTrace::g_writes_on.store(cmd == "tracew");
