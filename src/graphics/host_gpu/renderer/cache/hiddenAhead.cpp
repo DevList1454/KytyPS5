@@ -595,7 +595,7 @@ void HiddenAhead::GiveBackOwn() {
 }
 
 uint64_t HiddenAhead::Line() const {
-	return std::min(m_resources.GetBufferCache().CriticalMemory(), m_resources.GetTextureCache().CollectsAbove());
+	return m_resources.GetTextureCache().ClearsFrom();
 }
 
 // The ranges not asked for before, those that share a 16 KiB page as one run; a run made already that reaches into a new one's

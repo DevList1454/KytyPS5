@@ -411,6 +411,10 @@ public:
 	void RunGarbageCollector();
 	// (KYTY_HIDDEN_AHEAD) The video memory in use from which images go. Any thread.
 	[[nodiscard]] uint64_t CollectsAbove() const noexcept { return m_collects_above.load(std::memory_order_relaxed); }
+	// ... and from where any of the caches clears, this one's collector or the buffer cache at its critical level: the lower of the two. That is
+	// what "the line" means wherever the card's figure is held against it. (On a 16 GB card with nothing beside the emulator the buffer cache's, 1
+	// to 1.5 GiB under this one's; where others take video memory, this one's.)
+	[[nodiscard]] uint64_t ClearsFrom() const noexcept;
 	// ... What was in use at the last flip (0: no flip yet, or the driver doesn't say). Any thread, without the driver or a lock.
 	[[nodiscard]] uint64_t UsedAtFlip() const noexcept { return m_used_at_flip.load(std::memory_order_relaxed); }
 	// ... An image that starts there ({}: none), asked once under the lock; and whether that one stands yet, by its slot, whose number moves as it
