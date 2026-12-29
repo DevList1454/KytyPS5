@@ -515,22 +515,22 @@ uint64_t HiddenAhead::Undrawn() {
 	return bytes;
 }
 
-// (`caches`: of those taken over in a wait too. They are the texture cache's: no longer kept from going stale there, which frees
-// nothing yet, so they don't count. That is for the card's sake: not those that lie in holes.)
+// (One taken over in a wait is the texture cache's: it is no longer kept from going stale there. That makes room among the images nobody has
+// drawn at once; it frees nothing on the card yet, so for the card's sake, `caches`, it doesn't count. Nor do those then that lie in holes.)
 void HiddenAhead::GiveBack(uint64_t bytes, float beyond, bool caches) {
 	std::vector<Texture*> farthest;
 	for (const auto& [begin, texture]: m_textures)
 		if (texture->begun && texture->distance > beyond && !(caches && texture->in_hole) &&
-		    (!texture->taken.load(std::memory_order_relaxed) || (caches && texture->early.load(std::memory_order_relaxed))))
+		    (!texture->taken.load(std::memory_order_relaxed) || texture->early.load(std::memory_order_relaxed)))
 			farthest.push_back(texture.get());
 	std::ranges::sort(farthest, std::ranges::greater {}, &Texture::distance);
 	uint64_t given = 0;
 	for (auto* const texture: farthest) {
 		if (given >= bytes) break;
 		if (texture->taken.load(std::memory_order_acquire)) {
-			if (!caches) continue;
 			texture->early.store(false, std::memory_order_relaxed);
 			texture->keep.store(false, std::memory_order_relaxed);
+			if (!caches) given += texture->Size();
 			continue;
 		}
 		m_images.GiveUp(*texture, Why::Displaced); // (LetGo frees it, at the frames' pace)
