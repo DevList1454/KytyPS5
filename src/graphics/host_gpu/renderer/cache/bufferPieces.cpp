@@ -261,6 +261,15 @@ void BufferCache::DeleteCutBuffer(BufferId id, const std::vector<std::pair<uint6
 	DeleteBuffer(id);
 }
 
+// (TableUploadFrame's, for KYTY_TABLE_UPLOAD: calls for calls, so that it keeps its shape.) The buffers it makes ahead of a draw lie within one
+// of the game's areas, as those for pointers do (PagesToEdge): one over an edge would take the area out of its piece as it is joined. A
+// range over one stays on the ring.
+bool BufferCache::TableRunFree(uint64_t from, uint64_t to) { return (Mode() == 0 || EdgeIn(from, to) == 0) && TableUploadFree(from, to); }
+uint64_t BufferCache::TableRunEnd(uint64_t address) const {
+	const auto end = LibKernel::Memory::BackingMappingEnd(address), edge = Mode() == 0 ? 0 : EdgeIn(address, end);
+	return edge != 0 ? edge : end;
+}
+
 void BufferCache::RemoveAreas(uint64_t vaddr, uint64_t size) {
 	for (auto it = m_areas.lower_bound(vaddr); it != m_areas.end() && it->first < vaddr + size;)
 		it = it->second <= vaddr + size ? m_areas.erase(it) : std::next(it);

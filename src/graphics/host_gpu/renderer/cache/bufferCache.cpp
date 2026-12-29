@@ -6193,11 +6193,11 @@ void BufferCache::TableUploadFrame(uint32_t tick) {
 	for (size_t i = 0; i < unheld.size();) {
 		const uint64_t begin = unheld[i].address & ~(Page - 1);
 		uint64_t       end   = (unheld[i].address + unheld[i].size + Page - 1) & ~(Page - 1);
-		if (!TableUploadFree(begin, end)) {
+		if (!TableRunFree(begin, end)) {
 			TableUploadRefuse(unheld[i++], tick);
 			continue;
 		}
-		const uint64_t mapping_end = LibKernel::Memory::BackingMappingEnd(unheld[i].address);
+		const uint64_t mapping_end = TableRunEnd(unheld[i].address);
 		size_t         j           = i + 1;
 		for (; j < unheld.size(); ++j) {
 			const uint64_t at = unheld[j].address & ~(Page - 1);

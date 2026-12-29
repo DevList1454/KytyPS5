@@ -712,6 +712,8 @@ private:
 	[[nodiscard]] TableCheck TableUploadCheck(uint64_t address, uint64_t size, uint32_t tick);
 	void                     TableUploadRefuse(const TableUploads::Range& range, uint32_t tick);
 	[[nodiscard]] bool       TableUploadFree(uint64_t from, uint64_t to);
+	[[nodiscard]] bool       TableRunFree(uint64_t from, uint64_t to);  // ... and no edge of an area in it (KYTY_BUFFER_PIECES)
+	[[nodiscard]] uint64_t   TableRunEnd(uint64_t address) const;       // how far a buffer made there may go: the mapping's end, or the area's
 	TableUploads          m_table_uploads;
 	TableUploadVerify     m_table_verify; // (value 2)
 	std::atomic<int64_t>* m_table_upload_switch = nullptr; // (made in the constructor, as m_hot_switch)
