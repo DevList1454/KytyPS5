@@ -177,13 +177,18 @@ static bool IsGpuAddressRange(uint64_t vaddr, uint64_t size) {
 	return vaddr != 0 && size != 0 && vaddr < GPU_ADDRESS_LIMIT && size < GPU_ADDRESS_LIMIT - vaddr;
 }
 
-// KYTY_BATCH_MAP_SYNCS (live batch_map_syncs; -1, the default: 2 under KYTY_SPECULATE=4, 0 otherwise): a KernelBatchMap2
+// KYTY_BATCH_MAP_SYNCS (live batch_map_syncs; -1, the default: 1 with the weave, 2 under KYTY_SPECULATE=4, 0 otherwise): a KernelBatchMap2
 // call's MAP_DIRECT entries into wholly reserved ranges have their GPU-side unmaps done in one GPU-thread command before
 // the entries run (hoisted: what an entry's own UnmapGpuRange would do, earlier, over memory nothing maps) and their
 // GPU-side maps in one after them (deferred), not two SendCommandSyncs an entry (one Demon's Souls level load's frame:
 // ~160 entries, ~320 round trips, ~20 ms of the render thread's frame). Entries that overlap another, or are not fixed
 // MAP_DIRECT into reserved memory, run as before; so does every call of fewer than two such entries. (2: the UNMAP entries
 // too; one the call never runs, because an entry before it failed, has its GPU side rolled back: RollBackHoistedUnmaps.)
+// With the weave (KytyPS5 v3 S448): Demon's Souls keeps its frames' data in blocks of 120 MiB and takes another whenever two
+// frames in a row need more than those hold, 60 to 70 times in 24 minutes through six worlds. In the first world such a block
+// is one mapping; some worlds later free memory lies in pieces and it is 360 to 1,300. Told one by one, each waited for twice,
+// that was 1,400 turns of the GPU thread in one frame, which stood idle 9 to 19 ms of it for the game: 9 of a launch's 25
+// frames of 25 ms and more.
 struct BatchGpuSyncs {
 	bool                                       active = false, unmaps = false; // (unmaps: batch_map_syncs 2)
 	std::vector<std::pair<uint64_t, uint64_t>> hoisted, maps;
@@ -5173,8 +5178,8 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 	// batch_map_syncs: the fixed MAP_DIRECT entries into wholly reserved, 16 KiB-aligned GPU ranges that overlap no other
 	// entry, their GPU-side unmaps now in one command; their GPU-side maps gathered (MapGpuRange) and made in one at
 	// the end, however the call ends.
-	static auto& batch_switch = LiveSwitch::Find("batch_map_syncs", -1); // (-1: 2 under KYTY_SPECULATE=4, 0 otherwise)
-	const int64_t batch_mode  = ModeFourDefault(batch_switch, 2);
+	static auto& batch_switch = LiveSwitch::Find("batch_map_syncs", -1); // (-1: 1 with the weave, 2 under KYTY_SPECULATE=4, 0 otherwise)
+	const int64_t batch_mode  = batch_switch.load(std::memory_order_relaxed) < 0 && Weave::Enabled() ? 1 : ModeFourDefault(batch_switch, 2);
 	struct BatchScope {
 		int ran = INT32_MAX; // (the entry the call stopped at: batch_map_syncs 2's UNMAP entries after it never ran)
 		~BatchScope() {
