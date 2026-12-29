@@ -1273,6 +1273,7 @@ bool GraphicContext::HolesFor(const SparseBlock& from) const {
 		if (needs.size < uint64_t {1} << 20u) continue;
 		VmaAllocationCreateInfo info {};
 		AskHole(info, needs.size);
+		info.pool = small_pool; // (where it lies: chosen by its texels, and with the driver's padding it can be larger than what is asked for there)
 		// (By CreateImageElsewhere's rule. The dead textures are there still, so this very block may be offered first: held too, and the next asked for.)
 		for (bool elsewhere = false; all && !elsewhere;) {
 			VmaAllocation     place = nullptr;
@@ -1302,6 +1303,7 @@ bool GraphicContext::CreateImageElsewhere(const VulkanImage& like, uint64_t addr
 	info.initialLayout = vk::ImageLayout::eUndefined;
 	VmaAllocationCreateInfo allocation {};
 	AskHole(allocation, like.allocation->GetSize());
+	allocation.pool      = small_pool; // (as HolesFor)
 	allocation.pUserData = ImageMark(address);
 	VkImage           image  = VK_NULL_HANDLE;
 	VmaAllocation     memory = nullptr;
