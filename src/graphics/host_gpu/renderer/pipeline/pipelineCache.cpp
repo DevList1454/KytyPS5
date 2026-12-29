@@ -1042,10 +1042,13 @@ struct PipelineCache::ProgramCache {
 	// S439). What the first one brought back with it (PreloadPlans: those last used at about the same time) was mostly of no use there: of
 	// 30,000 plans one in six.
 	// - Which world the game loads it says itself (SceneTags), seconds before its picture. Which plans belong to one: those a lookup used there in
-	//   this session, and those its recorded play names, where it was played before (KeepScenePlans).
-	// - They are read by the compile workers, three quarters of the plans' budget at the most, with those there already: the large ones
-	//   first, then those used last.
-	// - Over the budget the others go before them, and those after a sixth of the time: the world just left makes room for the one that came.
+	//   this session, those its hidden scenery names (AskPlans), and those its recorded play names, where it was played before (KeepScenePlans).
+	// - They are read by the compile workers, with those there already as many as WorldMost: the large ones first, then those used last.
+	// - Over the budget the others go before them, and those after a thirtieth of the time: the world just left makes room for the one that came.
+	//   Its own only over a quarter more than the budget: a large world's 3,000 are to stay where that is 2,400 (32 GB of RAM, 23 of them free at
+	//   the start). Fewer are in memory all the same: before, those brought back beside the ones used stayed as long as they.
+	// - A preload under way as a program is erased is given up as before, but not marked as under way for good (loads_tracked): no worker and no
+	//   helper would have read those again.
 	static bool WorldPlansOn() {
 		static auto& on = LiveSwitch::FindBase("world_plans");
 		return on.load(std::memory_order_relaxed) != 0;
@@ -1105,7 +1108,7 @@ struct PipelineCache::ProgramCache {
 			if (source.plan_out && !source.plan_loading && source.plan_job == nullptr) back.push_back(&source);
 			else there++;
 		}
-		const size_t most = PlanBudget() / 4u * 3u, named = there + back.size();
+		const size_t most = WorldMost(), named = there + back.size();
 		std::ranges::sort(back, SoonerBack {});
 		back.resize(std::min(back.size(), most - std::min(most, there)));
 		constexpr size_t PlansPerJob = 4;
@@ -1124,15 +1127,19 @@ struct PipelineCache::ProgramCache {
 		LiveCounters::Add(LiveCounters::WorldPlansAsked, back.size());
 		if (!back.empty())
 			PipelineCacheLog("World plans: {}: {} brought back of its {}, {} were there ({} of all in memory at most)",
-			                 SceneTags::Name(SceneTags::Current()), back.size(), named, there, PlanBudget());
+			                 SceneTags::Name(SceneTags::Current()), back.size(), named, there, most);
 	}
+	[[nodiscard]] static size_t WorldMost() { return PlanBudget() + PlanBudget() / 4u; }
 	// After how many flips without a use a plan may leave.
 	[[nodiscard]] uint32_t IdleFlips(const SourceEntry& source, uint32_t flips) const {
-		return world_bit != 0 && (source.plan_worlds & world_bit) == 0 ? flips / 6u : flips;
+		return world_bit != 0 && (source.plan_worlds & world_bit) == 0 ? flips / 30u : flips;
 	}
-	// The idle plans from `from` on, in the order they leave: those of other worlds first.
-	void OthersFirst(std::vector<SourceEntry*>& idle, size_t from) const {
-		if (world_bit != 0) std::stable_partition(idle.begin() + static_cast<std::ptrdiff_t>(from), idle.end(), OfAnother {world_bit});
+	// How many of the idle plans leave, `over` the budget: those of other worlds first (from `from` on, which are put so), this one's only over
+	// WorldMost.
+	[[nodiscard]] size_t OthersFirst(std::vector<SourceEntry*>& idle, size_t from, size_t in_memory, size_t over) const {
+		if (world_bit == 0) return over;
+		const auto others = static_cast<size_t>(std::stable_partition(idle.begin() + static_cast<std::ptrdiff_t>(from), idle.end(), OfAnother {world_bit}) - idle.begin());
+		return over <= others ? over : std::max(others, in_memory - std::min(in_memory, WorldMost()));
 	}
 	// --- KYTY_PLAN_AHEAD, all under the cache's m_mutex ---
 	// The programs by their code's hash (up to four of one), where the switch is meant to be on; the ones with a job, and the
@@ -1292,7 +1299,7 @@ struct PipelineCache::ProgramCache {
 			if (!entry->plan_out || entry->plan_loading) continue;
 			if (fix && entry->preload_shunned) continue; // (KYTY_SPEC_PRELOAD_FIX: left until a lookup uses it)
 			entry->plan_loading = true;
-			if (fix) loads_tracked.insert(entry);
+			if (fix || WorldPlansOn()) loads_tracked.insert(entry);
 			batch.emplace_back(entry, entry->plan_spilled);
 		}
 		for (size_t first = 0; first < batch.size(); first += PlansPerJob) {
@@ -1491,8 +1498,7 @@ struct PipelineCache::ProgramCache {
 		} else {
 			std::ranges::sort(idle.begin() + static_cast<std::ptrdiff_t>(unused), idle.end(), {}, by_use);
 		}
-		OthersFirst(idle, unused); // (KYTY_WORLD_PLANS)
-		idle.resize(std::min(idle.size(), in_memory - budget));
+		idle.resize(std::min(idle.size(), OthersFirst(idle, unused, in_memory, in_memory - budget))); // (KYTY_WORLD_PLANS)
 		uint32_t writes = 0;
 		bool     named  = false; // (KYTY_PLAN_AHEAD: one of a shader the helper named goes: it asks again)
 		auto     freed  = std::make_shared<std::vector<ShaderRecompiler::IR::ResourcePlan>>();
@@ -3482,6 +3488,7 @@ struct PipelineCache::ProgramCache {
 		for (auto it = first; it != last; ++it) {
 			auto& source      = *it->second;
 			source.plan_named = true;
+			source.plan_worlds |= world_bit; // (KYTY_WORLD_PLANS)
 			if (source.plan_job != nullptr) {
 				sources_ahead[&source] = asking;
 				continue;
