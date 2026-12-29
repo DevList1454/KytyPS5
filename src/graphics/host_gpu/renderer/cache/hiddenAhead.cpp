@@ -673,6 +673,10 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 			at = m_runs.erase(at);
 		}
 		if (held) continue;
+		if (span.end - span.begin > PoolBlock) { // (larger than a block of its memory: its first use's, as a texture's; it stays asked for)
+			Tell(false, Why::NoMemory);
+			continue;
+		}
 		// (A buffer is over some of it: the caches', for what is shown already. Its first use finds that, or joins it.)
 		if (m_resources.GetBufferCache().AheadCovered(span.begin, span.end)) {
 			for (const auto& range: ranges) // (asked for again with the next choice: the caches let go what isn't used)
