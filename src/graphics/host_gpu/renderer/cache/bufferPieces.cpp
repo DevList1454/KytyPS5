@@ -60,6 +60,7 @@
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "kernel/memory.h"
 #include "live-counters.h"
 #include "live-switch.h"
 
