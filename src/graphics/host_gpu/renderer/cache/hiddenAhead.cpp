@@ -331,8 +331,8 @@ void HiddenAhead::Main() {
 		const uint64_t line     = any ? Line() : UINT64_MAX;
 		const bool     critical = m_usage >= line;
 		if (critical && m_graphics.HolesAlways()) {
-			// (What lies in a hole gives the card nothing back: it goes only for the room that is kept. Nothing more is made until the figure is
-			// under the line again.)
+			// (What lies in a hole gives the card nothing back: it goes only for the room that is kept. More is made in holes, as long as that room
+			// stays: KYTY_HOLES_PAST; nothing without it, until the figure is under the line again.)
 			if (now >= m_next_give) m_next_give = now + GiveEvery, GiveBackOwn();
 		} else if (critical) {
 			ForgetAll();
@@ -514,10 +514,21 @@ uint64_t HiddenAhead::SmallRoom(Clock::time_point now) {
 	return m_small_room;
 }
 
+// KYTY_HOLES_PAST (holes_past, 1 with the weave, 0 without; `set` live; beside KYTY_HOLES_FIRST=1): what is hidden is made in holes past the line
+// too, by the same rule as under it: the room for what is drawn stays free, 1.5 GiB from the line on.
+//
+// Past the line nothing was made. But what lies in a hole takes nothing of the card there either, and a card can stand past its line for long: the
+// blocks of a load come back slowly, and other programs take video memory. In the last minutes of a session up to 2,400 things waited beside 0.5
+// to 4.9 GiB of holes (KytyPS5 v3 S440, S441).
+bool HiddenAhead::HolesPast() const {
+	static const auto& on = LiveSwitch::FindBase("holes_past");
+	return on.load(std::memory_order_relaxed) != 0 && m_graphics.HolesAlways();
+}
+
 bool HiddenAhead::RoomInHoles(uint64_t size, Clock::time_point now) {
 	if (!m_graphics.HolesAlways()) return true;
 	const uint64_t kept = RoomKept();
-	return m_usage < Line() && (kept == 0 || SmallRoom(now) >= kept + RoomStep + size);
+	return (m_usage < Line() || HolesPast()) && (kept == 0 || SmallRoom(now) >= kept + RoomStep + size);
 }
 
 // KYTY_HIDDEN_NEAR (hidden_near, MiB; 2048 with the weave; `set` live): so many of the images nobody has drawn are held at the most while room
@@ -1158,7 +1169,7 @@ bool HiddenAhead::StillFull() {
 	if (nearest == nullptr) return false;
 	constexpr uint64_t Apart = uint64_t {16} << 20u;
 	const uint64_t     line  = Line();
-	if (hole && Undrawn() + nearest->Size() <= UndrawnMost() && m_usage < line) return false;
+	if (hole && Undrawn() + nearest->Size() <= UndrawnMost() && (m_usage < line || HolesPast())) return false;
 	return Undrawn() + nearest->Size() > UndrawnMost() || m_usage >= line ||
 	       line - m_usage < nearest->Size() + OwnLeft() - RoomLeft + RoomAgain + Apart;
 }
