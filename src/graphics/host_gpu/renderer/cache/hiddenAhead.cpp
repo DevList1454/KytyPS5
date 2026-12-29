@@ -277,7 +277,8 @@ void HiddenAhead::Main() {
 		const uint64_t line     = any ? Line() : UINT64_MAX;
 		const bool     critical = m_usage >= line;
 		if (critical && m_graphics.HolesAlways()) {
-			// (What lies in a hole gives the card nothing back: it stays. Nothing more is made until the figure is under the line again.)
+			// (What lies in a hole gives the card nothing back: it goes only for the room that is kept. Nothing more is made until the figure is
+			// under the line again.)
 			if (now >= m_next_give) m_next_give = now + GiveEvery, GiveBackOwn();
 		} else if (critical) {
 			ForgetAll();
@@ -292,7 +293,8 @@ void HiddenAhead::Main() {
 			m_next_look = now + LookEvery;
 			LiveCounters::Add(LiveCounters::HiddenAheadReadUs, Us(Clock::now() - now));
 		}
-		m_urgent = critical || (m_urgent && (m_buffers.AnyGone() || m_images.AnyGone()));
+		// (Past the line things may stay: what is let go goes fast, not what is still filled.)
+		m_urgent = (critical && !m_graphics.HolesAlways()) || ((critical || m_urgent) && (m_buffers.AnyGone() || m_images.AnyGone()));
 		LetGo(false);
 		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
 			if (Mode() == 3) Again();
@@ -463,7 +465,12 @@ bool HiddenAhead::RoomInHoles(uint64_t size, Clock::time_point now) {
 	return m_usage < Line() && (kept == 0 || SmallRoom(now) >= kept + RoomStep + size);
 }
 
-uint64_t HiddenAhead::UndrawnMost() const { return RoomKept() != 0 ? UndrawnNear : UndrawnImages; }
+// (The nearer the mark the fewer, down to UndrawnNear there: at one step the memory given back at the mark would be taken again under it.)
+uint64_t HiddenAhead::UndrawnMost() const {
+	if (!m_graphics.HolesAlways()) return UndrawnImages;
+	const uint64_t line = Line(), mark = line - std::min(line, GraphicContext::NearLine);
+	return std::min(UndrawnImages, UndrawnNear + (mark - std::min(mark, m_usage)));
+}
 
 // (An image in memory of its own, where that is left under the line: none while room is kept, or the blocks it fetches are what that is to save.)
 uint64_t HiddenAhead::OwnLeft() const { return m_graphics.HolesAlways() ? GraphicContext::NearLine : ImagesLeft; }
@@ -479,7 +486,7 @@ void HiddenAhead::KeepRoom(Clock::time_point now) {
 		GiveFarthest(undrawn - UndrawnNear, true, now);
 		return;
 	}
-	const uint64_t room = SmallRoom(now), wanted = kept + (m_waiting_textures.empty() ? 0 : 2 * RoomStep);
+	const uint64_t room = SmallRoom(now), wanted = kept + (m_waiting_textures.empty() && m_waiting.empty() ? 0 : 2 * RoomStep);
 	if (room < wanted && m_graphics.DropDeadTextures(wanted - room) != 0) m_next_room = now; // (asked again the next time)
 	else if (room < kept) GiveFarthest(kept - room, false, now);
 }
@@ -513,9 +520,9 @@ void HiddenAhead::GiveFarthest(uint64_t bytes, bool any, Clock::time_point now) 
 void HiddenAhead::GiveBackOwn() {
 	GiveBack(std::numeric_limits<uint64_t>::max(), -std::numeric_limits<float>::infinity(), true);
 	for (const auto& [begin, run]: m_runs) {
-		if (run->in_hole || run->buffer == VK_NULL_HANDLE) continue;
-		if (run->taken.load(std::memory_order_acquire)) run->keep.store(false, std::memory_order_relaxed);
-		else m_buffers.GiveUp(*run, Why::Displaced);
+		if (run->in_hole) continue;
+		if (run->taken.load(std::memory_order_acquire)) run->keep.store(false, std::memory_order_relaxed); // (it goes by its age there)
+		else if (run->copied != 0) m_buffers.GiveUp(*run, Why::Displaced); // (one still waiting has no buffer)
 	}
 }
 
@@ -1366,7 +1373,7 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 		if (run->copied == 0 && run->buffer == VK_NULL_HANDLE) {
 			const bool room = Room(run->Size(), now);
 			if (!room) {
-				m_runs_wait = true;
+				m_runs_wait = m_graphics.HolesAlways();
 				if (!SmallRunFirst(now)) {
 					Unspent();
 					break;

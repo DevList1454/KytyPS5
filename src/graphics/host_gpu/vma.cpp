@@ -319,7 +319,7 @@ bool GraphicContext::HolesFirst() const {
 
 bool GraphicContext::HolesAlways() const {
 	static const auto& on = LiveSwitch::FindBase("holes_first");
-	return small_pool != nullptr && on.load(std::memory_order_relaxed) == 1;
+	return small_pool != nullptr && on.load(std::memory_order_relaxed) == 1 && CanReportMemoryUsage(); // (no figure: no line to come near)
 }
 
 uint64_t GraphicContext::SmallRoom() const {
@@ -982,6 +982,13 @@ void GraphicContext::FreeAheadImages() {
 	for (const auto& [image, allocation]: images) vmaDestroyImage(allocator, image, allocation);
 }
 
+// (In a block of the small things: neither a larger one, nor memory of its own, nor the hidden scenery helper's pool.)
+static bool InSmallBlock(VmaAllocator allocator, VmaAllocation allocation) {
+	VmaAllocationInfo2 info {};
+	vmaGetAllocationInfo2(allocator, allocation, &info);
+	return info.blockSize == GraphicContext::SmallBlock && info.dedicatedMemory == VK_FALSE && info.allocationInfo.pUserData != &g_ahead_image_tag;
+}
+
 // (KYTY_HOLES_FIRST, HiddenAhead::KeepRoom.) Not what the GPU draws into: the game makes the same few of those again every frame. Their
 // vmaDestroyImage is the caller's time; the pool's lock is held for one walk over it.
 uint64_t GraphicContext::DropDeadTextures(uint64_t bytes) const {
@@ -994,7 +1001,8 @@ uint64_t GraphicContext::DropDeadTextures(uint64_t bytes) const {
 		for (size_t at = 0; at < g_image_pool.size(); ++at) {
 			const auto& dead = g_image_pool[at];
 			if (sum < bytes && count < gone.size() && dead.bytes <= SmallThing &&
-			    IsTextureUsage(static_cast<vk::ImageUsageFlags>(static_cast<VkImageUsageFlags>(dead.key.back())))) {
+			    IsTextureUsage(static_cast<vk::ImageUsageFlags>(static_cast<VkImageUsageFlags>(dead.key.back()))) &&
+			    InSmallBlock(allocator, dead.allocation)) {
 				sum += dead.bytes;
 				gone[count++] = dead;
 			} else if (kept++ != at) {

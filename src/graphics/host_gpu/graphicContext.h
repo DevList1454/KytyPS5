@@ -263,11 +263,11 @@ struct GraphicContext {
 	// KYTY_HOLES_FIRST (holes_first; vma.cpp): whether what can do without a place asks first for room the blocks have already. AskHole:
 	// an allocation (of the kinds above) is to get that or fail, never a new block.
 	[[nodiscard]] bool            HolesFirst() const;
-	// ... and with it, up to the line where the caches clear: what lies in a hole takes nothing of the card, and stays past it (2: as if it did).
+	// ... and with it, up to the line where the caches clear: what lies in a hole takes nothing of the card (2: as if it did).
 	[[nodiscard]] bool            HolesAlways() const;
 	// The room between things in the small things' blocks. (Under a read lock of the allocator's over that pool: 0.1 us with 41 blocks.)
 	[[nodiscard]] uint64_t        SmallRoom() const;
-	// So many bytes of the dead textures the image pool keeps for reuse go, the oldest first, 32 at most: what they leave is such room.
+	// So many bytes of the dead textures in those blocks, which the image pool keeps for reuse, go, the oldest first, 32 at most.
 	// Their bytes. (Any thread.)
 	uint64_t                      DropDeadTextures(uint64_t bytes) const;
 	void                          AskHole(VmaAllocationCreateInfo& info, uint64_t bytes) const;
