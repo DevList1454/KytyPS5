@@ -73,6 +73,7 @@ constexpr auto     HoldShown = 20s;                    // what was made for a pa
 constexpr uint32_t PacePerFlip = 3;    // (protections)
 constexpr uint32_t PaceAtLimit = 24;   // (held at the frame limit; fewer where that is over 120 a second: LimitShare)
 constexpr auto     NoFlips     = 50ms; // (without one the game loads, or waits)
+constexpr auto     BusyFor     = 5ms;  // (waited for the workers before something is given back)
 constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
 constexpr uint64_t TouchFlips  = 600;  // (at the most, five seconds' at the limit: a buffer nobody uses goes stale after 1,800, an image after 20 s)
 constexpr size_t   TouchAtOnce = 64;
@@ -257,6 +258,15 @@ bool HiddenAhead::Quiet() {
 	return false;
 }
 
+// (For what gives memory back: with few workers they may hardly ever all be done at once.)
+bool HiddenAhead::QuietSoon() {
+	for (const auto until = Clock::now() + BusyFor; !m_stop.load(std::memory_order_acquire) && Clock::now() < until;) {
+		if (!Weave::WorkLeft()) return true;
+		std::this_thread::sleep_for(100us);
+	}
+	return false;
+}
+
 void HiddenAhead::NoteMissed(uint64_t address, uint64_t size) {
 	const std::lock_guard lock(m_missed_mutex);
 	if (m_missed_now.size() < 1024) m_missed_now.push_back({address, size, LiveControl::g_flips.load(std::memory_order_relaxed)});
@@ -332,7 +342,9 @@ void HiddenAhead::Main() {
 			std::this_thread::sleep_for(LookEvery);
 			continue;
 		}
-		if (!Quiet()) break;
+		// (While it holds things it waits for the workers for some milliseconds at a time: what the card needs back is given back however busy they are.)
+		const bool quiet = m_runs.empty() && m_textures.empty() && !m_buffers.AnyGone() && !m_images.AnyGone() ? Quiet() : QuietSoon();
+		if (m_stop.load(std::memory_order_acquire)) break;
 		TellMissed();
 		const auto now = Clock::now();
 		const bool any = m_past || !m_runs.empty() || !m_textures.empty() || !m_waiting.empty() || !m_waiting_textures.empty();
@@ -354,7 +366,7 @@ void HiddenAhead::Main() {
 		if (m_past && (m_graphics.HolesAlways() || (!critical && now >= m_past_until))) m_past = false, m_lost = true, m_next_choice = {}; // (all chosen anew)
 		if (any) KeepRoom(now), LeaveMemory();
 		ReturnPools(now);
-		if (now >= m_next_look) {
+		if (quiet && now >= m_next_look) {
 			Look(now);
 			m_next_look = now + LookEvery;
 			LiveCounters::Add(LiveCounters::HiddenAheadReadUs, Us(Clock::now() - now));
@@ -362,6 +374,7 @@ void HiddenAhead::Main() {
 		// (Past the line things may stay: what is let go goes fast, not what is still filled.)
 		m_urgent = (critical && !m_graphics.HolesAlways()) || ((critical || m_urgent) && (m_buffers.AnyGone() || m_images.AnyGone()));
 		LetGo(false);
+		if (!quiet) continue;
 		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
 			if (Mode() == 3) Again();
 			Report(now);
@@ -1201,7 +1214,7 @@ void HiddenAhead::LetGo(bool all) {
 		LiveCounters::Add(LiveCounters::HiddenAheadLetGo);
 		m_told.let_go++;
 		Tell(image != nullptr, (buffer != nullptr ? buffer : image)->why);
-		if (!all && !Quiet()) return; // (stopping, all goes: the page manager must find no watch when it does)
+		if (!all && !QuietSoon()) return; // (stopping, all goes: the page manager must find no watch when it does)
 	}
 }
 

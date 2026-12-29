@@ -268,6 +268,7 @@ private:
 
 	void Main();
 	[[nodiscard]] bool Quiet(); // waits until the workers have nothing to do; false: stopping
+	[[nodiscard]] bool QuietSoon(); // ... for some milliseconds at the most; false: they still have, or stopping
 	void               Turn();  // the processor given up, if this look has had it for 7 us
 	void               Look(Clock::time_point now);
 	void               Forget(std::map<uint64_t, Entry>::iterator entry);
