@@ -208,7 +208,7 @@ bool GraphicContext::CreateAllocator() {
 		std::printf("Game buffers: %s\n", game_buffer_pool != nullptr ? "own pool, compacted (KYTY_BUFFER_DEFRAG=0 turns it off)"
 		                                                               : "pool failed, default pools");
 	}
-	if (LiveSwitch::AtStart("small_blocks") != 0 && g_block > SmallBlock && !small_video_memory) MakeSmallPool();
+	if (LiveSwitch::AtStart("small_blocks") != 0 && g_block > SmallBlock && !small_video_memory && game_buffer_pool == nullptr) MakeSmallPool();
 	LogVideoMemory("start");
 	g_report_allocator          = allocator;
 	g_report_context            = this;
@@ -235,7 +235,8 @@ static uint64_t DeadImageBytes(); // (the image pool's: LogBlocks)
 // - Of the buffers those of 2 MiB and less alone. A texture there is of 5.4 MiB at most but for one in a hundred, and so is the room one
 //   leaves: a buffer of 13 MiB fitted into 14 of 104 blocks that had 2.4 GB of room between them, and a block was fetched for it (v3
 //   S435, S436). There were 70 of those, 424 MiB, beside 2,300 smaller ones. KYTY_SMALL_BLOCKS=2: up to 16 MiB, as the textures.
-// - Not where blocks are 64 MiB already (a card under 13 GiB), nor on one short of video memory, whose buffers have a pool of their own.
+// - Not where blocks are 64 MiB already (a card under 13 GiB), nor where the game's buffers have a pool of their own (on a card short of video
+//   memory, or with KYTY_BUFFER_DEFRAG=1): that one marks them its own way.
 // - A block of 64 MiB is fetched from AMD's Windows driver in 2.3 ms, one of 256 in 6.0. How many there are costs a submission nothing
 //   there (16 to 128 of them, S434).
 // VMA doesn't look whether a thing may lie in the memory type of a pool it is named. The specification does: the types are the same for
