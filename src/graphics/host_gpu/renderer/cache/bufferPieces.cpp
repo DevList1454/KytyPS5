@@ -604,8 +604,8 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 //
 // Why. The driver gets a block back once nothing lies in it, and small buffers live long: what the card wrote, or shaders read through pointers,
 // goes by no age (RetireStaleBuffers), some 300 of 60 KiB after a minute's walk. They lie wherever there was room as they were made, and hold those
-// blocks for good. At the end of 23 minutes through six worlds 57 of them, 1.5 MiB, held 8 blocks of 64 MiB, one of 80 KiB two of the hidden
-// scenery helper's; so the card stood past its line, where the caches clear what is still wanted (KytyPS5 v3 S440, S441).
+// blocks for good. At the end of 23 minutes through six worlds 42 of them, 1.5 MiB, held 8 blocks of 64 MiB, and in the hidden scenery
+// helper's own three lay one of 80 KiB; so the card stood past its line, where the caches clear what is still wanted (KytyPS5 v3 S440, S441).
 // - Which: no living texture, nothing of the emulator's own, and no more than 4 MiB of buffers in it. The one with the least first.
 // - How: the dead textures go, kept for reuse only. Then a new buffer in a hole of another block that holds more, never a new block; the bytes copied
 //   on the card; the old one out, the new one in, as Defragment does on small cards. All their memory is freed by the reclaimer's thread, which
