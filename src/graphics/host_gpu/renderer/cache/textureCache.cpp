@@ -3766,7 +3766,7 @@ bool TextureCache::WrittenForView(const Image& image, const ImageDesc& desc) {
 	const auto mode  = s_levels_current->load(std::memory_order_relaxed);
 	const bool known = !MayBeWritten(image, desc);
 	if (known && mode != 2) return false;
-	const auto validity = image.validity.load(std::memory_order_relaxed);
+	const auto validity = image.validity.load(std::memory_order_acquire); // (before the ranges are read: a write between the two moves it)
 	const bool dirty    = DirtyForView(image, desc);
 	if (known) {
 		LiveCounters::Add(LiveCounters::LevelsCurrentCompared);
