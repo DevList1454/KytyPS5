@@ -238,6 +238,7 @@ private:
 	bool               TakeOne();
 	void               TouchKept();
 	void               FindLost();
+	[[nodiscard]] bool PassedOverLeft();
 	void               Unask(const Ahead::Span& span);
 	void               Miss(const Ahead::Span& span, uint64_t changes);
 	[[nodiscard]] static bool Flipping(); // a flip in the last 50 ms: something is shown
@@ -364,6 +365,7 @@ private:
 		uint64_t begin = 0, slot = 0;
 	};
 	std::unordered_map<uint64_t, There>       m_there; // the textures' objects whose image the texture cache had already: where, and which
+	std::vector<Ahead::Span>                  m_covered; // (the last choice's) ranges the buffer cache had buffers over
 	bool                                      m_refused = false; // (runs that couldn't be made: with the next look for what was lost)
 	struct Missing {
 		Ahead::Span span;

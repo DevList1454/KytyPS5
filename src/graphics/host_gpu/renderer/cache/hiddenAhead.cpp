@@ -386,6 +386,7 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 		order.emplace_back(entry.distance, &entry);
 	}
 	std::ranges::sort(order, {}, &std::pair<float, Entry*>::first);
+	m_covered.clear();
 	SectionLists::Choice choice;
 	for (const auto& [distance, entry]: order) {
 		SectionLists::Choose(entry->contents, view, choice);
@@ -577,6 +578,7 @@ void HiddenAhead::AddRuns(Entry& entry, const std::vector<SectionLists::Range>& 
 		if (m_resources.GetBufferCache().AheadCovered(span.begin, span.end)) {
 			for (const auto& range: ranges) // (asked for again with the next choice: the caches let go what isn't used)
 				if (range.address >= span.begin && range.address < span.end) entry.asked.erase(range);
+			m_covered.push_back(span);
 			m_told.skipped++;
 			continue;
 		}
@@ -865,10 +867,35 @@ void HiddenAhead::Miss(const Ahead::Span& span, uint64_t changes) {
 	entry            = {span, changes};
 }
 
+// KYTY_HIDDEN_AGAIN (hidden_again, 1 with the weave, 0 without; `set` live): what the last choice passed over, for its caches had it already, is
+// looked at every five seconds: once some of it has left them, a choice is made without a step taken.
+//
+// What is drawn no longer goes from its cache by its age, 20 s for a texture. A choice comes with a step or a new list, so while the player
+// stood still nobody noticed: in one wait before a hall 525 textures went, and 45 textures and 245 buffers of the hidden scenery were made only
+// with the first step (KytyPS5 v3 S438). One who waits at a door and then goes through takes that step into the scenery itself.
+bool HiddenAhead::PassedOverLeft() {
+	static const auto& on = LiveSwitch::FindBase("hidden_again");
+	if (on.load(std::memory_order_relaxed) == 0) return false;
+	size_t     looked = 0;
+	const auto turn   = [&] {
+        if (++looked % 8 == 0) Turn();
+	};
+	// (Out of the list too: one no list names any more isn't asked after again.)
+	const auto left = std::erase_if(m_there, [&](const auto& item) {
+		turn();
+		return !Stands(item.second.slot);
+	});
+	return left != 0 || std::ranges::any_of(m_covered, [&](const auto& span) {
+		turn();
+		return !m_resources.GetBufferCache().AheadCovered(span.begin, span.end);
+	});
+}
+
 // What was taken over and isn't in its cache any more, with its scenery still hidden: to be made again, that thing alone. (Kept from going
 // stale only while the game is held at its limit: TouchKept.)
 void HiddenAhead::FindLost() {
 	m_lost |= std::exchange(m_refused, false);
+	m_lost |= PassedOverLeft();
 	for (auto at = m_missing.begin(); at != m_missing.end();) {
 		const auto [span, changes] = *at;
 		if (!LibKernel::Memory::IsBackedUnheld(span.begin, span.end - span.begin) || changes == LibKernel::Memory::BackingOffsetChanges()) {
@@ -973,6 +1000,7 @@ void HiddenAhead::ForgetAll() {
 	m_later.clear();
 	m_missing.clear();
 	m_there.clear();
+	m_covered.clear();
 	m_names_moved |= !m_entries.empty();
 	m_entries.clear();
 }
