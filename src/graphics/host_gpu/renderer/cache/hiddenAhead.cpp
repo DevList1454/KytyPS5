@@ -1145,6 +1145,7 @@ void HiddenAhead::LetGo(bool all) {
 		if (image == nullptr) buffer = m_buffers.TakeGone(watched);
 		if (buffer == nullptr && image == nullptr) return;
 		if (!all && !watched) Unspent(); // (its watch had ended, with its mapping mostly: no protection now)
+		(buffer != nullptr ? buffer : image)->keep.store(false, std::memory_order_relaxed); // (its offer goes with the next look at them: Offers)
 		if (buffer != nullptr) {
 			auto& run = static_cast<Run&>(*buffer);
 			// (Still wanted, where it is still listed: made again, of what is there then.)
