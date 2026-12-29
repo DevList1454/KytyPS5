@@ -675,6 +675,7 @@ std::vector<PooledImage> g_image_pool;
 uint64_t                 g_image_pool_bytes = 0;
 std::atomic<uint64_t>    g_pairs_held {0}; // (HoldPairs)
 std::atomic<uint32_t>    g_image_pool_trims {0};
+std::vector<VkDeviceMemory> g_given_up; // (GiveUpMemory; under the pool's mutex)
 
 // (What of the pool's limit is left to it. Read under its mutex or not: the holder changes it once a flip.)
 uint64_t ImagePoolRoom() {
@@ -1050,6 +1051,14 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 		VmaAllocationInfo allocation_info {};
 		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
 		std::scoped_lock lock(g_image_pool_mutex);
+		// (Not one of the helper's own memory, whose block may have got the same handle since: that is freed by the helper.)
+		if (!g_given_up.empty() && allocation_info.pUserData != &g_ahead_image_tag && std::ranges::find(g_given_up, allocation_info.deviceMemory) != g_given_up.end()) [[unlikely]] {
+			VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(device), image.image, nullptr);
+			ReclaimMemory(*this, image.allocation);
+			image.image      = nullptr;
+			image.allocation = nullptr;
+			return;
+		}
 		g_image_pool.push_back({ImagePoolKey(image), image.image, image.allocation, allocation_info.size});
 		g_image_pool_bytes += allocation_info.size;
 		while (g_image_pool_bytes > ImagePoolRoom() && !g_image_pool.empty()) {
@@ -1074,24 +1083,44 @@ VkDeviceMemory GraphicContext::MemoryOf(VmaAllocation allocation) const {
 	return info.deviceMemory;
 }
 
-// (Of one memory type each: the images' blocks and the buffers' are looked for by their handle.)
-struct DeadIn {
-	VkDeviceMemory memory = VK_NULL_HANDLE;
-	uint64_t       bytes  = 0;
-	uint32_t       count  = 0;
-};
+void GraphicContext::MarkImage(VmaAllocation allocation, uint64_t address) const {
+	if (small_pool == nullptr || allocation == nullptr || allocation->GetUserData() == &g_ahead_image_tag) return;
+	vmaSetAllocationUserData(allocator, allocation, ImageMark(address));
+}
 
-// Whether nothing lies in the block but game buffers and `dead` images: the buffers' addresses. (The pool's lock is held.)
-static bool OnlyBuffers(const VmaBlockMetadata& block, uint32_t dead, std::vector<uint64_t>& buffers) {
-	buffers.clear();
-	uint32_t others = 0;
-	for (auto handle = block.GetAllocationListBegin(); handle != VK_NULL_HANDLE; handle = block.GetNextAllocation(handle)) {
-		const auto* const allocation = static_cast<VmaAllocation>(block.GetAllocationUserData(handle));
-		const auto        mark       = allocation != nullptr ? reinterpret_cast<uint64_t>(allocation->GetUserData()) : 0;
-		if ((mark & 1u) != 0) buffers.push_back(mark & ~uint64_t {1});
-		else if (++others > dead) return false;
+void GraphicContext::GiveUpMemory(VkDeviceMemory memory, bool gives) const {
+	const std::scoped_lock lock(g_image_pool_mutex);
+	if (const auto known = std::ranges::find(g_given_up, memory); gives == (known == g_given_up.end())) {
+		if (gives) g_given_up.push_back(memory);
+		else g_given_up.erase(known);
 	}
-	return others == dead; // (each of them one of the dead: no other image, no buffer of the emulator's own)
+}
+
+// The dead images' memory, sorted. (The image pool's lock is held.)
+static std::vector<VmaAllocation> DeadOnes() {
+	std::vector<VmaAllocation> dead;
+	dead.reserve(g_image_pool.size());
+	for (const auto& image: g_image_pool) dead.push_back(image.allocation);
+	std::ranges::sort(dead);
+	return dead;
+}
+
+// What lives in the block, but for the dead images. False: something that is none of the three by its mark; or more than `most` bytes, or than
+// `most_with` with a texture or a scratch buffer among it. (The pool's lock is held.)
+static bool LooksLike(const VmaBlockMetadata& data, const std::vector<VmaAllocation>& dead, uint64_t most, uint64_t most_with, GraphicContext::SparseBlock& block) {
+	block.buffers.clear(), block.textures.clear(), block.scratch = 0, block.bytes = 0;
+	for (auto handle = data.GetAllocationListBegin(); handle != VK_NULL_HANDLE; handle = data.GetNextAllocation(handle)) {
+		auto* const allocation = static_cast<VmaAllocation>(data.GetAllocationUserData(handle));
+		const auto  mark       = allocation != nullptr ? reinterpret_cast<uint64_t>(allocation->GetUserData()) : 0;
+		if ((mark & 1u) != 0) block.buffers.push_back(mark & ~uint64_t {1});
+		else if (std::ranges::binary_search(dead, allocation)) continue; // (a dead one keeps the mark it had)
+		else if ((mark & 2u) != 0) block.textures.emplace_back(mark & ~uint64_t {2}, allocation);
+		else if (allocation != nullptr && allocation->GetUserData() == GraphicContext::ScratchMark()) block.scratch++;
+		else return false;
+		block.bytes += allocation->GetSize();
+		if (block.bytes > (block.With() ? most_with : std::max(most, most_with))) return false;
+	}
+	return block.With() || block.bytes <= most;
 }
 
 // The allocator offers the first of a pool's blocks with room, and lets only its last one go when that is empty. Both are right once the fullest come
@@ -1110,21 +1139,17 @@ void GraphicContext::SortBlocks(VmaPool pool) {
 	SortNow(blocks);
 }
 
-std::vector<GraphicContext::SparseBlock> GraphicContext::SparseBlocks(uint64_t most, const std::vector<VkDeviceMemory>& but) const {
+std::vector<GraphicContext::SparseBlock> GraphicContext::SparseBlocks(uint64_t most, uint64_t most_with, const std::vector<VkDeviceMemory>& but) const {
 	std::vector<SparseBlock> found;
 	if (small_pool == nullptr) return found;
 	const std::unique_lock pools(g_ahead_pools_mutex, std::try_to_lock);
 	if (!pools.owns_lock()) return found;
 	const std::scoped_lock lock(g_image_pool_mutex); // (before the blocks' own, as DeleteImage)
-	std::vector<DeadIn>    dead;
-	for (const auto& image: g_image_pool) {
-		const auto memory = MemoryOf(image.allocation);
-		size_t     at     = 0;
-		while (at < dead.size() && dead[at].memory != memory) ++at;
-		if (at == dead.size()) dead.push_back({memory});
-		dead[at].bytes += image.bytes, dead[at].count++;
-	}
-	std::vector<uint64_t> buffers;
+	const auto             dead = DeadOnes();
+	std::vector<std::pair<VkDeviceMemory, uint64_t>> gone; // (how much of each block they hold: a fuller one isn't walked)
+	for (const auto& image: g_image_pool) gone.emplace_back(MemoryOf(image.allocation), image.bytes);
+	std::ranges::sort(gone);
+	SparseBlock            here;
 	for (const auto pool: {small_pool, ahead_buffer_pool}) {
 		if (pool == nullptr) continue;
 		auto& blocks = pool->m_BlockVector;
@@ -1134,19 +1159,33 @@ std::vector<GraphicContext::SparseBlock> GraphicContext::SparseBlocks(uint64_t m
 		for (size_t i = 0; i < blocks.GetBlockCount(); ++i) {
 			const auto* const block = blocks.GetBlock(i);
 			const auto&       data  = *block->m_pMetadata;
-			if (data.IsEmpty()) continue;
-			size_t at = 0, skip = 0;
-			while (at < dead.size() && dead[at].memory != block->GetDeviceMemory()) ++at;
-			while (skip < but.size() && but[skip] != block->GetDeviceMemory()) ++skip;
-			const uint64_t used = data.GetSize() - data.GetSumFreeSize(), gone = at < dead.size() ? dead[at].bytes : 0;
-			const uint64_t live = used - std::min(used, gone);
-			if (skip < but.size() || live > most || !OnlyBuffers(data, at < dead.size() ? dead[at].count : 0, buffers)) continue;
-			found.push_back({block->GetDeviceMemory(), buffers, live});
+			uint64_t live = data.GetSize() - data.GetSumFreeSize();
+			for (auto at = std::ranges::lower_bound(gone, std::pair {block->GetDeviceMemory(), uint64_t {0}}); at != gone.end() && at->first == block->GetDeviceMemory(); ++at)
+				live -= std::min(live, at->second);
+			if (data.IsEmpty() || live > std::max(most, most_with) || std::ranges::find(but, block->GetDeviceMemory()) != but.end() ||
+			    !LooksLike(data, dead, most, pool == small_pool ? most_with : 0, here))
+				continue;
+			here.memory = block->GetDeviceMemory();
+			found.push_back(here);
 		}
 		blocks.GetMutex().UnlockWrite();
 	}
-	std::ranges::stable_sort(found, {}, &SparseBlock::bytes);
+	std::ranges::stable_sort(found, {}, [](const SparseBlock& block) { return std::pair {block.With(), block.bytes}; });
 	return found;
+}
+
+GraphicContext::Lives GraphicContext::LivesIn(VkDeviceMemory memory, SparseBlock& block) const {
+	if (small_pool == nullptr) return Lives::Gone;
+	const std::scoped_lock lock(g_image_pool_mutex);
+	const auto             dead   = DeadOnes();
+	auto&                  blocks = small_pool->m_BlockVector;
+	const VmaMutexLockRead read(blocks.GetMutex(), true);
+	for (size_t i = 0; i < blocks.GetBlockCount(); ++i) {
+		if (blocks.GetBlock(i)->GetDeviceMemory() != memory) continue;
+		block.memory = memory;
+		return LooksLike(*blocks.GetBlock(i)->m_pMetadata, dead, SmallBlock, SmallBlock, block) ? Lives::Known : Lives::Other;
+	}
+	return Lives::Gone;
 }
 
 // (What lies in the small things' block of that memory, but for `size` of it: a thing moved to one that holds less would be moved again a while later.)
@@ -1229,6 +1268,67 @@ void GraphicContext::SweepEmptyBlock(bool look) const {
 	AskHole(info, Page);
 	VmaAllocation page = nullptr;
 	if (vmaAllocateMemory(allocator, &needs, &info, &page, nullptr) == VK_SUCCESS) ReclaimMemory(*this, page, /*sorted=*/true);
+}
+
+bool GraphicContext::HolesFor(const SparseBlock& from) const {
+	std::vector<VmaAllocation> places;
+	bool                       all = true;
+	for (const auto& [address, memory]: from.textures) {
+		VkMemoryRequirements needs {};
+		needs.size           = memory->GetSize();
+		needs.alignment      = memory->GetAlignment();
+		needs.memoryTypeBits = 1u << small_pool_type;
+		if (needs.size < uint64_t {1} << 20u) continue;
+		VmaAllocationCreateInfo info {};
+		AskHole(info, needs.size);
+		VmaAllocation     place = nullptr;
+		VmaAllocationInfo where {};
+		all = vmaAllocateMemory(allocator, &needs, &info, &place, &where) == VK_SUCCESS;
+		// (By CreateImageElsewhere's rule.)
+		if (all) places.push_back(place), all = where.deviceMemory != from.memory && HeldBeside(small_pool, where.deviceMemory, where.size) >= from.bytes;
+		if (!all) break;
+	}
+	for (const auto place: places) vmaFreeMemory(allocator, place); // (none is the last thing in its block: it holds more than this one)
+	return all;
+}
+
+bool GraphicContext::CreateImageElsewhere(const VulkanImage& like, uint64_t address, const SparseBlock& from, VulkanImage& made) const {
+	vk::ImageCreateInfo info {}; // (as Image::Image makes one)
+	info.flags         = like.flags;
+	info.imageType     = like.image_type;
+	info.format        = like.format;
+	info.extent        = like.extent;
+	info.mipLevels     = like.mip_levels;
+	info.arrayLayers   = like.layers;
+	info.samples       = static_cast<vk::SampleCountFlagBits>(like.samples);
+	info.tiling        = vk::ImageTiling::eOptimal;
+	info.usage         = like.usage;
+	info.initialLayout = vk::ImageLayout::eUndefined;
+	VmaAllocationCreateInfo allocation {};
+	AskHole(allocation, like.allocation->GetSize());
+	allocation.pUserData = ImageMark(address);
+	VkImage           image  = VK_NULL_HANDLE;
+	VmaAllocation     memory = nullptr;
+	VmaAllocationInfo place {};
+	if (vmaCreateImage(allocator, static_cast<const vk::ImageCreateInfo::NativeType*>(info), &allocation, &image, &memory, &place) != VK_SUCCESS) return false;
+	if (place.deviceMemory == from.memory || HeldBeside(small_pool, place.deviceMemory, place.size) < std::max<uint64_t>(from.bytes, 1)) {
+		VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(device), image, nullptr);
+		ReclaimMemory(*this, memory);
+		return false;
+	}
+	made.format     = like.format;
+	made.image_type = like.image_type;
+	made.extent     = like.extent;
+	made.layers     = like.layers;
+	made.mip_levels = like.mip_levels;
+	made.samples    = like.samples;
+	made.usage      = like.usage;
+	made.flags      = like.flags;
+	made.state      = {.layout = info.initialLayout};
+	made.subresource_states.clear();
+	made.image      = image;
+	made.allocation = memory;
+	return true;
 }
 
 extern "C" {

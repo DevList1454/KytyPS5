@@ -8,6 +8,7 @@
 #include "gpu_tiler_shaders/gpu_tiler_swap_bgra16_spv.h"
 #include "gpu_tiler_shaders/gpu_tiler_variants.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/image/image.h"
 #include "live-trace-gpu.h"
@@ -123,6 +124,7 @@ TileManager::Scratch TileManager::AllocateScratch(uint64_t size) {
 
 	VmaAllocationCreateInfo allocate {};
 	allocate.usage       = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	allocate.pUserData   = GraphicContext::ScratchMark();
 	VkBuffer      buffer = VK_NULL_HANDLE;
 	VmaAllocation memory = nullptr;
 	const auto    raw    = static_cast<VkBufferCreateInfo>(create);
@@ -163,6 +165,27 @@ void TileManager::DeferDestroy(Scratch scratch) {
 		}
 		vmaDestroyBuffer(m_graphics.allocator, scratch.buffer, scratch.allocation);
 	});
+}
+
+void TileManager::DropScratchIn(VkDeviceMemory memory) {
+	std::vector<PooledScratch> gone;
+	{
+		std::scoped_lock lock(m_scratch_mutex);
+		for (size_t at = 0; at < m_scratch_pool.size();) {
+			if (m_graphics.MemoryOf(m_scratch_pool[at].allocation) != memory) {
+				++at;
+				continue;
+			}
+			gone.push_back(m_scratch_pool[at]);
+			m_scratch_pool_bytes -= m_scratch_pool[at].capacity;
+			m_scratch_pool[at] = m_scratch_pool.back();
+			m_scratch_pool.pop_back();
+		}
+	}
+	for (const auto& item: gone) {
+		m_graphics.device.destroyBuffer(item.buffer, nullptr);
+		ReclaimMemory(m_graphics, item.allocation);
+	}
 }
 
 void TileManager::Prepare(bool tile, uint64_t tiled_capacity, uint64_t linear_capacity,

@@ -43,6 +43,9 @@ public:
 
 	[[nodiscard]] Tick TickOf(size_t id) { return At(id).tick; }
 
+	// Each takes the other's place: its age (the caller exchanges the ids they are kept by).
+	void Exchange(size_t a, size_t b) { std::swap(At(a).object, At(b).object); }
+
 	void Free(size_t id) {
 		auto& item = At(id);
 		Detach(item);

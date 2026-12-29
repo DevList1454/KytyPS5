@@ -119,6 +119,7 @@ public:
 		uint64_t              changes    = 0; // how often mappings had changed before its memory was last asked after
 		std::vector<uint32_t> owners;         // the packages that name it (their serials)
 		bool                  in_hole = false; // (as a texture's: letting it go gives the card nothing back)
+		VkDeviceMemory        lies_in = VK_NULL_HANDLE; // (... the block's memory)
 	};
 
 	// A texture's image over the whole of its memory, filled from the smallest levels on (their bytes come first). Between two
@@ -133,6 +134,7 @@ public:
 		uint64_t                wanted = 0; // ... and to be: up to the largest level streamed in
 		bool                    queued = false, begun = false; // (the helper's: in its queue; its image made)
 		bool                    in_hole = false; // (its image lies in room the card's blocks had: letting it go gives the card nothing back)
+		VkDeviceMemory          lies_in = VK_NULL_HANDLE; // (... the block's memory)
 		float                   distance = 0.0f;               // (the nearest package's that names it, at the last choice)
 		std::vector<uint32_t>   owners;
 		std::atomic<uint64_t>   slot {0}; // (taken: its image's in the texture cache, as SlotOf has it)
@@ -164,6 +166,11 @@ public:
 	// A write fault: true when a watch here ended with it.
 	[[nodiscard]] bool WriteFault(uint64_t address);
 	void               Unmapped(uint64_t address, uint64_t size);
+	// (KYTY_MOVE_TEXTURES, the GPU thread) What is made here and lies in that memory of the card is to go, to be made again elsewhere, and nothing new
+	// goes there; null: no such memory any more.
+	void               Leave(VkDeviceMemory memory) noexcept { m_leave.store(memory, std::memory_order_release); }
+	// ... A cache's thing is another one there now: one taken over in a wait and not used yet is kept from going stale as that.
+	void               NoteMoved(bool image, Common::SlotId from, Common::SlotId to);
 
 	// --- The GPU thread, in its waits for the game (GuestGpu::ThreadRun) ---
 	// Whether something is to be taken over, or kept from going stale, and the game is held at its limit.
@@ -301,6 +308,9 @@ private:
 	[[nodiscard]] uint64_t UndrawnMost() const;                          // the bytes of images made and not drawn, at most
 	[[nodiscard]] uint64_t OwnLeft() const;                              // what an image with memory of its own leaves under the line
 	void               GiveBackOwn();                                    // (past the line) all that has memory of its own
+	void               LeaveMemory();                                    // (Leave: what lies there and nobody has taken over)
+	std::atomic<VkDeviceMemory> m_leave {VK_NULL_HANDLE};
+	uint64_t                    m_moved_room = 0; // (bytes of the images let go for that and not made again yet)
 	[[nodiscard]] bool Stuck();                                          // nothing that waits can have a place now
 	void               LetGo(bool all); // (`all`: at once, not at the frames' pace)
 	[[nodiscard]] bool Pace(); // a protection may be made, or ended, now

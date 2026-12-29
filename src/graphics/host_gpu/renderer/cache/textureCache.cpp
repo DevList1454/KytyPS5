@@ -13,6 +13,7 @@
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
+#include "graphics/host_gpu/renderer/cache/hiddenAhead.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/image/imageView.h"
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
@@ -1964,6 +1965,50 @@ ImageId TextureCache::MakePairImage(const ImageInfo& info) {
 	if (const auto pair = m_pairs.find({info.data.address, info.pixel_format}); pair != m_pairs.end() && pair->second.shape == ShapeOf(info))
 		pair->second.back = true;
 	return InsertImage(info);
+}
+
+ImageId TextureCache::TextureIn(uint64_t address, VmaAllocation memory) const {
+	for (const auto id: FindImagesInRegion(address, 1, false))
+		if (const auto* image = m_slot_images.try_get(id); image != nullptr && image->info.data.address == address && image->backing.allocation == memory) return id;
+	return {};
+}
+
+// (Only sampled, by the game's own bytes, and by nobody at this moment. Bytes a GPU buffer wrote aren't in it yet; another view of its memory
+// was noted beside this one.)
+bool TextureCache::MayMove(const Image& image) {
+	return GuestTexture(image) && !image.IsBufferModified() && !image.IsStencilModified() && !image.guest_alias && !image.refreshing &&
+	       !image.binding.is_bound && !image.binding.needs_rebind && image.backing.samples == 1;
+}
+
+TextureCache::Moves TextureCache::MayMove(uint64_t address, VmaAllocation memory) {
+	const std::scoped_lock lock {m_lock};
+	const auto             id = TextureIn(address, memory);
+	return !id ? Moves::Unknown : MayMove(m_slot_images[id]) ? Moves::May : Moves::Never;
+}
+
+uint64_t TextureCache::MoveTexture(uint64_t address, VmaAllocation memory, const GraphicContext::SparseBlock& from) {
+	const std::scoped_lock lock {m_lock};
+	const auto             id = TextureIn(address, memory);
+	if (!id || !MayMove(m_slot_images[id])) return 0;
+	VulkanImage made;
+	const auto  info = m_slot_images[id].info;
+	if (!m_graphics.CreateImageElsewhere(m_slot_images[id].backing, address, from, made)) return 0;
+	// (As AheadTake: an image made elsewhere, new here. The old one's memory goes once the GPU is done with it.)
+	const auto moved_id = m_slot_images.insert(m_graphics, m_scheduler, info, made);
+	ImageSerials::Ensure(moved_id.index);
+	ImageSerials::Move(moved_id.index);
+	auto& moved       = m_slot_images[moved_id];
+	auto& old         = m_slot_images[id];
+	moved.serial_slot = moved_id.index;
+	moved.CopyImage(old);
+	RegisterImage(moved_id);
+	m_lru_cache.Exchange(moved.lru_id, old.lru_id); // (as old as it was: one nobody uses goes when it would have)
+	std::swap(moved.lru_id, old.lru_id);
+	moved.world = old.world;
+	moved.TakeOver(old);
+	if (auto* const ahead = HiddenAhead::Active(); ahead != nullptr) ahead->NoteMoved(/*image=*/true, id, moved_id);
+	DeleteImage(id);
+	return info.data.size;
 }
 
 uint64_t TextureCache::ClearsFrom() const noexcept {

@@ -69,6 +69,7 @@ enum class Why : uint8_t {
 	System,    // the driver gave it system memory
 	Displaced, // nearer things needed its room
 	Unread,    // its bytes couldn't be read
+	Moved,     // the block of the card it lay in is emptied: made again elsewhere
 	Count,
 };
 

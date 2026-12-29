@@ -271,7 +271,7 @@ void HiddenAhead::TellMissed() {
 	                                                      "in no list"};
 	static constexpr std::array<const char*, static_cast<size_t>(Why::Count)> Whys {
 	    "wanted no more", "joined to others", "memory not there yet", "memory shown elsewhere too", "memory changed", "used before it was ready",
-	    "another thing wanted there", "another in the way", "no video memory", "system memory given", "room for nearer ones", "not readable"};
+	    "another thing wanted there", "another in the way", "no video memory", "system memory given", "room for nearer ones", "not readable", "its block emptied"};
 	for (size_t first = 0; first < missed.size();) {
 		size_t end = first;
 		while (end < missed.size() && missed[end].flip == missed[first].flip) ++end;
@@ -344,7 +344,7 @@ void HiddenAhead::Main() {
 			m_next_give = now + GiveEvery;
 			GiveBack(m_usage + OwnLeft() - line, -std::numeric_limits<float>::infinity(), true);
 		}
-		if (any) KeepRoom(now);
+		if (any) KeepRoom(now), LeaveMemory();
 		ReturnPools(now);
 		if (now >= m_next_look) {
 			Look(now);
@@ -532,7 +532,8 @@ bool HiddenAhead::HolesPast() const {
 bool HiddenAhead::RoomInHoles(uint64_t size, Clock::time_point now) {
 	if (!m_graphics.HolesAlways()) return true;
 	const uint64_t kept = RoomKept();
-	return (m_usage < Line() || HolesPast()) && (kept == 0 || SmallRoom(now) >= kept + RoomStep + size);
+	// (What was let go for a block to be emptied has its room already: as much of the step isn't asked for.)
+	return (m_usage < Line() || HolesPast()) && (kept == 0 || SmallRoom(now) >= kept + RoomStep - std::min(RoomStep, m_moved_room) + size);
 }
 
 // KYTY_HIDDEN_NEAR (hidden_near, MiB; 2048 with the weave; `set` live): so many of the images nobody has drawn are held at the most while room
@@ -598,6 +599,19 @@ void HiddenAhead::GiveFarthest(uint64_t bytes, bool any, Clock::time_point now) 
 		}
 	}
 	if (left) m_next_leave = now + LeaveEvery;
+}
+
+// (What went is freed by LetGo, at the frames' pace, and asked for again half a second later: Refuse.)
+void HiddenAhead::LeaveMemory() {
+	const auto memory = m_leave.load(std::memory_order_acquire);
+	if (memory == VK_NULL_HANDLE) return;
+	for (const auto& [begin, texture]: m_textures)
+		if (texture->begun && texture->lies_in == memory && !texture->taken.load(std::memory_order_acquire)) {
+			m_images.GiveUp(*texture, Why::Moved);
+			m_moved_room += std::exchange(texture->lies_in, VK_NULL_HANDLE) != VK_NULL_HANDLE ? texture->Size() : 0;
+		}
+	for (const auto& [begin, run]: m_runs)
+		if (run->copied != 0 && run->lies_in == memory && !run->taken.load(std::memory_order_acquire)) m_buffers.GiveUp(*run, Why::Moved);
 }
 
 void HiddenAhead::GiveBackOwn() {
@@ -1056,6 +1070,7 @@ void HiddenAhead::Again() {
 }
 
 void HiddenAhead::ForgetAll() {
+	m_moved_room = 0;
 	for (const auto& [begin, run]: m_runs) {
 		run->keep.store(false, std::memory_order_relaxed);
 		m_buffers.GiveUp(*run, Why::Unwanted);
@@ -1288,11 +1303,13 @@ bool HiddenAhead::MakeBuffer(Run& run, bool in_hole) {
 		run.allocation = nullptr;
 		return false;
 	}
-	if (in_hole && Vk().vkBindBufferMemory(m_graphics.device, run.buffer, place.deviceMemory, place.offset) != VK_SUCCESS) {
+	if (in_hole && (place.deviceMemory == m_leave.load(std::memory_order_acquire) ||
+	                Vk().vkBindBufferMemory(m_graphics.device, run.buffer, place.deviceMemory, place.offset) != VK_SUCCESS)) {
 		Unmake(run);
 		return false;
 	}
 	run.in_hole = in_hole;
+	run.lies_in = in_hole ? place.deviceMemory : VK_NULL_HANDLE;
 	return true;
 }
 
@@ -1374,11 +1391,13 @@ bool HiddenAhead::BeginInHole(Texture& texture, Clock::time_point now) {
 	VmaAllocationCreateInfo allocation {};
 	m_graphics.AskHole(allocation, texture.Size());
 	allocation.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
+	allocation.pUserData     = GraphicContext::ImageMark(texture.begin);
 	VkImage           image  = VK_NULL_HANDLE;
 	VmaAllocation     memory = nullptr;
 	VmaAllocationInfo place {};
 	bool              there = Within(create, texture.Size()) && vmaCreateImage(m_graphics.allocator, &info, &allocation, &image, &memory, &place) == VK_SUCCESS;
-	if (there && Vk().vkBindImageMemory(m_graphics.device, image, place.deviceMemory, place.offset) != VK_SUCCESS) {
+	if (there && (place.deviceMemory == m_leave.load(std::memory_order_acquire) ||
+	              Vk().vkBindImageMemory(m_graphics.device, image, place.deviceMemory, place.offset) != VK_SUCCESS)) {
 		vmaDestroyImage(m_graphics.allocator, image, memory);
 		there = false;
 	}
@@ -1389,6 +1408,8 @@ bool HiddenAhead::BeginInHole(Texture& texture, Clock::time_point now) {
 	}
 	Made(texture, create, image, memory);
 	texture.in_hole = true;
+	texture.lies_in = place.deviceMemory;
+	m_moved_room -= std::min(m_moved_room, texture.Size());
 	m_small_room -= std::min(m_small_room, texture.Size());
 	LiveCounters::Add(LiveCounters::HiddenAheadInHoles);
 	return true;
@@ -1871,7 +1892,7 @@ void HiddenAhead::Report(Clock::time_point now) {
 	// (Why each thing wasn't made, or was given up; one asked for again counts each time.)
 	static constexpr std::array<const char*, static_cast<size_t>(Why::Count)> Names {
 	    "wanted no more", "joined to others", "memory not there yet", "memory shown elsewhere too", "memory changed", "used before it was ready",
-	    "another thing wanted there", "another in the way", "no video memory", "system memory given", "room for nearer ones", "not readable"};
+	    "another thing wanted there", "another in the way", "no video memory", "system memory given", "room for nearer ones", "not readable", "its block emptied"};
 	std::string why;
 	for (size_t kind = 0; kind < 2; ++kind) {
 		bool first = true;
@@ -1967,6 +1988,15 @@ bool HiddenAhead::TakeOne() {
 	LiveCounters::Add(LiveCounters::HiddenAheadHeld);
 	m_kept.push_back({std::move(offer), id});
 	return true;
+}
+
+void HiddenAhead::NoteMoved(bool image, Common::SlotId from, Common::SlotId to) {
+	for (auto& kept: m_kept) {
+		if (kept.offer.image != image || kept.id != from) continue;
+		kept.id = to;
+		if (image) static_cast<Texture&>(*kept.offer.piece).slot.store(SlotOf(to), std::memory_order_relaxed);
+		return;
+	}
 }
 
 // Those not used yet touched in their caches, some a call: nothing else does, and they would go as stale. One used, let go or gone is

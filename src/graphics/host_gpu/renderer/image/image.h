@@ -134,6 +134,9 @@ public:
 	// A parked image taken back for `image_info` (TextureCache::TakeParkedImage, the same Vulkan image): the state the
 	// constructor gives a new one, but for its Vulkan image, views and barrier state (and serial: the same object).
 	void PrepareReuse(const ImageInfo& image_info);
+	// (KYTY_MOVE_TEXTURES) This one, just made, stands for `old`, whose bytes it was given: what of them the game has written since, the pages
+	// watched (no protection changes; `old` watches none any more) and its uses.
+	void TakeOver(Image& old);
 	using Barriers = std::vector<vk::ImageMemoryBarrier2>;
 	// `read_after_write`: for a draw that reads the image it writes (bound both as a texture and as storage), which
 	// keeps the barrier after an earlier guest write that a repeated write in the same layout and access skips.

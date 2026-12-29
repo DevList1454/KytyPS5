@@ -619,6 +619,9 @@ private:
 		size_t                                                                        at    = 0;
 		uint32_t                                                                      moved = 0, dead = 0, waits = 0;
 		bool                                                                          alone = false; // (the dead textures beside them are gone)
+		bool                                                                          with  = false; // (living textures lie there too: EmptyWith)
+		uint32_t                                                                      textures = 0;
+		std::chrono::steady_clock::time_point                                         until {};
 		std::chrono::steady_clock::time_point                                         next {};
 		std::vector<std::pair<VkDeviceMemory, std::chrono::steady_clock::time_point>> refused;
 	};
@@ -626,9 +629,12 @@ private:
 	void               EmptyBlocks();
 	// The buffer that begins there, if it lies in that memory (null: it has gone, or isn't this cache's), and whether it may be moved at all.
 	[[nodiscard]] const Buffer* SmallBufferIn(uint64_t address, VkDeviceMemory memory) const;
-	[[nodiscard]] bool          MayMove(const Buffer& buffer);
+	[[nodiscard]] bool          MayMove(const Buffer& buffer, bool unused = false); // (`unused`: one nobody has used yet too)
 	[[nodiscard]] bool          MoveSmallBuffer(BufferId id, const GraphicContext::SparseBlock& from); // (false: no hole for it)
 	void                        LeaveBlock(std::chrono::steady_clock::duration time); // (the one at hand, for so long)
+	// (KYTY_MOVE_TEXTURES) A block in which textures live too: whether all of it can go, and the next of it moved.
+	[[nodiscard]] bool          MayEmpty(const GraphicContext::SparseBlock& block);
+	void                        EmptyWith();
 	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets
 	// (ResolveOverlaps) stays inside, else it would leave the piece's memory for a neighbour's first bytes. No piece yet: those of the
 	// stretch one could be made for, or, in no area or over an edge, the next edges on either side; and in any case not into a piece beside it.

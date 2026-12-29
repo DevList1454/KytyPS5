@@ -279,14 +279,35 @@ struct GraphicContext {
 	// KYTY_EMPTY_BLOCKS (BufferCache::EmptyBlocks): what a game buffer's allocation is marked with, its guest address (whole 16 KiB pages: the lowest
 	// bit says that it is one).
 	[[nodiscard]] static void*    BufferMark(uint64_t address) { return reinterpret_cast<void*>(address | 1u); }
+	// ... and an image made for the texture cache, or in room of these blocks for the hidden scenery helper: the second bit. (The helper's own
+	// memory keeps its tag: TagAheadImage.)
+	[[nodiscard]] static void*    ImageMark(uint64_t address) { return reinterpret_cast<void*>(address | 2u); }
+	void                          MarkImage(VmaAllocation allocation, uint64_t address) const;
+	// ... and a scratch buffer of the tiler's, kept for reuse when it isn't in use: this alone.
+	[[nodiscard]] static void*    ScratchMark() { return reinterpret_cast<void*>(uintptr_t {4}); }
 	// The blocks of the small things', and of the hidden scenery helper's buffers, in which nothing lies but game buffers, `most` bytes of them, and
-	// dead textures kept for reuse: the one with the least first. Not those of `but`. (None, too, if somebody has the blocks' lock for longer than a look.)
+	// dead textures kept for reuse: the one with the least first. Then (KYTY_MOVE_TEXTURES) those with living textures or scratch buffers too,
+	// `most_with` bytes of all together. Not those of `but`. (None, too, if somebody has the blocks' lock for longer than a look.)
 	struct SparseBlock {
-		VkDeviceMemory        memory = VK_NULL_HANDLE;
-		std::vector<uint64_t> buffers; // (their addresses)
-		uint64_t              bytes = 0;
+		VkDeviceMemory                                  memory = VK_NULL_HANDLE;
+		std::vector<uint64_t>                           buffers;  // (their addresses)
+		std::vector<std::pair<uint64_t, VmaAllocation>> textures; // (the living ones': the address and the memory)
+		uint32_t                                        scratch = 0; // (the tiler's buffers)
+		uint64_t                                        bytes   = 0; // (what lies there, but for dead textures)
+		[[nodiscard]] bool                              With() const { return !textures.empty() || scratch != 0; }
+		[[nodiscard]] bool                              Empty() const { return buffers.empty() && !With(); }
 	};
-	[[nodiscard]] std::vector<SparseBlock> SparseBlocks(uint64_t most, const std::vector<VkDeviceMemory>& but) const;
+	[[nodiscard]] std::vector<SparseBlock> SparseBlocks(uint64_t most, uint64_t most_with, const std::vector<VkDeviceMemory>& but) const;
+	// What lives in the small things' block of that memory now. Gone: there is no such block. Other: something of another kind lies there.
+	enum class Lives : uint8_t { Gone, Other, Known };
+	[[nodiscard]] Lives           LivesIn(VkDeviceMemory memory, SparseBlock& block) const;
+	// An image as `like`, in a hole as CreateBufferElsewhere's buffer.
+	[[nodiscard]] bool            CreateImageElsewhere(const VulkanImage& like, uint64_t address, const SparseBlock& from, VulkanImage& made) const;
+	// Whether each of these textures, 1 MiB and larger, would find a hole elsewhere, all at once. (Asked for, and given back.)
+	[[nodiscard]] bool            HolesFor(const SparseBlock& from) const;
+	// (KYTY_MOVE_TEXTURES) A texture that dies in that memory isn't kept for reuse from now on (`gives`), or is again: its memory goes at once, by the
+	// buffers' reclaimer.
+	void                          GiveUpMemory(VkDeviceMemory memory, bool gives) const;
 	// A game buffer made in a hole of the small things' blocks, but not of that block, nor of one that holds less than it did. False: there is none.
 	[[nodiscard]] bool            CreateBufferElsewhere(uint64_t size, uint64_t address, const SparseBlock& from, VkBuffer& buffer, VmaAllocation& memory) const;
 	// So many at the most of the dead textures that lie in it go, their memory by the buffers' reclaimer: how many did.

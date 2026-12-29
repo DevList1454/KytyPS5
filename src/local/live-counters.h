@@ -737,6 +737,10 @@ enum Id : uint32_t {
 	EmptiedMoves,        // ... buffers moved out of them
 	EmptiedMoveBytes,    // ... their bytes
 	EmptiedDead,         // ... dead textures dropped in them
+	EmptiedWith,         // KYTY_MOVE_TEXTURES: of them, those that textures held too
+	MovedTextures,       // ... textures moved out of blocks, whether these went or not
+	MovedTextureBytes,   // ... their bytes
+	MovedTextureNs,      // ... the GPU thread's time for them, and for the buffers that went with them
 	Count
 };
 
@@ -780,7 +784,8 @@ inline constexpr const char* Names[Count] = {
     "shared_page_joined", "shared_page_narrowed", "hot_bans_ended",
     "old_world_textures", "old_world_bytes", "old_world_again", "old_world_again_bytes",
     "pairs_back", "world_plans_asked", "world_plans_used",
-    "emptied_blocks", "emptied_moves", "emptied_move_bytes", "emptied_dead"};
+    "emptied_blocks", "emptied_moves", "emptied_move_bytes", "emptied_dead", "emptied_with",
+    "moved_textures", "moved_texture_bytes", "moved_texture_ns"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked

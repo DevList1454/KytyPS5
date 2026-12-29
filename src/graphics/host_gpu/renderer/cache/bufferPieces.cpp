@@ -56,6 +56,7 @@
 
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/cache/gpuResourceManager.h"
+#include "graphics/host_gpu/renderer/cache/hiddenAhead.h"
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/vulkanCommon.h"
@@ -613,14 +614,28 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 // - When: from 1 GiB under the line on. One look a second, two things a flip: some 50 us each.
 // - Not a buffer with room behind its end, nor one nobody has used yet, made ahead perhaps, which goes by its age: the next block then. One a game
 //   thread waits for bytes of waits for the next flip.
+//
+// KYTY_MOVE_TEXTURES (move_textures, 1 with the weave, 0 without; `set` live; beside KYTY_EMPTY_BLOCKS): nearer the line, one in which textures live
+// goes too.
+//
+// Why. The blocks fetched as two levels lay on the card together stay as long as one texture of the later one lies in each. At the end of those 23
+// minutes 90 blocks of 64 MiB held 3.7 GiB, for which 58 would do; over hours it is a little more with each load (KytyPS5 v3 S440, S444).
+// - Which: no more than 38 MiB of living things in it, the one with the least first, when the others have room for them and a block more. Nothing whose
+//   bytes a GPU buffer wrote and the texture hasn't yet, nothing bound at this moment.
+// - How: the dead ones go, and the scratch buffers the tiler keeps for the next upload. What the hidden scenery's helper made there and nobody has
+//   drawn it lets go, and makes again elsewhere. A texture gets an image as its own in a hole of a fuller block, its bytes copied on the card
+//   (TextureCache::MoveTexture): none comes from the game's memory again, and no page's protection changes. The buffers as above.
+// - When: from 768 MiB under the line on, 8 s after a load began at the earliest: what the level left used is let go before that (KYTY_OLD_WORLD_FIRST).
+//   Four things a flip at the most, 20 MiB a second.
 const Buffer* BufferCache::SmallBufferIn(uint64_t address, VkDeviceMemory memory) const {
 	const auto        id     = OwnerOf(address);
 	const auto* const buffer = id ? m_slot_buffers.try_get(id) : nullptr;
 	return buffer != nullptr && !buffer->is_deleted && buffer->CpuAddress() == address && m_graphics.MemoryOf(buffer->Allocation()) == memory ? buffer : nullptr;
 }
 
-bool BufferCache::MayMove(const Buffer& buffer) {
+bool BufferCache::MayMove(const Buffer& buffer, bool unused) {
 	if (buffer.Room() != 0 || buffer.past.load(std::memory_order_relaxed) != 0) return false;
+	if (unused) return true;
 	// (Never bound, but read through pointers or written by the card, it goes by no age: a piece of a cut buffer, one made for a pointer's fault.)
 	return buffer.used_tick != 0 || buffer.bda_read || m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
 }
@@ -658,15 +673,90 @@ void BufferCache::LeaveBlock(std::chrono::steady_clock::duration time) {
 	m_emptied.refused.emplace_back(std::exchange(m_emptied.block.memory, VK_NULL_HANDLE), std::chrono::steady_clock::now() + time);
 }
 
+bool BufferCache::MayEmpty(const GraphicContext::SparseBlock& block) {
+	const uint64_t room = m_graphics.SmallRoom(), own = GraphicContext::SmallBlock - std::min(block.bytes, GraphicContext::SmallBlock);
+	if (room < own + block.bytes + GraphicContext::SmallBlock) return false;
+	// (What isn't this cache's, or that one's: the helper's, who is asked, or gone since.)
+	for (const auto address: block.buffers)
+		if (const auto* const buffer = SmallBufferIn(address, block.memory); buffer != nullptr && !MayMove(*buffer, /*unused=*/true)) return false;
+	auto& images = m_resources->GetTextureCache();
+	for (const auto& [address, memory]: block.textures)
+		if (images.MayMove(address, memory) == TextureCache::Moves::Never) return false;
+	return m_graphics.HolesFor(block);
+}
+
+void BufferCache::EmptyWith() {
+	using namespace std::chrono_literals;
+	constexpr uint32_t AtOnce = 4;                    // (some at a time: a frame's work made ahead with a thing that moved is made again, once)
+	constexpr uint64_t Most   = uint64_t {8} << 20u;  // (... and no more than so many bytes after the first)
+	constexpr uint64_t Rate   = uint64_t {20} << 20u; // (bytes a second)
+	constexpr auto     Soon = 5000ms, Later = 30000ms, Look = 50ms, Still = 8000ms; // (Still: so long without a move, and it is left)
+	auto&              work = m_emptied;
+	const auto         now  = std::chrono::steady_clock::now();
+	if (now < work.next) return;
+	GraphicContext::SparseBlock here;
+	const auto                  lives = m_graphics.LivesIn(work.block.memory, here);
+	bool                        done  = lives == GraphicContext::Lives::Gone || (lives == GraphicContext::Lives::Known && here.Empty());
+	bool                        fails = lives == GraphicContext::Lives::Other || now >= work.until;
+	uint64_t                    bytes = 0;
+	if (!done && !fails) {
+		uint32_t moves  = 0;
+		auto&    images = m_resources->GetTextureCache();
+		if (here.scratch != 0) images.DropScratchIn(work.block.memory);
+		for (const auto address: here.buffers) {
+			const auto* const buffer = SmallBufferIn(address, work.block.memory);
+			// (The helper's, or the old one of a moved buffer, until the card is done with it; or a game thread waits for bytes of it.)
+			if (buffer == nullptr || GuestReadbackOver(address, buffer->Size())) continue;
+			const uint64_t size = buffer->Size();
+			if (fails = !MayMove(*buffer, /*unused=*/true) || !MoveSmallBuffer(OwnerOf(address), work.block); fails) break;
+			bytes += size;
+			if (++moves == AtOnce) break;
+		}
+		for (const auto& [address, memory]: here.textures) {
+			if (fails || moves >= AtOnce || bytes >= Most) break;
+			const auto answer = images.MayMove(address, memory);
+			if (answer == TextureCache::Moves::Unknown) continue;
+			const uint64_t size = answer == TextureCache::Moves::May ? images.MoveTexture(address, memory, work.block) : 0;
+			if (fails = size == 0; fails) break;
+			bytes += size;
+			work.textures++, moves++;
+			LiveCounters::Add(LiveCounters::MovedTextures);
+			LiveCounters::Add(LiveCounters::MovedTextureBytes, size);
+		}
+		work.next = now + (moves != 0 ? std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(bytes * 1'000'000'000u / Rate)) : Look);
+		LiveCounters::Add(LiveCounters::MovedTextureNs,
+		                  static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - now).count()));
+		if (moves != 0) work.until = now + Still;
+		if (!fails) return;
+	}
+	m_graphics.GiveUpMemory(work.block.memory, false);
+	if (auto* const ahead = HiddenAhead::Active(); ahead != nullptr) ahead->Leave(VK_NULL_HANDLE);
+	LeaveBlock(done ? Soon : Later);
+	work.with = false;
+	work.next = now + (done ? 150ms : 1000ms);
+	if (done) {
+		m_graphics.SweepEmptyBlock(/*look=*/false);
+		LiveCounters::Add(LiveCounters::EmptiedBlocks);
+		LiveCounters::Add(LiveCounters::EmptiedWith);
+		LiveCounters::Add(LiveCounters::EmptiedDead, work.dead);
+	}
+	if (static uint32_t lines = 0; lines++ < 1000) { // (the GPU thread's)
+		std::printf("Small blocks: one with textures %s, %u textures and %u buffers moved out of it (%" PRIu64 " MiB lived there), %u dead ones dropped; in use %" PRIu64
+		            " MiB\n", done ? "emptied" : "left as it is", work.textures, work.moved, work.block.bytes >> 20u, work.dead,
+		            m_resources->GetTextureCache().UsedAtFlip() >> 20u);
+		std::fflush(stdout);
+	}
+}
+
 void BufferCache::EmptyBlocks() {
 	using namespace std::chrono_literals;
-	constexpr uint64_t Under = uint64_t {1024} << 20u, Holds = uint64_t {4} << 20u;
+	constexpr uint64_t Under = uint64_t {1024} << 20u, Holds = uint64_t {4} << 20u, UnderWith = uint64_t {768} << 20u, HoldsWith = uint64_t {38} << 20u;
 	constexpr uint32_t AtOnce = 2, Waits = 240;
 	constexpr auto     Every = 1000ms, Swept = 150ms, Soon = 5000ms, Later = 30000ms;
 	auto&              work = m_emptied;
 	if (work.block.memory == VK_NULL_HANDLE) {
 		static const auto& on = LiveSwitch::FindBase("empty_blocks");
-		if (on.load(std::memory_order_relaxed) == 0 || m_graphics.small_pool == nullptr || m_resources == nullptr) return;
+		if (on.load(std::memory_order_relaxed) == 0 || m_graphics.small_pool == nullptr || m_resources == nullptr || !m_graphics.CanReportMemoryUsage()) return;
 		const auto& images = m_resources->GetTextureCache();
 		if (images.UsedAtFlip() + Under <= images.ClearsFrom()) return;
 		const auto now = std::chrono::steady_clock::now();
@@ -678,7 +768,24 @@ void BufferCache::EmptyBlocks() {
 		for (const auto& [memory, until]: work.refused) but.push_back(memory);
 		// (The first whose buffers can all go, before anything does: not one the helper has just made something in, or whose old buffer the card isn't
 		// done with.)
-		for (auto& block: m_graphics.SparseBlocks(Holds, but)) {
+		static const auto& moves = LiveSwitch::FindBase("move_textures");
+		const bool         with  = moves.load(std::memory_order_relaxed) != 0 && images.UsedAtFlip() + UnderWith > images.ClearsFrom() && images.SinceLoad() > 8s;
+		uint32_t looked = 0;
+		for (auto& block: m_graphics.SparseBlocks(Holds, with ? HoldsWith : 0, but)) {
+			if (block.With()) {
+				if (!MayEmpty(block)) {
+					work.refused.emplace_back(block.memory, now + Soon); // (another at the next look)
+					if (++looked == 4) break;
+					continue;
+				}
+				m_graphics.GiveUpMemory(block.memory, true);
+				if (auto* const ahead = HiddenAhead::Active(); ahead != nullptr) ahead->Leave(block.memory);
+				work.block = std::move(block);
+				work.with  = true;
+				work.until = now + 8s;
+				work.next  = now;
+				break;
+			}
 			const bool all = std::ranges::all_of(block.buffers, [&](uint64_t address) {
 				const auto* const buffer = SmallBufferIn(address, block.memory);
 				return buffer != nullptr && MayMove(*buffer);
@@ -688,7 +795,7 @@ void BufferCache::EmptyBlocks() {
 			break;
 		}
 		if (work.block.memory == VK_NULL_HANDLE) return;
-		work.at = 0, work.moved = work.dead = work.waits = 0, work.alone = false;
+		work.at = 0, work.moved = work.dead = work.waits = work.textures = 0, work.alone = false;
 	}
 	// (On the command buffer being recorded, outside a speculation: MoveSpilledBufferBack.)
 	if (!m_scheduler.Active() || m_scheduler.Current().IsInvalid() || Spec::Current() != nullptr) return;
@@ -697,9 +804,10 @@ void BufferCache::EmptyBlocks() {
 		const auto dead = m_graphics.DropDeadTexturesIn(work.block.memory, AtOnce);
 		work.dead += dead;
 		work.alone = dead < AtOnce;
-		if (dead != 0 && work.block.buffers.empty()) m_graphics.SweepEmptyBlock(/*look=*/false); // (these may be the last things in it)
+		if (dead != 0 && !work.with && work.block.buffers.empty()) m_graphics.SweepEmptyBlock(/*look=*/false); // (these may be the last things in it)
 		return;
 	}
+	if (work.with) return EmptyWith();
 	for (uint32_t n = 0; n < AtOnce && work.at < work.block.buffers.size(); ++n) {
 		const auto        address = work.block.buffers[work.at];
 		const auto* const buffer  = SmallBufferIn(address, work.block.memory);

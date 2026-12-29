@@ -445,6 +445,15 @@ public:
 	// The images no draw or dispatch used for a while go (RunGarbageCollector, once a flip).
 	void RetireStaleImages(uint64_t tick);
 	void RetireOldWorld(uint64_t tick); // (KYTY_OLD_WORLD_FIRST)
+	// KYTY_MOVE_TEXTURES (BufferCache::EmptyBlocks): what is to be done with the texture that begins there, in that memory. Unknown: it isn't this
+	// cache's, or not any more. Never: not as it is now. (The GPU thread, at a flip.)
+	enum class Moves : uint8_t { Unknown, Never, May };
+	[[nodiscard]] Moves    MayMove(uint64_t address, VmaAllocation memory);
+	// ... its bytes copied on the card into an image in a hole elsewhere, which takes its place here: how many. 0: there is no hole for it.
+	[[nodiscard]] uint64_t MoveTexture(uint64_t address, VmaAllocation memory, const GraphicContext::SparseBlock& from);
+	void                   DropScratchIn(VkDeviceMemory memory) { m_tiler.DropScratchIn(memory); }
+	// How long ago the game began to load a level, by the last flip.
+	[[nodiscard]] std::chrono::steady_clock::duration SinceLoad() const { return std::chrono::steady_clock::now() - m_world_load.began; }
 	struct OldTextures;
 	void NoteTextureMade(const ImageDesc& desc);
 	void NoteLevelsTexture(uint64_t size) { // (one more is the cache's: as much of the level left may go)
@@ -551,6 +560,8 @@ private:
 	[[nodiscard]] bool     KeepsPair(uint64_t address, const ParkedImage& parked, uint64_t tick);
 	[[nodiscard]] uint64_t KeptPairs() const; // (their bytes)
 	[[nodiscard]] uint64_t PairsLine() const noexcept; // (from how much in use on none is kept)
+	[[nodiscard]] ImageId  TextureIn(uint64_t address, VmaAllocation memory) const; // (m_lock is held)
+	[[nodiscard]] static bool MayMove(const Image& image);
 	[[nodiscard]] ImageId  MakePairImage(const ImageInfo& info);
 	void                   TakePairs(std::vector<ImageId>& into); // (video memory ran out: those kept, out of here)
 	// Views of one allocation in shapes neither holds (a texture pool sampled as 256 layers of 11 levels and as 1649

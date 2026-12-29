@@ -1230,6 +1230,7 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 		}
 		return;
 	}
+	graphics.MarkImage(backing.allocation, info.data.address); // (KYTY_MOVE_TEXTURES)
 }
 
 vk::ImageCreateInfo ImageOps::TextureCreateInfo(GraphicContext& graphics, const ImageInfo& info) {
@@ -1266,7 +1267,25 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 	TallyImage(graphics, backing.allocation, 1);
 }
 
+void Image::TakeOver(Image& old) {
+	m_cpu_dirty         = old.m_cpu_dirty;
+	m_maybe_cpu_dirty   = old.m_maybe_cpu_dirty;
+	m_maybe_hash_valid  = old.m_maybe_hash_valid;
+	m_maybe_cpu_hash    = old.m_maybe_cpu_hash;
+	m_partial_dirty     = old.m_partial_dirty;
+	m_dirty_ranges      = old.m_dirty_ranges;
+	usage               = old.usage;
+	parts_allowance     = old.parts_allowance;
+	frame_accessed_last = old.frame_accessed_last;
+	untracked_holes     = std::exchange(old.untracked_holes, {});
+	track_addr          = std::exchange(old.track_addr, 0);
+	track_addr_end      = std::exchange(old.track_addr_end, 0);
+	++validity;
+	NoteCpuDirty();
+}
+
 void Image::PrepareReuse(const ImageInfo& image_info) {
+	m_graphics.MarkImage(backing.allocation, image_info.data.address); // (KYTY_MOVE_TEXTURES)
 	info               = image_info;
 	m_cpu_dirty        = !info.data.Empty() && info.metadata.compression == VideoOutCompression::Uncompressed;
 	m_maybe_cpu_dirty  = false;

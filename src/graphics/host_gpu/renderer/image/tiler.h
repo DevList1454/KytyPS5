@@ -125,6 +125,12 @@ private:
 	                                             uint64_t alignment, uint64_t max_range,
 	                                             uint32_t max_groups) noexcept;
 	void                          DeferDestroy(Scratch scratch);
+
+public:
+	// (KYTY_MOVE_TEXTURES) Those kept for reuse that lie in that memory go, their memory by the buffers' reclaimer.
+	void                          DropScratchIn(VkDeviceMemory memory);
+
+private:
 	void Prepare(bool tile, uint64_t tiled_capacity, uint64_t linear_capacity,
 	             std::span<const GpuTileInfo> infos, uint64_t source_base, uint64_t target_base,
 	             std::vector<Dispatch>& dispatches);
