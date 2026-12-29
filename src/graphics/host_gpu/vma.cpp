@@ -340,12 +340,14 @@ void GraphicContext::AskHole(VmaAllocationCreateInfo& info, uint64_t bytes) cons
 	vmaGetHeapBudgets(allocator, budgets);
 }
 
-// Whether an image may lie in the small things' pool: a colour image shaders only sample, without what may ask for other memory.
-static bool IsSmallImage(const vk::ImageCreateInfo& info) {
+// Whether an image may lie in the small things' pool: a colour image of the game's that shaders only sample, without what may ask for other
+// memory. (Not the emulator's own, the presented frame's copies: they stay as long as the window does, and nothing moves them out of a block
+// that is to be emptied.)
+static bool IsSmallImage(const vk::ImageCreateInfo& info, bool guest_texture) {
 	constexpr auto apart = vk::ImageCreateFlagBits::eSparseBinding | vk::ImageCreateFlagBits::eSparseResidency |
 	                       vk::ImageCreateFlagBits::eSparseAliased | vk::ImageCreateFlagBits::eProtected |
 	                       vk::ImageCreateFlagBits::eSplitInstanceBindRegions;
-	return info.pNext == nullptr && info.tiling == vk::ImageTiling::eOptimal && !(info.flags & apart) &&
+	return guest_texture && info.pNext == nullptr && info.tiling == vk::ImageTiling::eOptimal && !(info.flags & apart) &&
 	       GraphicContext::IsTextureUsage(info.usage) && !vk::hasDepthComponent(info.format) && !vk::hasStencilComponent(info.format);
 }
 
@@ -918,7 +920,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		if (prefer_device) alloc_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 		else alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
 	}
-	if (small_pool != nullptr && IsSmallImage(image_info)) AskSmallPool(alloc_info, ImageBytes(image_info));
+	if (small_pool != nullptr && IsSmallImage(image_info, guest_texture)) AskSmallPool(alloc_info, ImageBytes(image_info));
 	vk::Result result = vk::Result::eSuccess;
 	const auto create = [&] {
 		vk::Image::CType native_image = VK_NULL_HANDLE;
