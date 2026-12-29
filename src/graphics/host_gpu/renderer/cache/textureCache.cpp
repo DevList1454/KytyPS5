@@ -6775,7 +6775,13 @@ void TextureCache::ForgetShared() {
 	auto&              load        = m_world_load;
 	load.looks = true;
 	load.looked++;
-	for (auto at = load.shared.begin(); at != load.shared.end();) at = at->second.met + SharedLoads < load.looked ? load.shared.erase(at) : std::next(at);
+	for (auto at = load.shared.begin(); at != load.shared.end();) {
+		// (One that stands is met, whichever world it was made in and however lately it was used.)
+		for (const auto id: FindImagesInRegion(at->first, 1, false))
+			if (auto& image = m_slot_images[id]; image.info.data.address == at->first && at->second.shape == ShapeOf(image.info))
+				at->second.met = load.looked, image.world = WorldMark();
+		at = at->second.met + SharedLoads < load.looked ? load.shared.erase(at) : std::next(at);
+	}
 }
 
 void TextureCache::RetireOldWorld(uint64_t tick) {
