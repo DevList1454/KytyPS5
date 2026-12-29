@@ -4,6 +4,7 @@
 #include "graphics/host_gpu/renderer/cache/hiddenAhead.h"
 
 #include "common/assert.h"
+#include "common/emulatorConfig.h"
 #include "common/guardedCopy.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/pageManager.h"
@@ -66,10 +67,10 @@ constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
 constexpr uint32_t PacePerFlip = 3;    // (protections)
-constexpr uint32_t PaceAtLimit = 24;   // (held at the frame limit)
+constexpr uint32_t PaceAtLimit = 24;   // (held at the frame limit; fewer where that is over 120 a second: LimitShare)
 constexpr auto     NoFlips     = 50ms; // (without one the game loads, or waits)
 constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
-constexpr uint64_t TouchFlips  = 600;  // (a buffer nobody uses goes stale after 1,800, an image after 20 s)
+constexpr uint64_t TouchFlips  = 600;  // (at the most, five seconds' at the limit: a buffer nobody uses goes stale after 1,800, an image after 20 s)
 constexpr size_t   TouchAtOnce = 64;
 constexpr uint64_t RoomLeft = uint64_t {256} << 20u, RoomAgain = uint64_t {512} << 20u;
 constexpr uint64_t ImagesLeft = uint64_t {1024} << 20u, ImagesGiven = uint64_t {768} << 20u; // (under the line, for images: made; given back)
@@ -1101,10 +1102,15 @@ void HiddenAhead::ForgetThings() {
 	for (auto& [object, entry]: m_entries) entry.asked.clear(), entry.asked_textures.clear(), entry.again.clear();
 }
 
+// (As many a second at a higher limit as at 120.)
+static uint64_t LimitShare() {
+	return std::min<uint64_t>(PaceAtLimit, uint64_t {PaceAtLimit} * 120 / Config::GetVblankFrequency());
+}
+
 bool HiddenAhead::Pace() {
 	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
 	if (flips != m_pace_flip) {
-		const uint64_t share = m_urgent || AtLimit(flips) ? PaceAtLimit : PacePerFlip;
+		const uint64_t share = m_urgent || AtLimit(flips) ? LimitShare() : PacePerFlip;
 		m_pace_left          = static_cast<uint32_t>(std::min<uint64_t>(m_pace_left + (flips - m_pace_flip) * share, 2 * share));
 		m_pace_flip = flips;
 	}
@@ -1941,17 +1947,21 @@ void HiddenAhead::Offers(std::shared_ptr<Ahead::Piece> piece, bool image) {
 
 bool HiddenAhead::HeldWork() const {
 	const auto flips = LiveControl::g_flips.load(std::memory_order_relaxed);
-	if (m_offered.load(std::memory_order_relaxed) == 0 && (m_kept.empty() || flips - m_kept_flip < TouchFlips)) return false;
+	if (m_offered.load(std::memory_order_relaxed) == 0 && (m_kept.empty() || flips - m_kept_flip < std::min(TouchFlips, 5 * Limit()))) return false;
 	return AtLimit(flips);
 }
 
-// By the flips' own times. (Not so: two loads, no clock read.)
+// The frames a second at which the emulated display holds the game (60 unless it is set otherwise).
+uint64_t HiddenAhead::Limit() { return Config::GetVblankFrequency(); }
+
+// By the flips' own times: as many as the limit in the last second, less one. (Not so: two loads, no clock read.)
 bool HiddenAhead::AtLimit(uint64_t flips) {
-	constexpr uint64_t Second = 119;
-	if (flips <= Second) return false;
+	const uint64_t second = Limit() - 1;
+	if (flips <= second) return false;
 	const auto time = [](uint64_t flip) { return LiveControl::g_flip_times[flip % LiveControl::FlipTimes].load(std::memory_order_relaxed); };
-	if (time(flips - 1) - time(flips - 1 - Second) > 1'000'000'000) return false;
-	return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count() - time(flips - 1) < 20'000'000;
+	if (time(flips - 1) - time(flips - 1 - second) > 1'000'000'000) return false;
+	// (And the last one no older than 2.4 frames: 20 ms at 120 a second.)
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count() - time(flips - 1) < static_cast<int64_t>(2'400'000'000 / Limit());
 }
 
 void HiddenAhead::TakeHeld() {

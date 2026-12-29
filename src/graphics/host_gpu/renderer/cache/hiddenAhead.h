@@ -26,9 +26,10 @@
 // memory tracker, pages the game wrote since left CPU-dirty for that draw's own upload. So does the first lookup that would
 // have made a texture's image (TextureCache::MakeImage), the levels not copied and the pages written since left dirty.
 //
-// Held at the game's limit of 120 frames a second, the GPU thread waits for the game some of each frame, and takes finished things
-// over in those waits, 5 us at a time (TakeHeld): their first use then finds them in the caches. Only while the last second had 119
-// flips or more; else a thing waits in the table for its first use, and the thread does nothing for it before.
+// Held at the game's frame limit (the emulated display's: 60 a second, or what is set), the GPU thread waits for the game some of each
+// frame, and takes finished things over in those waits, 5 us at a time (TakeHeld): their first use then finds them in the caches. Only
+// while the last second had as many flips as that, less one; else a thing waits in the table for its first use, and the thread does
+// nothing for it before.
 //
 // Whatever is in doubt is made as it would have been: a run not ready, one a registered buffer reaches into, GPU-written bytes,
 // a page mapped twice, a texture of another shape at that address. Textures are left alone where a T# isn't held whole (a card
@@ -49,8 +50,8 @@
 // processor there for seconds, and so would giving it up as it reads what is new: nothing would be ready.)
 // How many protections. Each changes the page tables of a process whose other threads run (the game's and the emulator's own are some
 // 900 a frame at the Inner Ward). While the game runs below its limit the helper makes, or ends, at most three a frame (Pace): a
-// zone's 2,300 buffers take some 10 s then, the nearest first. Held at the limit, where frames have time to spare, it is 24, and
-// without a cap while nothing is shown (a level loading).
+// zone's 2,300 buffers take some 10 s then, the nearest first. Held at the limit, where frames have time to spare, it is 24 (2,880 a
+// second at the most), and without a cap while nothing is shown (a level loading).
 //
 // What it can't help: a section the game loads to show at once. The game fills its lists as it creates it, in the last 40 ms before
 // its first draw (38 before, one of its 25 technique sets was there), and hides it for no frame: it is met as shown, and left alone.
@@ -242,7 +243,8 @@ private:
 	};
 
 	[[nodiscard]] bool HeldWork() const;
-	[[nodiscard]] static bool AtLimit(uint64_t flips); // 119 flips or more in the last second
+	[[nodiscard]] static uint64_t Limit();
+	[[nodiscard]] static bool AtLimit(uint64_t flips); // the game is held there
 	void               Offers(std::shared_ptr<Ahead::Piece> piece, bool image);
 	bool               TakeOne();
 	void               TouchKept();
