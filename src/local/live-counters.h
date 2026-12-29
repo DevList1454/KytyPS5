@@ -725,7 +725,7 @@ enum Id : uint32_t {
 	SharedPageMismatch,  // ... that differ otherwise (a verify count: must read 0)
 	SharedPageJoined,    // of shared_page_reads: no GPU write in flight on the page, another thread's request waiting over it
 	SharedPageNarrowed,  // reads of the game's own bytes that left the snapshot window's later pages out (value 2: that would)
-	HotBansEnded,        // KYTY_HOT_BAN_FRAMES: hot constants' banned pages made hot by their streak, their ban over
+	HotBansEnded,        // KYTY_HOT_BAN_FRAMES: hot constants' banned pages whose ban was over and ended, by their streak or by their region's turn
 	OldWorldTextures,    // KYTY_OLD_WORLD_FIRST: textures of the world, or of the level, the game left, let go as it loads the next
 	OldWorldBytes,       // ... their bytes
 	OldWorldAgain,       // ... of them made again within a minute of that load: both worlds needed them
