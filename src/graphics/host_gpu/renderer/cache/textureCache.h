@@ -445,6 +445,7 @@ public:
 	// The images no draw or dispatch used for a while go (RunGarbageCollector, once a flip).
 	void RetireStaleImages(uint64_t tick);
 	void RetireOldWorld(uint64_t tick); // (KYTY_OLD_WORLD_FIRST)
+	void ForgetShared();
 	// KYTY_MOVE_TEXTURES (BufferCache::EmptyBlocks): what is to be done with the texture that begins there, in that memory. Unknown: it isn't this
 	// cache's, or not any more. Never: not as it is now. (The GPU thread, at a flip.)
 	enum class Moves : uint8_t { Unknown, Never, May };
@@ -873,7 +874,12 @@ private:
 		bool                                       same = false;
 		std::chrono::steady_clock::time_point      began {};
 		bool                                       over = true;
-		std::unordered_map<uint64_t, TextureShape> gone, shared;
+		std::unordered_map<uint64_t, TextureShape> gone;
+		struct Shared {
+			TextureShape shape;
+			uint64_t     load = 0; // the last one that met it here
+		};
+		std::unordered_map<uint64_t, Shared>       shared;
 	};
 	WorldLoad        m_world_load;
 	// KYTY_KEEP_PAIRS: the shape in which one was let go at an address while the other stood there, by that and its format, and whether it was

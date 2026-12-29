@@ -6740,7 +6740,7 @@ void TextureCache::RetireStaleImages(uint64_t tick) {
 //   Of what is there as such a load begins the next level needs between one in twelve and one in five too (S444).
 // - What the character, the panel and the like need was made in a world before the one left, or it would have gone with that. So only what
 //   was made in the one left goes (within a world: what was made before this load). The first time that takes some both need: made again from
-//   the game's memory, as after 20 s, counted (old_world_again), and from then on left alone.
+//   the game's memory, as after 20 s, counted (old_world_again), and from then on left alone, for as long as loads still meet it (ForgetShared).
 // - Unused for half a second and eight flips: the old world is on screen for a second yet.
 // - Sampled textures of 16 MiB and less only: what lies in the small blocks. The pools of a world's textures, targets and what only the card
 //   has the bytes of are left to the collectors.
@@ -6753,16 +6753,27 @@ struct TextureCache::OldTextures {
 	uint64_t                bytes = 0;
 	bool                    operator()(ImageId id) {
 		const auto* image = cache.m_slot_images.try_get(id);
-		const auto& load  = cache.m_world_load;
+		auto&       load  = cache.m_world_load;
 		if (image == nullptr || image->info.data.size > GraphicContext::SmallThing || !GuestTexture(*image)) return false;
 		const uint32_t mark = cache.WorldMark();
 		if (load.same ? image->world == mark || image->world >> 16u != mark >> 16u : (image->world >> 16u) + 1 != mark >> 16u) return false;
-		if (const auto shared = load.shared.find(image->info.data.address); shared != load.shared.end() && shared->second == ShapeOf(image->info)) return false;
+		if (const auto shared = load.shared.find(image->info.data.address); shared != load.shared.end() && shared->second.shape == ShapeOf(image->info)) {
+			shared->second.load = load.load;
+			return false;
+		}
 		ids[count++] = id;
 		bytes += image->info.data.size;
 		return count == ids.size() || (load.same && load.let + bytes >= load.made);
 	}
 };
+
+// What two worlds or levels were seen to need, and no load has met since the last SharedLoads of them: the game has put something else there, or
+// needs it no more. (Kept for good, the list filled in an hour of travelling, and nothing new was learned.)
+void TextureCache::ForgetShared() {
+	constexpr uint64_t SharedLoads = 12;
+	auto&              load        = m_world_load;
+	for (auto at = load.shared.begin(); at != load.shared.end();) at = at->second.load + SharedLoads < load.load ? load.shared.erase(at) : std::next(at);
+}
 
 void TextureCache::RetireOldWorld(uint64_t tick) {
 	using namespace std::chrono_literals;
@@ -6783,6 +6794,7 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 		load.next  = tick;
 		load.over  = false;
 		load.gone.clear();
+		ForgetShared();
 	}
 	if (load.over) {
 		if (!load.gone.empty() && now - load.began > 60s) load.gone.clear();
@@ -6815,7 +6827,7 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 	if (gone == m_world_load.gone.end() || gone->second != ShapeOf(desc.info)) return;
 	LiveCounters::Add(LiveCounters::OldWorldAgain);
 	LiveCounters::Add(LiveCounters::OldWorldAgainBytes, gone->second.size);
-	if (m_world_load.shared.size() < 4096) m_world_load.shared.insert_or_assign(gone->first, gone->second);
+	if (m_world_load.shared.size() < 4096) m_world_load.shared.insert_or_assign(gone->first, WorldLoad::Shared {gone->second, m_world_load.load});
 	m_world_load.gone.erase(gone);
 }
 
