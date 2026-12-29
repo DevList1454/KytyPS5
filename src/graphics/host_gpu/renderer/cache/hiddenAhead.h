@@ -306,6 +306,9 @@ private:
 	[[nodiscard]] bool Pace(); // a protection may be made, or ended, now
 	void               Unspent(); // ... and wasn't: its share is another's
 	[[nodiscard]] bool OpenLane();
+	[[nodiscard]] bool MakeRunPool();
+	void               ReturnPools(Clock::time_point now);
+	Clock::time_point  m_next_return {};
 	void               Submit();
 	void               Finish();                      // the commands ended, submitted and waited for
 	void               Verify();                      // (value 2) this batch read back

@@ -79,6 +79,7 @@ constexpr auto     AskLater = 500ms;                       // (what couldn't be 
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
 constexpr auto     HoleEvery = 1000ms;                     // (after no room was found between the things in the card's blocks)
 constexpr uint64_t RoomStep = uint64_t {64} << 20u;        // (more than the room kept there must be in the small blocks to take of it: KeepRoom)
+constexpr auto     ReturnEvery = 1000ms;                    // (its own pools without a thing in them, near the line)
 constexpr auto     LeaveEvery = 21s;                       // (what the texture cache has already goes there by its age, 20 s: until then the room isn't asked for again)
 
 // The driver's own functions: the recording layer's stand in the default dispatcher.
@@ -342,6 +343,7 @@ void HiddenAhead::Main() {
 			GiveBack(m_usage + OwnLeft() - line, -std::numeric_limits<float>::infinity(), true);
 		}
 		if (any) KeepRoom(now);
+		ReturnPools(now);
 		if (now >= m_next_look) {
 			Look(now);
 			m_next_look = now + LookEvery;
@@ -1207,21 +1209,7 @@ bool HiddenAhead::OpenLane() {
 	type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
 	VkSemaphoreCreateInfo semaphore {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
 	semaphore.pNext = &type;
-	// The runs' own memory: VMA holds a pool's lock while the driver gives it a block (2.5 ms for 64 MiB), and the GPU
-	// thread's buffers come from the default pools.
-	if (m_graphics.ahead_buffer_pool == nullptr) {
-		VkBufferCreateInfo buffer {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-		buffer.size  = GranuleSize;
-		buffer.usage = static_cast<VkBufferUsageFlags>(AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress);
-		VmaAllocationCreateInfo allocation {};
-		allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-		VmaPoolCreateInfo memory {};
-		memory.blockSize = PoolBlock;
-		if (vmaFindMemoryTypeIndexForBufferInfo(m_graphics.allocator, &buffer, &allocation, &memory.memoryTypeIndex) != VK_SUCCESS ||
-		    vmaCreatePool(m_graphics.allocator, &memory, &m_graphics.ahead_buffer_pool) != VK_SUCCESS)
-			m_graphics.ahead_buffer_pool = nullptr;
-	}
-	if (m_graphics.ahead_buffer_pool == nullptr || d.vkCreateCommandPool(m_graphics.device, &pool, nullptr, &m_pool) != VK_SUCCESS ||
+	if ((m_graphics.ahead_buffer_pool == nullptr && !MakeRunPool()) || d.vkCreateCommandPool(m_graphics.device, &pool, nullptr, &m_pool) != VK_SUCCESS ||
 	    (allocate.commandPool = m_pool, d.vkAllocateCommandBuffers(m_graphics.device, &allocate, &m_command)) != VK_SUCCESS ||
 	    d.vkCreateSemaphore(m_graphics.device, &semaphore, nullptr, &m_semaphore) != VK_SUCCESS) {
 		std::printf("Hidden scenery ahead: off, its copy queue's objects could not be made\n");
@@ -1232,6 +1220,34 @@ bool HiddenAhead::OpenLane() {
 	m_staging = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Upload, 0, vk::BufferUsageFlagBits::eTransferSrc,
 	                                     StagingBytes);
 	return true;
+}
+
+// The runs' own memory: VMA holds a pool's lock while the driver gives it a block (2.5 ms for 64 MiB), and the GPU thread's buffers come from
+// the default pools.
+bool HiddenAhead::MakeRunPool() {
+	VkBufferCreateInfo buffer {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+	buffer.size  = GranuleSize;
+	buffer.usage = static_cast<VkBufferUsageFlags>(AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress);
+	VmaAllocationCreateInfo allocation {};
+	allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	VmaPoolCreateInfo memory {};
+	memory.blockSize = PoolBlock;
+	VmaPool pool     = nullptr;
+	if (vmaFindMemoryTypeIndexForBufferInfo(m_graphics.allocator, &buffer, &allocation, &memory.memoryTypeIndex) != VK_SUCCESS ||
+	    vmaCreatePool(m_graphics.allocator, &memory, &pool) != VK_SUCCESS)
+		return false;
+	m_graphics.SetAheadBufferPool(pool);
+	return true;
+}
+
+// (KYTY_EMPTY_BLOCKS) Near the line nothing gets memory of the helper's own any more, and the allocator keeps an empty block of each pool as long as
+// there is the pool: 128 MiB. Those in which nothing lies are given back whole, and made again when they are needed.
+void HiddenAhead::ReturnPools(Clock::time_point now) {
+	static const auto& on = LiveSwitch::FindBase("empty_blocks");
+	if (now < m_next_return) return;
+	m_next_return = now + ReturnEvery;
+	if (on.load(std::memory_order_relaxed) == 0 || !m_graphics.HolesAlways() || m_resources.GetTextureCache().UsedAtFlip() + GraphicContext::NearLine <= Line()) return;
+	m_graphics.ReturnAheadPools();
 }
 
 // A run's buffer, as the buffer cache makes one (Buffer::Buffer), in the pool of its own; or (KYTY_HOLES_FIRST) in room the card's small
@@ -1250,9 +1266,11 @@ bool HiddenAhead::MakeBuffer(Run& run, bool in_hole) {
 		m_graphics.AskHole(allocation, run.Size());
 		allocation.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
 	} else {
+		if (m_graphics.ahead_buffer_pool == nullptr && !MakeRunPool()) return false; // (given back near the line: ReturnPools)
 		allocation.pool  = m_graphics.ahead_buffer_pool;
 		allocation.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
 	}
+	allocation.pUserData = GraphicContext::BufferMark(run.begin);
 	if (vmaCreateBuffer(m_graphics.allocator, &info, &allocation, &run.buffer, &run.allocation, &place) != VK_SUCCESS) {
 		run.buffer     = VK_NULL_HANDLE;
 		run.allocation = nullptr;

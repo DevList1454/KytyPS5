@@ -284,8 +284,9 @@ void GraphicContext::AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes)
 	if (heap.usage + SmallBlock > heap.budget) info.flags |= VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT;
 }
 
-void GraphicContext::AskGamePool(VmaAllocationCreateInfo& info, uint64_t bytes) const {
-	info.pool = game_buffer_pool;
+void GraphicContext::AskGamePool(VmaAllocationCreateInfo& info, uint64_t bytes, uint64_t address) const {
+	info.pool      = game_buffer_pool;
+	info.pUserData = BufferMark(address); // (FindSparseBlock; in a pool of their own Register writes over it)
 	if (game_buffer_pool == nullptr && bytes <= small_buffer) AskSmallPool(info, bytes);
 }
 
@@ -702,6 +703,8 @@ std::array<uint32_t, 10> ImagePoolKey(const VulkanImage& image) {
 }
 } // namespace
 
+static std::mutex g_ahead_pools_mutex; // (the hidden scenery helper's: held while an image may be freed into them, or something looked for there, and by who gives one back; before the one above)
+
 static uint64_t DeadImageBytes() {
 	const std::scoped_lock lock(g_image_pool_mutex);
 	return g_image_pool_bytes;
@@ -728,7 +731,10 @@ void GraphicContext::HoldPairs(uint64_t bytes) noexcept {
 
 void GraphicContext::TrimImagePool() {
 	g_image_pool_trims.fetch_add(1, std::memory_order_relaxed);
-	if (allocator != nullptr) DestroyImagePool(allocator);
+	if (allocator != nullptr) {
+		const std::scoped_lock pools(g_ahead_pools_mutex);
+		DestroyImagePool(allocator);
+	}
 	FreeAheadImages();
 }
 
@@ -991,6 +997,7 @@ void GraphicContext::TagAheadImage(VmaAllocation allocation) {
 
 void GraphicContext::FreeAheadImages() {
 	if (!g_ahead_images_any.load(std::memory_order_acquire)) return;
+	const std::scoped_lock                         pools(g_ahead_pools_mutex);
 	std::vector<std::pair<VkImage, VmaAllocation>> images;
 	{
 		const std::scoped_lock lock(g_ahead_images_mutex);
@@ -1058,6 +1065,143 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 	FreePooledImage(allocator, image.image, image.allocation);
 	image.image      = nullptr;
 	image.allocation = nullptr;
+}
+
+VkDeviceMemory GraphicContext::MemoryOf(VmaAllocation allocation) const {
+	if (allocation == nullptr) return VK_NULL_HANDLE;
+	VmaAllocationInfo info {};
+	vmaGetAllocationInfo(allocator, allocation, &info);
+	return info.deviceMemory;
+}
+
+// (Of one memory type each: the images' blocks and the buffers' are looked for by their handle.)
+struct DeadIn {
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	uint64_t       bytes  = 0;
+	uint32_t       count  = 0;
+};
+
+// Whether nothing lies in the block but game buffers and `dead` images: the buffers' addresses. (The pool's lock is held.)
+static bool OnlyBuffers(const VmaBlockMetadata& block, uint32_t dead, std::vector<uint64_t>& buffers) {
+	buffers.clear();
+	uint32_t others = 0;
+	for (auto handle = block.GetAllocationListBegin(); handle != VK_NULL_HANDLE; handle = block.GetNextAllocation(handle)) {
+		const auto* const allocation = static_cast<VmaAllocation>(block.GetAllocationUserData(handle));
+		const auto        mark       = allocation != nullptr ? reinterpret_cast<uint64_t>(allocation->GetUserData()) : 0;
+		if ((mark & 1u) != 0) buffers.push_back(mark & ~uint64_t {1});
+		else if (++others > dead) return false;
+	}
+	return others == dead; // (each of them one of the dead: no other image, no buffer of the emulator's own)
+}
+
+bool GraphicContext::FindSparseBlock(uint64_t most, const std::vector<VkDeviceMemory>& but, SparseBlock& found) const {
+	if (small_pool == nullptr) return false;
+	const std::unique_lock pools(g_ahead_pools_mutex, std::try_to_lock);
+	if (!pools.owns_lock()) return false;
+	const std::scoped_lock lock(g_image_pool_mutex); // (before the blocks' own, as DeleteImage)
+	std::vector<DeadIn>    dead;
+	for (const auto& image: g_image_pool) {
+		const auto memory = MemoryOf(image.allocation);
+		size_t     at     = 0;
+		while (at < dead.size() && dead[at].memory != memory) ++at;
+		if (at == dead.size()) dead.push_back({memory});
+		dead[at].bytes += image.bytes, dead[at].count++;
+	}
+	found = {};
+	uint64_t              least = most + 1;
+	std::vector<uint64_t> buffers;
+	for (const auto pool: {small_pool, ahead_buffer_pool}) {
+		if (pool == nullptr) continue;
+		auto& blocks = pool->m_BlockVector;
+		// (Not waited for: the helper has its pool's while the driver gives it a block.)
+		if (!blocks.GetMutex().TryLockRead()) continue;
+		for (size_t i = 0; i < blocks.GetBlockCount(); ++i) {
+			const auto* const block = blocks.GetBlock(i);
+			const auto&       data  = *block->m_pMetadata;
+			if (data.IsEmpty()) continue;
+			size_t at = 0, skip = 0;
+			while (at < dead.size() && dead[at].memory != block->GetDeviceMemory()) ++at;
+			while (skip < but.size() && but[skip] != block->GetDeviceMemory()) ++skip;
+			const uint64_t used = data.GetSize() - data.GetSumFreeSize(), gone = at < dead.size() ? dead[at].bytes : 0;
+			const uint64_t live = used - std::min(used, gone);
+			if (skip < but.size() || live >= least || !OnlyBuffers(data, at < dead.size() ? dead[at].count : 0, buffers)) continue;
+			least         = live;
+			found.memory  = block->GetDeviceMemory();
+			found.bytes   = live;
+			found.buffers = buffers;
+		}
+		blocks.GetMutex().UnlockRead();
+	}
+	return found.memory != VK_NULL_HANDLE;
+}
+
+bool GraphicContext::CreateBufferElsewhere(uint64_t size, uint64_t address, VkDeviceMemory but, VkBuffer& buffer, VmaAllocation& memory) const {
+	VkBufferCreateInfo info {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; // (as Buffer::Buffer makes a game buffer)
+	info.size  = size;
+	info.usage = static_cast<VkBufferUsageFlags>(AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress);
+	const uint32_t families[] {queue_family, readback_family};
+	if (readback_family != static_cast<uint32_t>(-1)) {
+		info.sharingMode           = VK_SHARING_MODE_CONCURRENT;
+		info.queueFamilyIndexCount = 2;
+		info.pQueueFamilyIndices   = families;
+	}
+	VmaAllocationCreateInfo allocation {};
+	AskHole(allocation, size);
+	allocation.pUserData = BufferMark(address);
+	VmaAllocationInfo place {};
+	if (vmaCreateBuffer(allocator, &info, &allocation, &buffer, &memory, &place) != VK_SUCCESS) return false;
+	if (place.deviceMemory != but) return true;
+	vmaDestroyBuffer(allocator, buffer, memory); // (the fullest block with room is taken: no other has any)
+	return false;
+}
+
+uint32_t GraphicContext::DropDeadTexturesIn(VkDeviceMemory memory, uint32_t most) const {
+	std::array<PooledImage, 8> gone;
+	uint32_t                   count = 0;
+	{
+		const std::scoped_lock lock(g_image_pool_mutex);
+		size_t                 kept = 0;
+		for (size_t at = 0; at < g_image_pool.size(); ++at) {
+			const auto& dead = g_image_pool[at];
+			if (count < most && count < gone.size() && MemoryOf(dead.allocation) == memory) {
+				g_image_pool_bytes -= dead.bytes;
+				gone[count++] = dead;
+			} else if (kept++ != at) {
+				g_image_pool[kept - 1] = dead;
+			}
+		}
+		g_image_pool.resize(kept);
+	}
+	for (uint32_t i = 0; i < count; ++i) FreePooledImage(allocator, gone[i].image, gone[i].allocation);
+	return count;
+}
+
+extern "C" {
+extern volatile std::atomic<uint32_t> kyty_local_buffer_reclaim_mode; // (streamBuffer.cpp)
+}
+
+// (Under the mutex: the GPU thread looks for blocks there, FindSparseBlock.)
+void GraphicContext::SetAheadBufferPool(VmaPool pool) {
+	const std::scoped_lock lock(g_ahead_pools_mutex);
+	ahead_buffer_pool = pool;
+}
+
+// The allocator keeps one empty block of a pool as long as there is the pool. What was made in them is freed by the helper's own thread (images:
+// FreeAheadImages, under the mutex, whoever calls it) or by the buffers' reclaimer, which is held meanwhile: nobody is inside.
+void GraphicContext::ReturnAheadPools() {
+	const std::scoped_lock lock(g_ahead_pools_mutex);
+	if (g_ahead_images_any.load(std::memory_order_acquire)) return;
+	VmaStatistics statistics {};
+	if (ahead_image_pool != nullptr) {
+		vmaGetPoolStatistics(allocator, ahead_image_pool, &statistics);
+		if (statistics.allocationCount == 0) vmaDestroyPool(allocator, std::exchange(ahead_image_pool, nullptr));
+	}
+	// (Another who holds the reclaimer compacts the game buffers' own pool. Without a reclaimer a buffer is freed by whoever lets it go.)
+	if (ahead_buffer_pool == nullptr || game_buffer_pool != nullptr || kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) == 0) return;
+	vmaGetPoolStatistics(allocator, ahead_buffer_pool, &statistics);
+	if (statistics.allocationCount != 0 || !HoldBufferFrees()) return;
+	vmaDestroyPool(allocator, std::exchange(ahead_buffer_pool, nullptr));
+	ReleaseBufferFrees();
 }
 
 } // namespace Libs::Graphics

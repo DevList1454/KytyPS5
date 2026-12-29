@@ -261,7 +261,7 @@ struct GraphicContext {
 	// An allocation of so many bytes, a buffer of usages AllFlags has or a sampled colour image, asks for a place there, if there is such
 	// a pool and it is small. LeaveSmallPool: it got none there, and asks as if there were no such pool (false: it hadn't asked there).
 	void                          AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes) const;
-	void                          AskGamePool(VmaAllocationCreateInfo& info, uint64_t bytes) const; // (a game buffer: its own pool, else that one)
+	void                          AskGamePool(VmaAllocationCreateInfo& info, uint64_t bytes, uint64_t address) const; // (a game buffer: its own pool, else that one)
 	// A buffer made there if it is small, else, or with no place there, as vmaCreateBuffer makes one.
 	VkResult                      CreateSmallBuffer(const VkBufferCreateInfo& create, VmaAllocationCreateInfo& info, VkBuffer& buffer, VmaAllocation& memory) const;
 	bool                          LeaveSmallPool(VmaAllocationCreateInfo& info) const;
@@ -276,6 +276,25 @@ struct GraphicContext {
 	// Their bytes. (Any thread.)
 	uint64_t                      DropDeadTextures(uint64_t bytes) const;
 	void                          AskHole(VmaAllocationCreateInfo& info, uint64_t bytes) const;
+	// KYTY_EMPTY_BLOCKS (BufferCache::EmptyBlocks): what a game buffer's allocation is marked with, its guest address (whole 16 KiB pages: the lowest
+	// bit says that it is one).
+	[[nodiscard]] static void*    BufferMark(uint64_t address) { return reinterpret_cast<void*>(address | 1u); }
+	// A block of the small things', or of the hidden scenery helper's buffers, in which nothing lies but game buffers, `most` bytes of them, and dead
+	// textures kept for reuse: the one with the least. Not one of `but`. False: none, or somebody has the blocks' lock for longer than a look.
+	struct SparseBlock {
+		VkDeviceMemory        memory = VK_NULL_HANDLE;
+		std::vector<uint64_t> buffers; // (their addresses)
+		uint64_t              bytes = 0;
+	};
+	[[nodiscard]] bool            FindSparseBlock(uint64_t most, const std::vector<VkDeviceMemory>& but, SparseBlock& found) const;
+	// A game buffer made in a hole of the small things' blocks, but not of that one. False: there is none.
+	[[nodiscard]] bool            CreateBufferElsewhere(uint64_t size, uint64_t address, VkDeviceMemory but, VkBuffer& buffer, VmaAllocation& memory) const;
+	// So many at the most of the dead textures that lie in it go: how many did. (Their vmaDestroyImage is the caller's time.)
+	uint32_t                      DropDeadTexturesIn(VkDeviceMemory memory, uint32_t most) const;
+	[[nodiscard]] VkDeviceMemory  MemoryOf(VmaAllocation allocation) const;
+	// The helper's own two pools, those in which nothing lies, given back with the empty block each keeps (the helper's thread; it makes them again).
+	void                          ReturnAheadPools();
+	void                          SetAheadBufferPool(VmaPool pool); // (one just made)
 	// The buffers the hidden scenery's helper makes (KYTY_HIDDEN_AHEAD): a pool of its own, whose lock no other thread's
 	// allocations take.
 	VmaPool                       ahead_buffer_pool = nullptr;

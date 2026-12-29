@@ -599,8 +599,102 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 	return {room.begin, room.end};
 }
 
+// KYTY_EMPTY_BLOCKS (empty_blocks, 1 with the weave, 0 without; `set` live; where the small things have blocks of their own, KYTY_SMALL_BLOCKS):
+// near the caches' line a block that only a few small buffers and dead textures hold is emptied, and goes back to the driver.
+//
+// Why. The driver gets a block back once nothing lies in it, and small buffers live long: what the card wrote, or shaders read through pointers,
+// goes by no age (RetireStaleBuffers), some 300 of 60 KiB after a minute's walk. They lie wherever there was room as they were made, and hold those
+// blocks for good. At the end of 23 minutes through six worlds 57 of them, 1.5 MiB, held 8 blocks of 64 MiB, one of 80 KiB two of the hidden
+// scenery helper's; so the card stood past its line, where the caches clear what is still wanted (KytyPS5 v3 S440, S441).
+// - Which: no living texture, nothing of the emulator's own, and no more than 4 MiB of buffers in it. The one with the least first.
+// - How: a new buffer in a hole of another block, never a new block; the bytes copied on the card; the old one out, the new one in, as Defragment
+//   does on small cards. The dead textures, kept for reuse only, go. The allocator hands the block back as the last old one is freed, by the
+//   reclaimer's thread. (It keeps one empty block of a pool, as ever.)
+// - When: from 1 GiB under the line on. One look a second, four things a flip.
+// - Not a buffer a game thread waits for, one with room behind its end, or one made ahead that nobody has used: its block is left alone for a while.
+bool BufferCache::MoveSmallBuffer(uint64_t address, VkDeviceMemory from) {
+	const auto        id     = OwnerOf(address);
+	const auto* const source = id ? m_slot_buffers.try_get(id) : nullptr;
+	if (source == nullptr || source->is_deleted || source->CpuAddress() != address || m_graphics.MemoryOf(source->Allocation()) != from) return true; // (gone since)
+	const auto size = source->Size();
+	if (source->used_tick == 0 || source->Room() != 0 || source->past.load(std::memory_order_relaxed) != 0 || ReadbackOver(address, size)) return false;
+	VkBuffer      native = VK_NULL_HANDLE;
+	VmaAllocation memory = nullptr;
+	if (!m_graphics.CreateBufferElsewhere(size, address, from, native, memory)) return false;
+	VkBufferDeviceAddressInfo info {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+	info.buffer         = native;
+	const auto moved_id = m_slot_buffers.insert(m_graphics, m_scheduler, address, size, native, memory,
+	                                            VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferDeviceAddress(static_cast<VkDevice>(m_graphics.device), &info));
+	auto&       moved   = m_slot_buffers[moved_id];
+	const auto& old     = m_slot_buffers[id];
+	moved.bda_read      = old.bda_read;
+	moved.table_kept    = old.table_kept;
+	moved.used_tick     = old.used_tick;
+	moved.IncreaseStreamScore(old.StreamScore());
+	SetVulkanObjectNameF(m_graphics.device, moved.Handle(), "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", address, size);
+	moved.CopyFrom(m_scheduler.Current(), old, 0, 0, size);
+	// (As CutBuffer: the bytes are the same, so a freed range's copies under way are still right.)
+	const auto low = std::exchange(m_freed_lo, UINT64_MAX), high = std::exchange(m_freed_hi, 0);
+	NoteGpuWrite(address, size);
+	m_freed_lo = low, m_freed_hi = high;
+	DeleteBuffer(id);
+	Register(moved_id);
+	LiveCounters::Add(LiveCounters::EmptiedMoves);
+	LiveCounters::Add(LiveCounters::EmptiedMoveBytes, size);
+	m_emptied.moved++;
+	return true;
+}
+
+void BufferCache::EmptyBlocks() {
+	using namespace std::chrono_literals;
+	constexpr uint64_t Under = uint64_t {1024} << 20u, Holds = uint64_t {4} << 20u;
+	constexpr uint32_t AtOnce = 4;
+	constexpr auto     Every = 1s, Freed = 5s, Later = 30s;
+	auto&              work  = m_emptied;
+	if (work.block.memory == VK_NULL_HANDLE) {
+		static const auto& on = LiveSwitch::FindBase("empty_blocks");
+		if (on.load(std::memory_order_relaxed) == 0 || m_graphics.small_pool == nullptr || m_resources == nullptr) return;
+		const auto& images = m_resources->GetTextureCache();
+		if (images.UsedAtFlip() + Under <= images.ClearsFrom()) return;
+		const auto now = std::chrono::steady_clock::now();
+		if (now < work.next) return;
+		work.next = now + Every;
+		std::erase_if(work.refused, [&](const auto& refused) { return refused.second <= now; });
+		std::vector<VkDeviceMemory> but;
+		for (const auto& [memory, until]: work.refused) but.push_back(memory);
+		if (!m_graphics.FindSparseBlock(Holds, but, work.block)) return;
+		work.at = 0, work.moved = work.dead = 0;
+	}
+	// (On the command buffer being recorded, outside a speculation: MoveSpilledBufferBack.)
+	if (!m_scheduler.Active() || m_scheduler.Current().IsInvalid() || Spec::Current() != nullptr) return;
+	for (uint32_t n = 0; n < AtOnce && work.at < work.block.buffers.size(); ++n) {
+		if (MoveSmallBuffer(work.block.buffers[work.at], work.block.memory)) {
+			work.at++;
+			continue;
+		}
+		work.refused.emplace_back(std::exchange(work.block.memory, VK_NULL_HANDLE), std::chrono::steady_clock::now() + Later);
+		return;
+	}
+	if (work.at < work.block.buffers.size()) return;
+	const auto dead = m_graphics.DropDeadTexturesIn(work.block.memory, AtOnce);
+	work.dead += dead;
+	if (dead == AtOnce) return;
+	// (Not looked at again before what was let go is freed; one that held only what this cache doesn't have, a run the helper just made, later.)
+	const bool any = work.moved + work.dead != 0;
+	work.refused.emplace_back(std::exchange(work.block.memory, VK_NULL_HANDLE), std::chrono::steady_clock::now() + (any ? Freed : Later));
+	if (!any) return;
+	LiveCounters::Add(LiveCounters::EmptiedBlocks);
+	LiveCounters::Add(LiveCounters::EmptiedDead, work.dead);
+	if (static uint32_t lines = 0; lines++ < 400) { // (the GPU thread's)
+		std::printf("Small blocks: one emptied, %u buffers moved out of it (%" PRIu64 " KiB held it), %u dead textures dropped; in use %" PRIu64 " MiB\n", work.moved,
+		            work.block.bytes >> 10u, work.dead, m_resources->GetTextureCache().UsedAtFlip() >> 20u);
+		std::fflush(stdout);
+	}
+}
+
 void BufferCache::PieceFrame(uint64_t tick) {
 	if (tick % 512 == 0) BehindFrame();
+	EmptyBlocks();
 	constexpr uint64_t Look = 64, Report = 2048; // flips
 	if (tick % Look != 0 || m_pieces.empty()) return;
 	uint64_t held = 0, used = 0, count = 0;

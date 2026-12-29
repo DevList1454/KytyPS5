@@ -612,6 +612,19 @@ private:
 	void                    CutBuffer(BufferId id, GuestRange area);
 	// Each flip (RunGarbageCollector): now and then a look at how much of each piece its buffers use.
 	void PieceFrame(uint64_t tick);
+	// KYTY_EMPTY_BLOCKS (bufferPieces.cpp): a few buffers a flip out of a block that holds little else. `Emptied`: the one at hand, when to look
+	// for the next, and those that can't be emptied for now.
+	struct Emptied {
+		GraphicContext::SparseBlock                                                   block;
+		size_t                                                                        at    = 0;
+		uint32_t                                                                      moved = 0, dead = 0;
+		std::chrono::steady_clock::time_point                                         next {};
+		std::vector<std::pair<VkDeviceMemory, std::chrono::steady_clock::time_point>> refused;
+	};
+	Emptied            m_emptied;
+	void               EmptyBlocks();
+	[[nodiscard]] bool MoveSmallBuffer(uint64_t address, VkDeviceMemory from); // (false: it can't go now)
+	[[nodiscard]] bool ReadbackOver(uint64_t vaddr, uint64_t size) const;
 	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets
 	// (ResolveOverlaps) stays inside, else it would leave the piece's memory for a neighbour's first bytes. No piece yet: those of the
 	// stretch one could be made for, or, in no area or over an edge, the next edges on either side; and in any case not into a piece beside it.
