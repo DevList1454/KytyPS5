@@ -74,6 +74,7 @@ constexpr uint32_t PacePerFlip = 3;    // (protections)
 constexpr uint32_t PaceAtLimit = 24;   // (held at the frame limit; fewer where that is over 120 a second: LimitShare)
 constexpr auto     NoFlips     = 50ms; // (without one the game loads, or waits)
 constexpr auto     BusyFor     = 5ms;  // (waited for the workers before something is given back)
+constexpr auto     GiveSlice   = 1ms;  // (... and so long of that at a time)
 constexpr auto     HeldSlice   = 5us;  // the GPU thread's, in a wait
 constexpr uint64_t TouchFlips  = 600;  // (at the most, five seconds' at the limit: a buffer nobody uses goes stale after 1,800, an image after 20 s)
 constexpr size_t   TouchAtOnce = 64;
@@ -1189,6 +1190,7 @@ void HiddenAhead::Unspent() {
 
 // What nobody will take: out of the table, its watch ended, what was made of it freed (the graphics queue never saw it).
 void HiddenAhead::LetGo(bool all) {
+	const auto begun = Clock::now();
 	m_graphics.FreeAheadImages();
 	while ((m_buffers.AnyGone() || m_images.AnyGone()) && (all || Pace())) {
 		std::shared_ptr<Ahead::Piece> buffer, image;
@@ -1223,7 +1225,9 @@ void HiddenAhead::LetGo(bool all) {
 		LiveCounters::Add(LiveCounters::HiddenAheadLetGo);
 		m_told.let_go++;
 		Tell(image != nullptr, (buffer != nullptr ? buffer : image)->why);
-		if (!all && !QuietSoon()) return; // (stopping, all goes: the page manager must find no watch when it does)
+		// (Beside workers at work a millisecond's of them, then it waits for them again: Main. Stopping, all goes: the page manager must find no
+		// watch when it does.)
+		if (!all && (m_stop.load(std::memory_order_acquire) || (Weave::WorkLeft() && Clock::now() - begun >= GiveSlice))) return;
 	}
 }
 
