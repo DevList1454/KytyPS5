@@ -110,7 +110,7 @@ inline constexpr BaseValue BaseValues[] = {
     {"prefetch_flat_later", 1}, {"wait_log", 1},          {"empty_handed", 1},
     {"page_patience", 200},   {"spare_block", 3},         {"buffer_pieces", 1},
     {"shared_page_reads", 1}, {"small_blocks", 1},      {"holes_first", 1},
-    {"old_world_first", 1},   {"keep_pairs", 1},          {"layers_at_once", 1},
+    {"old_world_first", 2},   {"keep_pairs", 1},          {"layers_at_once", 1},
     {"world_plans", 1},       {"hidden_near", 2048},   {"hidden_again", 1},
     {"holes_past", 1},        {"empty_blocks", 1},
 };

@@ -2116,6 +2116,7 @@ ImageId TextureCache::MakeImage(const ImageDesc& desc, bool may_fail) {
 		LiveCounters::Add(LiveCounters::HiddenAheadImageMissed);
 		ahead->NoteMissed(desc.info.data.address, desc.info.data.size);
 	}
+	if (desc.type == BindingType::Texture) NoteLevelsTexture(desc.info.data.size);
 	return InsertImage(desc.info, may_fail);
 }
 
@@ -2150,6 +2151,7 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 				bytes = address < whole ? std::min(bytes, whole - address) : 0;
 				if (bytes != 0) m_page_manager.UpdatePageWatchers<true>(address, bytes);
 			}
+			NoteLevelsTexture(info.data.size);
 			made.slot.store(HiddenAhead::SlotOf(id), std::memory_order_relaxed); // (before it counts as taken)
 			table.EndTake(made);
 			std::vector<std::pair<uint64_t, uint64_t>> clean; // [begin, end)

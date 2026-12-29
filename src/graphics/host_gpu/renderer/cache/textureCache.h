@@ -447,6 +447,9 @@ public:
 	void RetireOldWorld(uint64_t tick); // (KYTY_OLD_WORLD_FIRST)
 	struct OldTextures;
 	void NoteTextureMade(const ImageDesc& desc);
+	void NoteLevelsTexture(uint64_t size) { // (one more is the cache's: as much of the level left may go)
+		if (size <= GraphicContext::SmallThing) m_world_load.made += size;
+	}
 	// The latest tick of a GPU-written image's download that will write guest memory overlapping
 	// the range once the GPU completes it (on the priority thread); 0 when none is pending.
 	[[nodiscard]] uint64_t PendingDownloadTick(uint64_t address, uint64_t size);
@@ -837,6 +840,9 @@ private:
 	TickClock        m_tick_clock;                 // the collectors count ages in time
 	uint64_t         m_scene_generation       = 0; // RetireStaleImages: the world the game is in (SceneTags), entered
 	uint64_t         m_scene_tick             = 0; // at this tick
+	uint64_t         m_scene_load             = 0; // and the levels it has loaded, the same one again too
+	// (What an image is marked with as it is registered: the world, and the load within it.)
+	[[nodiscard]] uint32_t WorldMark() const { return static_cast<uint32_t>(m_scene_generation << 16u | (m_scene_load & 0xffffu)); }
 	// RetireOldWorld's: the load of another world under way (`over`: none), when it began, the flip at which to look next; what it let go,
 	// by address, until a while after; and the textures both worlds were seen to need. (An address alone isn't a texture: the game puts
 	// another there.)
@@ -851,6 +857,8 @@ private:
 	}
 	struct WorldLoad {
 		uint64_t                                   world = 0, next = 0;
+		uint64_t                                   load = 0, made = 0, let = 0; // (that world's own levels: which load, and the bytes made and let go since)
+		bool                                       same = false;
 		std::chrono::steady_clock::time_point      began {};
 		bool                                       over = true;
 		std::unordered_map<uint64_t, TextureShape> gone, shared;

@@ -990,7 +990,7 @@ void TextureCache::RegisterImage(ImageId id) {
 		m_start_epoch.store(epoch, std::memory_order_release);
 	}
 	image.registered = true;
-	image.world      = static_cast<uint32_t>(m_scene_generation);
+	image.world      = WorldMark();
 	++image.registrations;
 	(void)HoistWatch::NoteRegistration(image.info.data.address, image.info.data.size); // (the batch's hoist check: marks it touched)
 	image.lru_id     = m_lru_cache.Insert(id, m_gc_tick);
@@ -6654,6 +6654,7 @@ void TextureCache::RetireStaleImages(uint64_t tick) {
 		m_scene_generation = generation;
 		m_scene_tick       = tick;
 	}
+	m_scene_load = SceneTags::Loads();
 	if (tick <= MinIdleTicks) return;
 	const uint64_t below = std::min(m_tick_clock.Before(tick, RetireTime), tick - MinIdleTicks);
 	if (below == 0) return;
@@ -6682,17 +6683,20 @@ void TextureCache::RetireStaleImages(uint64_t tick) {
 	}
 }
 
-// KYTY_OLD_WORLD_FIRST (old_world_first, 1 with the weave, 0 without; `set` live; only where small things have blocks of their own, KYTY_SMALL_BLOCKS):
+// KYTY_OLD_WORLD_FIRST (old_world_first, 2 with the weave, 0 without; `set` live; only where small things have blocks of their own, KYTY_SMALL_BLOCKS):
 // near the line where the caches clear, the textures of the world the game left go as it loads the next one, not 20 s after their last use.
 //
 // Why. A load takes 3 to 10 s, so the new world's textures were made while all of the old one's were still there, 1.6 to 2.5 GB of them, which
 // went 12 to 26 s after the new one was on screen. For that while the card held two worlds, and the blocks fetched for it stay (KytyPS5 v3
 // S435, S436).
 // - The game says when: it reads the map's list of what to load (SceneTags::Enter), 1 to 2.5 s before the first of the new textures.
-// - Another world only. The same one's again (a death, a way back to its start) asks for much of what is there: as before.
+// - With 2 (1: not so) another level of the same world too, one in, one out: a player who takes an archstone from one to the next loads it over
+//   the first, and the two largest of Boletaria held 10.3 GB together, 8.6 one after the other (S440). Its textures go as the new one's are made, byte
+//   for byte, those unused for the longest first; so the same level again (a death, a way back to its start), for which little is made, loses little.
+//   Of what is there as such a load begins the next level needs between one in twelve and one in five too (S444).
 // - What the character, the panel and the like need was made in a world before the one left, or it would have gone with that. So only what
-//   was made in the one left goes. The first time that takes some both need: made again from the game's memory, as after 20 s, counted
-//   (old_world_again), and from then on left alone.
+//   was made in the one left goes (within a world: what was made before this load). The first time that takes some both need: made again from
+//   the game's memory, as after 20 s, counted (old_world_again), and from then on left alone.
 // - Unused for half a second and eight flips: the old world is on screen for a second yet.
 // - Sampled textures of 16 MiB and less only: what lies in the small blocks. The pools of a world's textures, targets and what only the card
 //   has the bytes of are left to the collectors.
@@ -6702,15 +6706,17 @@ struct TextureCache::OldTextures {
 	TextureCache&           cache;
 	std::array<ImageId, 16> ids {};
 	size_t                  count = 0;
+	uint64_t                bytes = 0;
 	bool                    operator()(ImageId id) {
 		const auto* image = cache.m_slot_images.try_get(id);
 		const auto& load  = cache.m_world_load;
-		if (image == nullptr || image->world + 1 != static_cast<uint32_t>(load.world) || image->info.data.size > GraphicContext::SmallThing ||
-		    !GuestTexture(*image))
-			return false;
+		if (image == nullptr || image->info.data.size > GraphicContext::SmallThing || !GuestTexture(*image)) return false;
+		const uint32_t mark = cache.WorldMark();
+		if (load.same ? image->world == mark || image->world >> 16u != mark >> 16u : (image->world >> 16u) + 1 != mark >> 16u) return false;
 		if (const auto shared = load.shared.find(image->info.data.address); shared != load.shared.end() && shared->second == ShapeOf(image->info)) return false;
 		ids[count++] = id;
-		return count == ids.size();
+		bytes += image->info.data.size;
+		return count == ids.size() || (load.same && load.let + bytes >= load.made);
 	}
 };
 
@@ -6720,8 +6726,14 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 	constexpr auto     Unused = 500ms;
 	const auto         now    = std::chrono::steady_clock::now();
 	auto&              load   = m_world_load;
-	if (m_scene_generation != load.world) { // (RetireStaleImages asked SceneTags just now)
+	static const auto& on    = LiveSwitch::FindBase("old_world_first");
+	const auto         value = on.load(std::memory_order_relaxed);
+	// (RetireStaleImages asked SceneTags just now. The same world's list read again while another world still goes: that comes first.)
+	const bool other = m_scene_generation != load.world, again = std::exchange(load.load, m_scene_load) != m_scene_load;
+	if (other || (again && value >= 2 && (load.same || now - load.began > 10s))) {
+		load.same  = !other;
 		load.world = m_scene_generation;
+		load.made = load.let = 0;
 		load.began = now;
 		load.next  = tick;
 		load.over  = false;
@@ -6731,12 +6743,11 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 		if (!load.gone.empty() && now - load.began > 60s) load.gone.clear();
 		return;
 	}
-	static const auto& on = LiveSwitch::FindBase("old_world_first");
-	if (now - load.began > RetireTime || on.load(std::memory_order_relaxed) == 0 || m_graphics.small_pool == nullptr) {
+	if (now - load.began > RetireTime || value < (load.same ? 2 : 1) || m_graphics.small_pool == nullptr || !m_graphics.CanReportMemoryUsage()) {
 		load.over = true; // (after so long they have gone by their age)
 		return;
 	}
-	if (tick < load.next || tick <= Settled) return;
+	if (tick < load.next || tick <= Settled || (load.same && load.let >= load.made)) return;
 	const uint64_t line = ClearsFrom();
 	if (m_total_used_memory <= line - std::min(line, GraphicContext::NearLine)) return;
 	OldTextures old {*this};
@@ -6745,6 +6756,7 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 	for (size_t i = 0; i < old.count; ++i) {
 		const auto& info = m_slot_images[old.ids[i]].info;
 		load.gone.insert_or_assign(info.data.address, ShapeOf(info));
+		load.let += info.data.size;
 		LiveCounters::Add(LiveCounters::OldWorldTextures);
 		LiveCounters::Add(LiveCounters::OldWorldBytes, info.data.size);
 		DeleteImage(old.ids[i]);
