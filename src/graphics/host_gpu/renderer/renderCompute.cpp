@@ -1188,7 +1188,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	uint64_t   indirect_offset = 0;
 	if (indirect_args != 0) {
 		auto& cache     = m_context.GetBufferCache();
-		auto& owner     = cache.GetBuffer(cache.FindBuffer(indirect_args, 3u * sizeof(uint32_t)));
+		auto& owner     = cache.GetBuffer(cache.FindBufferToRead(indirect_args, 3u * sizeof(uint32_t))); // (as they were looked up before the bindings: no buffer is made here)
 		indirect_buffer = owner.Handle();
 		indirect_offset = owner.Offset(indirect_args);
 	}
