@@ -363,10 +363,10 @@ void Holder(const std::atomic<uint32_t>& owner, int64_t ns) noexcept {
 void Taken::Wait(const char* what) {
 	const auto begin = Clock::now();
 	m_mutex.lock();
-	const auto ns = (Clock::now() - begin).count();
-	Counted(ns);
-	Asked(ns, 0, what, 0);
+	m_waited = std::max<int64_t>((Clock::now() - begin).count(), 1), m_what = what;
+	Counted(m_waited);
 }
+void Taken::Tell() const { Asked(m_waited, 0, m_what, 0); }
 
 void Watch(uint64_t thread, uint64_t stack_low, uint64_t stack_high, const std::atomic<bool>& idle, const int64_t* idle_ns, int64_t (*last_flip)()) {
 	const int64_t mode = Mode();

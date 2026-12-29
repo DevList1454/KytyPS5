@@ -65,14 +65,20 @@ public:
 	Taken(std::shared_mutex& mutex, const char* what): m_mutex(mutex) {
 		if (!mutex.try_lock()) Wait(what);
 	}
-	~Taken() { m_mutex.unlock(); }
+	~Taken() {
+		m_mutex.unlock();
+		if (m_waited != 0) [[unlikely]] Tell(); // (not with it in hand: whoever faults on a watched page wants it)
+	}
 	Taken(const Taken&)            = delete;
 	Taken& operator=(const Taken&) = delete;
 
 private:
 	void Wait(const char* what);
+	void Tell() const;
 
 	std::shared_mutex& m_mutex;
+	int64_t            m_waited = 0; // (ns, and for what)
+	const char*        m_what   = nullptr;
 };
 
 // The GPU thread, once it is known (live-control.h, Start): its handle, its stack, whether it waits for the game now (gpu-idle.h),
