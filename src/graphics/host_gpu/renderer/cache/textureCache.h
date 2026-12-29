@@ -825,13 +825,22 @@ private:
 	uint64_t         m_scene_generation       = 0; // RetireStaleImages: the world the game is in (SceneTags), entered
 	uint64_t         m_scene_tick             = 0; // at this tick
 	// RetireOldWorld's: the load of another world under way (`over`: none), when it began, the flip at which to look next; what it let go,
-	// by address, with its size, until a while after; and where textures lie that both worlds were seen to need.
+	// by address, until a while after; and the textures both worlds were seen to need. (An address alone isn't a texture: the game puts
+	// another there.)
+	struct TextureShape {
+		uint64_t   size   = 0;
+		vk::Format format = vk::Format::eUndefined;
+		uint32_t   width = 0, height = 0, levels = 0, layers = 0;
+		bool       operator==(const TextureShape&) const = default;
+	};
+	static TextureShape ShapeOf(const ImageInfo& info) {
+		return {info.data.size, info.pixel_format, info.extent.width, info.extent.height, info.resources.levels, info.resources.layers};
+	}
 	struct WorldLoad {
-		uint64_t                               world = 0, next = 0;
-		std::chrono::steady_clock::time_point  began {};
-		bool                                   over = true;
-		std::unordered_map<uint64_t, uint64_t> gone;
-		std::unordered_set<uint64_t>           shared;
+		uint64_t                                   world = 0, next = 0;
+		std::chrono::steady_clock::time_point      began {};
+		bool                                       over = true;
+		std::unordered_map<uint64_t, TextureShape> gone, shared;
 	};
 	WorldLoad        m_world_load;
 	std::atomic<uint64_t> m_frame {0};

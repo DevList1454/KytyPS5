@@ -6615,8 +6615,9 @@ struct TextureCache::OldTextures {
 		const auto* image = cache.m_slot_images.try_get(id);
 		const auto& load  = cache.m_world_load;
 		if (image == nullptr || image->world + 1 != static_cast<uint32_t>(load.world) || image->info.data.size > GraphicContext::SmallThing ||
-		    !GuestTexture(*image) || load.shared.contains(image->info.data.address))
+		    !GuestTexture(*image))
 			return false;
+		if (const auto shared = load.shared.find(image->info.data.address); shared != load.shared.end() && shared->second == ShapeOf(image->info)) return false;
 		ids[count++] = id;
 		return count == ids.size();
 	}
@@ -6651,10 +6652,10 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 	m_lru_cache.ForEachItemBelow(std::min(m_tick_clock.Before(tick, Unused), tick - Settled), old);
 	load.next = old.count != 0 ? tick : tick + LookEvery;
 	for (size_t i = 0; i < old.count; ++i) {
-		const auto range = m_slot_images[old.ids[i]].info.data;
-		load.gone.insert_or_assign(range.address, range.size);
+		const auto& info = m_slot_images[old.ids[i]].info;
+		load.gone.insert_or_assign(info.data.address, ShapeOf(info));
 		LiveCounters::Add(LiveCounters::OldWorldTextures);
-		LiveCounters::Add(LiveCounters::OldWorldBytes, range.size);
+		LiveCounters::Add(LiveCounters::OldWorldBytes, info.data.size);
 		DeleteImage(old.ids[i]);
 	}
 }
@@ -6663,10 +6664,10 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 [[gnu::noinline]] void TextureCache::NoteTextureMade(const ImageDesc& desc) {
 	if (desc.type != BindingType::Texture || m_world_load.gone.empty()) return;
 	const auto gone = m_world_load.gone.find(desc.info.data.address);
-	if (gone == m_world_load.gone.end() || gone->second != desc.info.data.size) return;
+	if (gone == m_world_load.gone.end() || gone->second != ShapeOf(desc.info)) return;
 	LiveCounters::Add(LiveCounters::OldWorldAgain);
-	LiveCounters::Add(LiveCounters::OldWorldAgainBytes, gone->second);
-	if (m_world_load.shared.size() < 4096) m_world_load.shared.insert(gone->first);
+	LiveCounters::Add(LiveCounters::OldWorldAgainBytes, gone->second.size);
+	if (m_world_load.shared.size() < 4096) m_world_load.shared.insert_or_assign(gone->first, gone->second);
 	m_world_load.gone.erase(gone);
 }
 
