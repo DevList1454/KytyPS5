@@ -166,7 +166,7 @@ void HiddenAhead::Stop() {
 	if (m_semaphore != VK_NULL_HANDLE) d.vkDestroySemaphore(m_graphics.device, m_semaphore, nullptr);
 	if (m_pool != VK_NULL_HANDLE) d.vkDestroyCommandPool(m_graphics.device, m_pool, nullptr);
 	m_semaphore = VK_NULL_HANDLE, m_pool = VK_NULL_HANDLE;
-	m_staging.reset();
+	m_staging.reset(), m_back.reset();
 	for (auto& lane: m_jobs) lane.clear();
 }
 
@@ -839,6 +839,7 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 		m_name = 0;
 		m_walk = {};
 		m_asks = true;
+		m_asked |= !m_names.empty(); // (before the first name: broken off in the middle, its jobs are let go all the same)
 		++m_asking;
 	}
 	bool done = false;
@@ -860,15 +861,16 @@ bool HiddenAhead::Shaders(Clock::time_point now) {
 // The switch is off, or the world gone: an asking without names.
 void HiddenAhead::ForgetShaders() {
 	auto* const pipelines = m_pipelines.load(std::memory_order_acquire);
-	for (auto& lane: m_jobs) lane.clear();
 	m_names.clear();
 	m_asks        = false;
 	m_names_moved = true;
-	if (!m_asked || pipelines == nullptr) return;
-	std::vector<std::shared_ptr<ShaderAhead::Job>> gone;
-	ShaderAhead::Walk                              walk;
-	for (++m_asking; !walk.Over();)
-		if (!pipelines->LetGoAhead(m_asking, walk, gone)) return; // (the next call goes through it again)
+	if (m_asked && pipelines != nullptr) {
+		std::vector<std::shared_ptr<ShaderAhead::Job>> gone;
+		ShaderAhead::Walk                              walk;
+		for (++m_asking; !walk.Over();)
+			if (!pipelines->LetGoAhead(m_asking, walk, gone)) return; // (the next call goes through it again. The jobs stay until then: named again before that they are done)
+	}
+	for (auto& lane: m_jobs) lane.clear();
 	m_asked = false;
 }
 
