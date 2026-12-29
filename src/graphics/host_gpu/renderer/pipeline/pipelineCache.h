@@ -648,6 +648,7 @@ private:
 	bool                         m_scene_warmup     = false;
 	bool                         m_scene_warmed_all = false;
 	std::unordered_set<uint32_t> m_scenes_warmed;
+	uint64_t                     m_scene_seen = 0; // (SceneTags::Generation as the first of them was begun: SceneLoop goes on from there)
 	void                         WarmScene(uint32_t scene, uint64_t compute_video, bool in_memory);
 	void KeepScene(uint32_t scene); // (its recorded plans marked as its own, where no scene is warmed any more)
 	void                         SceneLoop(uint64_t compute_video);

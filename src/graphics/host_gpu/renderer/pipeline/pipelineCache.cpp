@@ -6687,8 +6687,10 @@ void PipelineCache::RunWarmup(WarmupSettings settings) {
 			while (SceneTags::Current() == SceneTags::None && !m_warmup_stop.load(std::memory_order_relaxed) &&
 			       std::chrono::steady_clock::now() - scene_wait_begin < std::chrono::seconds(SceneWaitSeconds))
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			if (!m_warmup_stop.load(std::memory_order_relaxed))
+			if (!m_warmup_stop.load(std::memory_order_relaxed)) {
+				m_scene_seen = SceneTags::Generation(); // (before: this one may take minutes, and the player goes on into another meanwhile)
 				WarmScene(SceneTags::Current(), settings.compute_video, true);
+			}
 		} else {
 			WarmPipelines(settings.compute_video, settings.background);
 		}
@@ -6860,7 +6862,7 @@ void PipelineCache::KeepScene(uint32_t scene) {
 // once every recorded one was made), and the scene tags are saved every SaveSeconds, until m_warmup_stop.
 void PipelineCache::SceneLoop(uint64_t compute_video) {
 	constexpr int64_t SaveSeconds = 15;
-	uint64_t          seen        = SceneTags::Generation();
+	uint64_t          seen        = m_scene_seen;
 	auto              saved       = std::chrono::steady_clock::now();
 	while (!m_warmup_stop.load(std::memory_order_relaxed)) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
