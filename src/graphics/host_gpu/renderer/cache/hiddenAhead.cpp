@@ -2182,8 +2182,12 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 	ImageId                         id     = {};
 	auto                            answer = table.BeginTake(begin, info.data.size, piece, watched);
 	if (answer == Answer::Taken) {
-		auto& made = static_cast<HiddenAhead::Texture&>(*piece);
-		if (!HiddenAhead::SameTexture(made.info, info) || m_buffer_cache.HasGpuDirtyBytes(begin, info.data.size)) {
+		auto&          made  = static_cast<HiddenAhead::Texture&>(*piece);
+		const uint64_t whole = begin + made.Whole();
+		// (Nor where its memory is shown at another address by now, as LightAheadCheck asks of a buffer: a write there since the copy met no
+		// watch.)
+		if (!HiddenAhead::SameTexture(made.info, info) || m_buffer_cache.HasGpuDirtyBytes(begin, info.data.size) ||
+		    (whole != begin && !LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(begin, whole - begin))) {
 			table.CancelTake(made);
 			answer = Answer::Refused;
 		} else {
@@ -2197,7 +2201,6 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 			// The pages of its levels still watched: watched for the image from here on (a second watcher first, then the table's
 			// goes: no page is writable meanwhile). Those written since they were read, until the table's watch ended just now:
 			// left as a write to a texture leaves them, dirty and unwatched.
-			const uint64_t whole = begin + made.Whole();
 			for (auto& [address, bytes]: watched) {
 				bytes = address < whole ? std::min(bytes, whole - address) : 0;
 				if (bytes != 0) m_page_manager.UpdatePageWatchers<true>(address, bytes);
