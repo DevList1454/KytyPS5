@@ -445,9 +445,7 @@ public:
 	// The images no draw or dispatch used for a while go (RunGarbageCollector, once a flip).
 	void RetireStaleImages(uint64_t tick);
 	void RetireOldWorld(uint64_t tick); // (KYTY_OLD_WORLD_FIRST)
-	void TellShared(uint64_t tick);     // (the log's line on the textures two levels share)
 	struct OldTextures;
-	struct TexturesThere;
 	void NoteTextureMade(const ImageDesc& desc);
 	// The latest tick of a GPU-written image's download that will write guest memory overlapping
 	// the range once the GPU completes it (on the priority thread); 0 when none is pending.
@@ -858,17 +856,6 @@ private:
 		std::unordered_map<uint64_t, TextureShape> gone, shared;
 	};
 	WorldLoad        m_world_load;
-	// TellShared's: the loads heard of, when the last began and the video memory in use then, and the textures there.
-	struct ThereAtLoad {
-		ImageId  id;
-		uint64_t address = 0, size = 0;
-	};
-	struct LoadLook {
-		uint64_t                              loads = 0, used = 0;
-		std::chrono::steady_clock::time_point began {};
-		std::vector<ThereAtLoad>              there;
-	};
-	LoadLook         m_load_look;
 	// KYTY_KEEP_PAIRS: the shape in which one was let go at an address while the other stood there, by that and its format, and whether it was
 	// asked for so again.
 	struct PairShape {
