@@ -279,14 +279,14 @@ struct GraphicContext {
 	// KYTY_EMPTY_BLOCKS (BufferCache::EmptyBlocks): what a game buffer's allocation is marked with, its guest address (whole 16 KiB pages: the lowest
 	// bit says that it is one).
 	[[nodiscard]] static void*    BufferMark(uint64_t address) { return reinterpret_cast<void*>(address | 1u); }
-	// A block of the small things', or of the hidden scenery helper's buffers, in which nothing lies but game buffers, `most` bytes of them, and dead
-	// textures kept for reuse: the one with the least. Not one of `but`. False: none, or somebody has the blocks' lock for longer than a look.
+	// The blocks of the small things', and of the hidden scenery helper's buffers, in which nothing lies but game buffers, `most` bytes of them, and
+	// dead textures kept for reuse: the one with the least first. Not those of `but`. (None, too, if somebody has the blocks' lock for longer than a look.)
 	struct SparseBlock {
 		VkDeviceMemory        memory = VK_NULL_HANDLE;
 		std::vector<uint64_t> buffers; // (their addresses)
 		uint64_t              bytes = 0;
 	};
-	[[nodiscard]] bool            FindSparseBlock(uint64_t most, const std::vector<VkDeviceMemory>& but, SparseBlock& found) const;
+	[[nodiscard]] std::vector<SparseBlock> SparseBlocks(uint64_t most, const std::vector<VkDeviceMemory>& but) const;
 	// A game buffer made in a hole of the small things' blocks, but not of that block, nor of one that holds less than it did. False: there is none.
 	[[nodiscard]] bool            CreateBufferElsewhere(uint64_t size, uint64_t address, const SparseBlock& from, VkBuffer& buffer, VmaAllocation& memory) const;
 	// So many at the most of the dead textures that lie in it go, their memory by the buffers' reclaimer: how many did.
@@ -295,6 +295,7 @@ struct GraphicContext {
 	// The empty block the allocator keeps of the small things' goes, by the reclaimer too: if there is one, or (no look) the one that what the
 	// reclaimer has still to free leaves.
 	void                          SweepEmptyBlock(bool look = true) const;
+	static void                   SortBlocks(VmaPool pool); // (the fullest first)
 	// The helper's own two pools (1: the images', 2: the buffers', which it makes again as it needs them): those that are there and in which nothing
 	// lies, and given back with the empty block each keeps. (The helper's thread.)
 	[[nodiscard]] uint32_t        EmptyAheadPools() const;

@@ -286,7 +286,7 @@ void GraphicContext::AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes)
 
 void GraphicContext::AskGamePool(VmaAllocationCreateInfo& info, uint64_t bytes, uint64_t address) const {
 	info.pool      = game_buffer_pool;
-	info.pUserData = BufferMark(address); // (FindSparseBlock; in a pool of their own Register writes over it)
+	info.pUserData = BufferMark(address); // (SparseBlocks; in a pool of their own Register writes over it)
 	if (game_buffer_pool == nullptr && bytes <= small_buffer) AskSmallPool(info, bytes);
 }
 
@@ -1094,10 +1094,27 @@ static bool OnlyBuffers(const VmaBlockMetadata& block, uint32_t dead, std::vecto
 	return others == dead; // (each of them one of the dead: no other image, no buffer of the emulator's own)
 }
 
-bool GraphicContext::FindSparseBlock(uint64_t most, const std::vector<VkDeviceMemory>& but, SparseBlock& found) const {
-	if (small_pool == nullptr) return false;
+// The allocator offers the first of a pool's blocks with room, and lets only its last one go when that is empty. Both are right once the fullest come
+// first, but it sorts by one swap a call: after a level's textures have gone, hundreds are out of place. Its whole sort, a defragmentation's, is
+// private: an explicit instantiation may name it.
+static void SortNow(VmaBlockVector& blocks);
+template <void (VmaBlockVector::*Sort)()>
+struct SortOf {
+	friend void SortNow(VmaBlockVector& blocks) { (blocks.*Sort)(); }
+};
+template struct SortOf<&VmaBlockVector::SortByFreeSize>;
+
+void GraphicContext::SortBlocks(VmaPool pool) {
+	auto&                   blocks = pool->m_BlockVector;
+	const VmaMutexLockWrite lock(blocks.GetMutex(), true);
+	SortNow(blocks);
+}
+
+std::vector<GraphicContext::SparseBlock> GraphicContext::SparseBlocks(uint64_t most, const std::vector<VkDeviceMemory>& but) const {
+	std::vector<SparseBlock> found;
+	if (small_pool == nullptr) return found;
 	const std::unique_lock pools(g_ahead_pools_mutex, std::try_to_lock);
-	if (!pools.owns_lock()) return false;
+	if (!pools.owns_lock()) return found;
 	const std::scoped_lock lock(g_image_pool_mutex); // (before the blocks' own, as DeleteImage)
 	std::vector<DeadIn>    dead;
 	for (const auto& image: g_image_pool) {
@@ -1107,14 +1124,13 @@ bool GraphicContext::FindSparseBlock(uint64_t most, const std::vector<VkDeviceMe
 		if (at == dead.size()) dead.push_back({memory});
 		dead[at].bytes += image.bytes, dead[at].count++;
 	}
-	found = {};
-	uint64_t              least = most + 1;
 	std::vector<uint64_t> buffers;
 	for (const auto pool: {small_pool, ahead_buffer_pool}) {
 		if (pool == nullptr) continue;
 		auto& blocks = pool->m_BlockVector;
 		// (Not waited for: the helper has its pool's while the driver gives it a block.)
-		if (!blocks.GetMutex().TryLockRead()) continue;
+		if (!blocks.GetMutex().TryLockWrite()) continue;
+		if (pool == small_pool) SortNow(blocks);
 		for (size_t i = 0; i < blocks.GetBlockCount(); ++i) {
 			const auto* const block = blocks.GetBlock(i);
 			const auto&       data  = *block->m_pMetadata;
@@ -1124,19 +1140,16 @@ bool GraphicContext::FindSparseBlock(uint64_t most, const std::vector<VkDeviceMe
 			while (skip < but.size() && but[skip] != block->GetDeviceMemory()) ++skip;
 			const uint64_t used = data.GetSize() - data.GetSumFreeSize(), gone = at < dead.size() ? dead[at].bytes : 0;
 			const uint64_t live = used - std::min(used, gone);
-			if (skip < but.size() || live >= least || !OnlyBuffers(data, at < dead.size() ? dead[at].count : 0, buffers)) continue;
-			least         = live;
-			found.memory  = block->GetDeviceMemory();
-			found.bytes   = live;
-			found.buffers = buffers;
+			if (skip < but.size() || live > most || !OnlyBuffers(data, at < dead.size() ? dead[at].count : 0, buffers)) continue;
+			found.push_back({block->GetDeviceMemory(), buffers, live});
 		}
-		blocks.GetMutex().UnlockRead();
+		blocks.GetMutex().UnlockWrite();
 	}
-	return found.memory != VK_NULL_HANDLE;
+	std::ranges::stable_sort(found, {}, &SparseBlock::bytes);
+	return found;
 }
 
-// (What lies in the small things' block of that memory, but for `size` of it. The allocator takes the fullest block with room, but keeps them only nearly in
-// that order: a thing moved to one that holds less would be moved again a while later.)
+// (What lies in the small things' block of that memory, but for `size` of it: a thing moved to one that holds less would be moved again a while later.)
 static uint64_t HeldBeside(VmaPool pool, VkDeviceMemory memory, uint64_t size) {
 	auto&                  blocks = pool->m_BlockVector;
 	const VmaMutexLockRead lock(blocks.GetMutex(), true);
@@ -1195,8 +1208,8 @@ uint32_t GraphicContext::DropDeadTexturesIn(VkDeviceMemory memory, uint32_t most
 	return count;
 }
 
-// (The allocator lets that block go with the next thing freed in the pool, whoever frees it: the GPU thread, with a dead texture, would wait for the
-// driver. So a page is taken in another block and given to the reclaimer to free.)
+// (The allocator lets that block go with a later thing freed in the pool, whoever frees it: the GPU thread, with a dead texture, would wait for the
+// driver. So a page is taken in another block, and the reclaimer frees it, the blocks sorted.)
 void GraphicContext::SweepEmptyBlock(bool look) const {
 	if (small_pool == nullptr) return;
 	if (look) {
@@ -1215,14 +1228,14 @@ void GraphicContext::SweepEmptyBlock(bool look) const {
 	VmaAllocationCreateInfo info {};
 	AskHole(info, Page);
 	VmaAllocation page = nullptr;
-	if (vmaAllocateMemory(allocator, &needs, &info, &page, nullptr) == VK_SUCCESS) ReclaimMemory(*this, page);
+	if (vmaAllocateMemory(allocator, &needs, &info, &page, nullptr) == VK_SUCCESS) ReclaimMemory(*this, page, /*sorted=*/true);
 }
 
 extern "C" {
 extern volatile std::atomic<uint32_t> kyty_local_buffer_reclaim_mode; // (streamBuffer.cpp)
 }
 
-// (Under the mutex: the GPU thread looks for blocks there, FindSparseBlock.)
+// (Under the mutex: the GPU thread looks for blocks there, SparseBlocks.)
 void GraphicContext::SetAheadBufferPool(VmaPool pool) {
 	const std::scoped_lock lock(g_ahead_pools_mutex);
 	ahead_buffer_pool = pool;

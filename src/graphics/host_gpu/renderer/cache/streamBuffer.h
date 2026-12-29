@@ -278,8 +278,9 @@ private:
 // pass's moves must stay allocated until it ends (BufferCache::Defragment; streamBuffer.cpp).
 [[nodiscard]] bool HoldBufferFrees();
 void               ReleaseBufferFrees();
-// Memory freed there, nothing bound to it any more: a block that empties with it goes back to the driver on that thread (some 2.5 ms).
-void               ReclaimMemory(const GraphicContext& graphics, VmaAllocation allocation);
+// Memory freed there, nothing bound to it any more: a block that empties with it goes back to the driver on that thread (some 2.5 ms). `sorted`: the
+// small things' blocks are sorted right before (GraphicContext::SweepEmptyBlock).
+void               ReclaimMemory(const GraphicContext& graphics, VmaAllocation allocation, bool sorted = false);
 
 } // namespace Libs::Graphics
 

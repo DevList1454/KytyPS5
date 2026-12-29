@@ -1257,7 +1257,7 @@ void HiddenAhead::ReturnPools(Clock::time_point now) {
 	uint32_t   which = 0;
 	for (uint32_t pool = 0; pool < m_empty_looks.size(); ++pool) {
 		m_empty_looks[pool] = (empty >> pool & 1u) != 0 ? m_empty_looks[pool] + 1 : 0;
-		if (m_empty_looks[pool] >= ReturnAfter) which |= 1u << pool, m_empty_looks[pool] = 0;
+		if (m_empty_looks[pool] >= ReturnAfter) which |= 1u << pool; // (one that couldn't go is tried again at the next look)
 	}
 	if (which != 0) m_graphics.ReturnAheadPools(which);
 }

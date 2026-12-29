@@ -55,14 +55,14 @@ public:
 		m_wake.notify_one();
 		if (m_thread.joinable()) m_thread.join();
 	}
-	void Push(VmaAllocator allocator, VkBuffer buffer, VmaAllocation allocation) {
+	void Push(VmaAllocator allocator, VkBuffer buffer, VmaAllocation allocation, VmaPool sorted = nullptr) {
 		{
 			std::lock_guard lock(m_mutex);
 			if (!m_thread.joinable()) {
 				m_thread = std::thread([this] { Run(); });
 				DeviceFault::g_notes.wake.store(&WakeReclaimerToFold, std::memory_order_release);
 			}
-			m_pending.push_back({allocator, buffer, allocation});
+			m_pending.push_back({allocator, buffer, allocation, sorted});
 		}
 		m_wake.notify_one();
 	}
@@ -116,6 +116,7 @@ private:
 		VmaAllocator  allocator;
 		VkBuffer      buffer;
 		VmaAllocation allocation;
+		VmaPool       sorted; // (its blocks sorted first: ReclaimMemory)
 	};
 	void Run() {
 		std::vector<Item> batch;
@@ -140,6 +141,7 @@ private:
 					m_held.push_back(item);
 					continue;
 				}
+				if (item.sorted != nullptr) GraphicContext::SortBlocks(item.sorted);
 				vmaDestroyBuffer(item.allocator, item.buffer, item.allocation);
 			}
 			batch.clear();
@@ -534,9 +536,14 @@ void ReleaseBufferFrees() {
 	Reclaimer().Release();
 }
 
-void ReclaimMemory(const GraphicContext& graphics, VmaAllocation allocation) {
-	if (kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) != 0) Reclaimer().Push(graphics.allocator, VK_NULL_HANDLE, allocation);
-	else vmaFreeMemory(graphics.allocator, allocation);
+void ReclaimMemory(const GraphicContext& graphics, VmaAllocation allocation, bool sorted) {
+	const auto pool = sorted ? graphics.small_pool : nullptr;
+	if (kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) != 0) {
+		Reclaimer().Push(graphics.allocator, VK_NULL_HANDLE, allocation, pool);
+		return;
+	}
+	if (pool != nullptr) GraphicContext::SortBlocks(pool);
+	vmaFreeMemory(graphics.allocator, allocation);
 }
 
 vk::DeviceAddress Buffer::BufferDeviceAddress() const noexcept {

@@ -626,7 +626,7 @@ private:
 	void               EmptyBlocks();
 	// The buffer that begins there, if it lies in that memory (null: it has gone, or isn't this cache's), and whether it may be moved at all.
 	[[nodiscard]] const Buffer* SmallBufferIn(uint64_t address, VkDeviceMemory memory) const;
-	[[nodiscard]] static bool   MayMove(const Buffer& buffer);
+	[[nodiscard]] bool          MayMove(const Buffer& buffer);
 	[[nodiscard]] bool          MoveSmallBuffer(BufferId id, const GraphicContext::SparseBlock& from); // (false: no hole for it)
 	void                        LeaveBlock(std::chrono::steady_clock::duration time); // (the one at hand, for so long)
 	// The first address of the piece that holds [vaddr, vaddr + size) and the one after its last: the room a growing buffer gets

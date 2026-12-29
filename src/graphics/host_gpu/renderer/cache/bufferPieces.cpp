@@ -611,8 +611,8 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 //   on the card; the old one out, the new one in, as Defragment does on small cards. All their memory is freed by the reclaimer's thread, which
 //   so pays the driver's 2.5 ms for the block; the one empty block the allocator keeps goes there too (SweepEmptyBlock).
 // - When: from 1 GiB under the line on. One look a second, two things a flip: some 50 us each.
-// - Not a buffer with room behind its end, nor one made ahead that nobody has used: its block is left alone for a while. One a game thread waits
-//   for bytes of waits for the next flip.
+// - Not a buffer with room behind its end, nor one nobody has used yet, made ahead perhaps, which goes by its age: the next block then. One a game
+//   thread waits for bytes of waits for the next flip.
 const Buffer* BufferCache::SmallBufferIn(uint64_t address, VkDeviceMemory memory) const {
 	const auto        id     = OwnerOf(address);
 	const auto* const buffer = id ? m_slot_buffers.try_get(id) : nullptr;
@@ -620,7 +620,9 @@ const Buffer* BufferCache::SmallBufferIn(uint64_t address, VkDeviceMemory memory
 }
 
 bool BufferCache::MayMove(const Buffer& buffer) {
-	return buffer.used_tick != 0 && buffer.Room() == 0 && buffer.past.load(std::memory_order_relaxed) == 0;
+	if (buffer.Room() != 0 || buffer.past.load(std::memory_order_relaxed) != 0) return false;
+	// (Never bound, but read through pointers or written by the card, it goes by no age: a piece of a cut buffer, one made for a pointer's fault.)
+	return buffer.used_tick != 0 || buffer.bda_read || m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
 }
 
 bool BufferCache::MoveSmallBuffer(BufferId id, const GraphicContext::SparseBlock& from) {
@@ -674,11 +676,19 @@ void BufferCache::EmptyBlocks() {
 		std::erase_if(work.refused, [&](const auto& refused) { return refused.second <= now; });
 		std::vector<VkDeviceMemory> but;
 		for (const auto& [memory, until]: work.refused) but.push_back(memory);
-		if (!m_graphics.FindSparseBlock(Holds, but, work.block)) return;
+		// (The first whose buffers can all go, before anything does: not one the helper has just made something in, or whose old buffer the card isn't
+		// done with.)
+		for (auto& block: m_graphics.SparseBlocks(Holds, but)) {
+			const bool all = std::ranges::all_of(block.buffers, [&](uint64_t address) {
+				const auto* const buffer = SmallBufferIn(address, block.memory);
+				return buffer != nullptr && MayMove(*buffer);
+			});
+			if (!all) continue;
+			work.block = std::move(block);
+			break;
+		}
+		if (work.block.memory == VK_NULL_HANDLE) return;
 		work.at = 0, work.moved = work.dead = work.waits = 0, work.alone = false;
-		// (All of them must be able to go, before anything does: one the helper has just made, or whose old buffer the card isn't done with, soon.)
-		for (const auto address: work.block.buffers)
-			if (const auto* const buffer = SmallBufferIn(address, work.block.memory); buffer == nullptr || !MayMove(*buffer)) return LeaveBlock(Soon);
 	}
 	// (On the command buffer being recorded, outside a speculation: MoveSpilledBufferBack.)
 	if (!m_scheduler.Active() || m_scheduler.Current().IsInvalid() || Spec::Current() != nullptr) return;
