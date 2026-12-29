@@ -607,9 +607,9 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 // blocks for good. At the end of 23 minutes through six worlds 57 of them, 1.5 MiB, held 8 blocks of 64 MiB, one of 80 KiB two of the hidden
 // scenery helper's; so the card stood past its line, where the caches clear what is still wanted (KytyPS5 v3 S440, S441).
 // - Which: no living texture, nothing of the emulator's own, and no more than 4 MiB of buffers in it. The one with the least first.
-// - How: a new buffer in a hole of another block that holds more, never a new block; the bytes copied on the card; the old one out, the new one in, as Defragment
-//   does on small cards. The dead textures, kept for reuse only, go. The allocator hands the block back as the last old one is freed, by the
-//   reclaimer's thread. (It keeps one empty block of a pool, as ever.)
+// - How: the dead textures go, kept for reuse only. Then a new buffer in a hole of another block that holds more, never a new block; the bytes copied
+//   on the card; the old one out, the new one in, as Defragment does on small cards. The allocator hands the block back as the last old one is
+//   freed, by the reclaimer's thread. (It keeps one empty block of a pool, as ever.)
 // - When: from 1 GiB under the line on. One look a second, two things a flip: some 50 us each.
 // - Not a buffer a game thread waits for, one with room behind its end, or one made ahead that nobody has used: its block is left alone for a while.
 bool BufferCache::MoveSmallBuffer(uint64_t address, const GraphicContext::SparseBlock& from) {
@@ -663,10 +663,17 @@ void BufferCache::EmptyBlocks() {
 		std::vector<VkDeviceMemory> but;
 		for (const auto& [memory, until]: work.refused) but.push_back(memory);
 		if (!m_graphics.FindSparseBlock(Holds, but, work.block)) return;
-		work.at = 0, work.moved = work.dead = 0;
+		work.at = 0, work.moved = work.dead = 0, work.alone = false;
 	}
 	// (On the command buffer being recorded, outside a speculation: MoveSpilledBufferBack.)
 	if (!m_scheduler.Active() || m_scheduler.Current().IsInvalid() || Spec::Current() != nullptr) return;
+	// (The dead ones first: with them the block may be fuller than those with room for its buffers, and is what the allocator offers.)
+	if (!work.alone) {
+		const auto dead = m_graphics.DropDeadTexturesIn(work.block.memory, AtOnce);
+		work.dead += dead;
+		work.alone = dead < AtOnce;
+		return;
+	}
 	for (uint32_t n = 0; n < AtOnce && work.at < work.block.buffers.size(); ++n) {
 		if (MoveSmallBuffer(work.block.buffers[work.at], work.block)) {
 			work.at++;
@@ -676,9 +683,6 @@ void BufferCache::EmptyBlocks() {
 		return;
 	}
 	if (work.at < work.block.buffers.size()) return;
-	const auto dead = m_graphics.DropDeadTexturesIn(work.block.memory, AtOnce);
-	work.dead += dead;
-	if (dead == AtOnce) return;
 	// (Not looked at again before what was let go is freed; one that held only what this cache doesn't have, a run the helper just made, later.)
 	const bool any = work.moved + work.dead != 0;
 	work.refused.emplace_back(std::exchange(work.block.memory, VK_NULL_HANDLE), std::chrono::steady_clock::now() + (any ? Freed : Later));

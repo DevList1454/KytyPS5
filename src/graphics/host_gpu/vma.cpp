@@ -1135,8 +1135,8 @@ bool GraphicContext::FindSparseBlock(uint64_t most, const std::vector<VkDeviceMe
 	return found.memory != VK_NULL_HANDLE;
 }
 
-// (What lies in the small things' block of that memory, but for `size` of it. The allocator takes the fullest block with room: one that holds nothing,
-// which it keeps, only where no other has any, and things moved there would be moved back a while later, and so on.)
+// (What lies in the small things' block of that memory, but for `size` of it. The allocator takes the fullest block with room, but keeps them only nearly in
+// that order: a thing moved to one that holds less would be moved again a while later.)
 static uint64_t HeldBeside(VmaPool pool, VkDeviceMemory memory, uint64_t size) {
 	auto&                  blocks = pool->m_BlockVector;
 	const VmaMutexLockRead lock(blocks.GetMutex(), true);

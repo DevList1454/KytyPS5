@@ -618,6 +618,7 @@ private:
 		GraphicContext::SparseBlock                                                   block;
 		size_t                                                                        at    = 0;
 		uint32_t                                                                      moved = 0, dead = 0;
+		bool                                                                          alone = false; // (the dead textures beside them are gone)
 		std::chrono::steady_clock::time_point                                         next {};
 		std::vector<std::pair<VkDeviceMemory, std::chrono::steady_clock::time_point>> refused;
 	};
