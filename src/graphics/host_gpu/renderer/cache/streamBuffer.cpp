@@ -427,21 +427,27 @@ static vk::DeviceAddress AddressOf(const GraphicContext& graphics, vk::Buffer bu
 	return graphics.device.getBufferAddress(info);
 }
 
-// Whether this driver has buffers lie by the guest's 16 KiB pages, side by side: asked once, of one page's (the GPU thread's), and of each
-// piece's own (Make). No driver is known that wants more, or rounds a buffer's size up past that.
+// Whether this driver has buffers lie by the guest's 16 KiB pages, side by side: asked once (the GPU thread's), and of each piece's own (Make).
+// Of one page, and of a page more than each power of two of them up to 128 MiB: a driver that rounds sizes up to any such step, for large
+// buffers alone perhaps, would do so with one of these. A buffer at the very end of a piece's memory has no room for that.
 static int  g_fit = -1; // (not asked yet)
+static bool FitsAsked(const GraphicContext& graphics, vk::BufferUsageFlags flags, uint64_t size) {
+	uint32_t             families[2] {};
+	const auto           info   = static_cast<VkBufferCreateInfo>(GameBufferInfo(graphics, flags, size, families));
+	const auto           device = static_cast<VkDevice>(graphics.device);
+	VkBuffer             buffer = VK_NULL_HANDLE;
+	VkMemoryRequirements needs {};
+	if (VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateBuffer(device, &info, nullptr, &buffer) != VK_SUCCESS) return false;
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferMemoryRequirements(device, buffer, &needs);
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyBuffer(device, buffer, nullptr);
+	return needs.alignment <= Placed && needs.size <= size;
+}
 static bool FitByPages(const GraphicContext& graphics, vk::BufferUsageFlags flags) {
 	if (g_fit >= 0) return g_fit != 0;
-	uint32_t             families[2] {};
-	const auto           info   = static_cast<VkBufferCreateInfo>(GameBufferInfo(graphics, flags, Placed, families));
-	const auto           device = static_cast<VkDevice>(graphics.device);
-	VkBuffer             page   = VK_NULL_HANDLE;
-	VkMemoryRequirements needs {};
-	if (VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateBuffer(device, &info, nullptr, &page) != VK_SUCCESS) return false;
-	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetBufferMemoryRequirements(device, page, &needs);
-	VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyBuffer(device, page, nullptr);
-	g_fit = needs.alignment <= Placed && needs.size <= Placed ? 1 : 0;
-	return g_fit != 0;
+	bool fits = FitsAsked(graphics, flags, Placed);
+	for (uint64_t pages = 2; fits && pages <= 8192; pages *= 2) fits = FitsAsked(graphics, flags, (pages + 1) * Placed);
+	g_fit = fits ? 1 : 0;
+	return fits;
 }
 
 std::shared_ptr<BufferMemory> BufferMemory::Make(GraphicContext& graphics, uint64_t cpu_address, vk::BufferUsageFlags flags, uint64_t size, bool in_hole) {
