@@ -24,6 +24,15 @@ template <typename T>
 	return value;
 }
 
+// (By its bits: 0 for what is no number, which would equal nothing, itself neither, and a package's lists count only once they read the same twice.)
+[[nodiscard]] float Number(uint32_t bits) {
+	return (bits & 0x7fffffffu) > 0x7f800000u ? 0.0f : std::bit_cast<float>(bits);
+}
+[[nodiscard]] Contents::Sphere SphereAt(const uint8_t* bytes, uint64_t offset) {
+	const auto words = At<std::array<uint32_t, 4>>(bytes, offset);
+	return {{Number(words[0]), Number(words[1]), Number(words[2])}, Number(words[3])};
+}
+
 constexpr uint64_t MaxBuffer = uint64_t {256} << 20u;
 constexpr uint32_t None = ~0u;
 constexpr uint32_t Real = 0x800; // (a mesh's streams: the others hold none)
@@ -169,8 +178,8 @@ void Reader::Object(uint64_t object, bool sized, Contents& out) {
 		return;
 	}
 	Contents::Object made;
-	made.sphere = {At<std::array<float, 3>>(bytes.data(), 0x138), At<float>(bytes.data(), 0x144)};
-	made.least  = sized && (At<uint32_t>(bytes.data(), 0x198) & 8u) != 0 ? At<float>(bytes.data(), 0x9c) : 0.0f;
+	made.sphere = SphereAt(bytes.data(), 0x138);
+	made.least  = sized && (At<uint32_t>(bytes.data(), 0x198) & 8u) != 0 ? Number(At<uint32_t>(bytes.data(), 0x9c)) : 0.0f;
 	std::vector<std::array<uint64_t, 7>> parts;
 	for (const auto& record: records) {
 		const auto number = record[2] >> 16u & 0xffffu;
@@ -183,7 +192,7 @@ void Reader::Object(uint64_t object, bool sized, Contents& out) {
 			skinned |= vtable == m_classes.skinned;
 		}
 		auto& level = made.levels.emplace_back();
-		level.size  = std::bit_cast<float>(static_cast<uint32_t>(record[2] >> 32u));
+		level.size  = Number(static_cast<uint32_t>(record[2] >> 32u));
 		level.mesh  = Mesh(record[4], out);
 		if (record[7] != 0) Own(record[7], m_classes.bent, 0x1a8, 3, level.own, out);
 		for (const auto& item: parts) {
@@ -294,11 +303,10 @@ void Reader::Batch(uint64_t batch, Contents& out) {
 	Contents::Batch made;
 	for (const auto& words: pieces) {
 		auto& piece  = made.pieces.emplace_back();
-		piece.sphere = {{std::bit_cast<float>(words[12]), std::bit_cast<float>(words[13]), std::bit_cast<float>(words[14])},
-		                std::bit_cast<float>(words[15])};
-		piece.least  = std::bit_cast<float>(words[2]);
+		piece.sphere = {{Number(words[12]), Number(words[13]), Number(words[14])}, Number(words[15])};
+		piece.least  = Number(words[2]);
 		piece.levels = std::min<uint32_t>(words[1] & 0xffffu, 8);
-		for (size_t i = 0; i < piece.sizes.size(); ++i) piece.sizes[i] = std::bit_cast<float>(words[4 + i]);
+		for (size_t i = 0; i < piece.levels; ++i) piece.sizes[i] = Number(words[4 + i]); // (what lies past its levels is anything)
 	}
 	std::unordered_map<uint64_t, uint32_t> streams; // (a mesh's table of streams: read once, several records' share it)
 	const auto add = [](std::vector<Range>& ranges, const std::array<uint32_t, 4>& words) {
