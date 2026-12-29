@@ -536,13 +536,15 @@ private:
 		ImageId  id;
 		uint64_t tick = 0;
 		ImageId  other {}; // (a depth overlap's: the image in its place)
+		bool     kept = false; // (KYTY_KEEP_PAIRS)
 	};
 	std::unordered_map<uint64_t, ParkedImage> m_parked;
-	[[nodiscard]] bool LetParkedGo(uint64_t address, const ParkedImage& parked, uint64_t tick);
+	[[nodiscard]] bool LetParkedGo(uint64_t address, ParkedImage& parked, uint64_t tick);
 	// (KYTY_KEEP_PAIRS)
-	[[nodiscard]] bool    KeepsPair(uint64_t address, const ParkedImage& parked, uint64_t tick);
-	[[nodiscard]] ImageId MakePairImage(const ImageInfo& info);
-	void                  TakePairs(std::vector<ImageId>& into); // (video memory ran out: those kept, out of here)
+	[[nodiscard]] bool     KeepsPair(uint64_t address, const ParkedImage& parked, uint64_t tick);
+	[[nodiscard]] uint64_t KeptPairs() const; // (their bytes)
+	[[nodiscard]] ImageId  MakePairImage(const ImageInfo& info);
+	void                   TakePairs(std::vector<ImageId>& into); // (video memory ran out: those kept, out of here)
 	// Views of one allocation in shapes neither holds (a texture pool sampled as 256 layers of 11 levels and as 1649
 	// layers of one: another layer pitch), both only sampled: images of their own side by side (GuestTexture), where an
 	// image for one freed the other's (a draw sampling both re-uploaded GBs per pass, 10-11). Their count: a write

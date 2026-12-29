@@ -1976,16 +1976,24 @@ bool TextureCache::KeepsPair(uint64_t address, const ParkedImage& parked, uint64
 	auto& pair = m_pairs[key];
 	if (!(pair.shape == shape)) pair = {shape};
 	if (const auto trims = m_graphics.ImagePoolTrims(); std::exchange(m_pool_trims, trims) != trims) m_pairs_off = tick;
-	const uint64_t bytes = image->AccountedSize();
-	const bool     room  = (m_pairs_off == 0 || m_pairs_off <= m_tick_clock.Before(tick, StaleTime)) && m_pair_bytes + bytes <= m_graphics.ImagePoolLimit() / 2;
-	if (!pair.back || !room) return false;
-	m_pair_bytes += bytes;
-	return true;
+	const bool out = m_pairs_off != 0 && m_pairs_off > m_tick_clock.Before(tick, StaleTime);
+	// (One kept already has its place: another takes none from it.)
+	return pair.back && !out && (parked.kept || m_pair_bytes + image->AccountedSize() <= m_graphics.ImagePoolLimit() / 2);
+}
+
+uint64_t TextureCache::KeptPairs() const {
+	uint64_t bytes = 0;
+	for (const auto& [address, parked]: m_parked)
+		if (const auto* const image = m_slot_images.try_get(parked.id); parked.kept && image != nullptr) bytes += image->AccountedSize();
+	return bytes;
 }
 
 // (The collector, of one not taken back since the flip before: the game left that use of the memory, or comes back to it.)
-bool TextureCache::LetParkedGo(uint64_t address, const ParkedImage& parked, uint64_t tick) {
-	if (parked.tick + 1 >= tick || KeepsPair(address, parked, tick)) return false;
+bool TextureCache::LetParkedGo(uint64_t address, ParkedImage& parked, uint64_t tick) {
+	if (parked.tick + 1 >= tick) return false;
+	parked.kept  = KeepsPair(address, parked, tick);
+	m_pair_bytes = KeptPairs();
+	if (parked.kept) return false;
 	RetireImage(parked.id);
 	return true;
 }
@@ -6770,8 +6778,8 @@ void TextureCache::RunGarbageCollector() {
 	const uint64_t   tick = m_gc_tick++;
 	m_tick_clock.Begin(tick);
 	// Parked images not taken back since the flip before.
-	m_pair_bytes = 0;
-	std::erase_if(m_parked, [&](const auto& item) { return LetParkedGo(item.first, item.second, tick); });
+	m_pair_bytes = KeptPairs();
+	std::erase_if(m_parked, [&](auto& item) { return LetParkedGo(item.first, item.second, tick); });
 	m_graphics.HoldPairs(m_pair_bytes);
 	KeepFlatVolumes();
 	RetireStaleImages(tick);
