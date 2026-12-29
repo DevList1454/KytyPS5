@@ -1115,7 +1115,7 @@ struct PipelineCache::ProgramCache {
 		}
 		const size_t most = WorldMost(), named = there + back.size();
 		std::ranges::sort(back, SoonerBack {});
-		back.resize(std::min(back.size(), most - std::min(most, there)));
+		back.resize(std::min({back.size(), most - std::min(most, there), PlansThatFit()}));
 		constexpr size_t PlansPerJob = 16; // (some 3 ms of a worker's)
 		for (size_t first = 0; first < back.size(); first += PlansPerJob) {
 			ReadPlans job {plan_loads, {}, programs_erased};
@@ -1135,6 +1135,12 @@ struct PipelineCache::ProgramCache {
 			                 SceneTags::Name(SceneTags::Current()), back.size(), named, there, most);
 	}
 	[[nodiscard]] static size_t WorldMost() { return PlanBudget() + PlanBudget() / 4u; }
+	// How many the PC has memory for now, down to where the shader prefetch waits: the world that was left has its own there still.
+	[[nodiscard]] static size_t PlansThatFit() {
+		static const uint64_t least     = PrefetchMinimumMemory();
+		const uint64_t        available = LocalPlatform::AvailablePhysicalMemory(); // (0: not known)
+		return available == 0 ? SIZE_MAX : static_cast<size_t>((available - std::min(available, least)) / (77u * 1024u));
+	}
 	// After how many flips without a use a plan may leave.
 	[[nodiscard]] uint32_t IdleFlips(const SourceEntry& source, uint32_t flips) const {
 		return world_bit != 0 && (source.plan_worlds & world_bit) == 0 ? flips / 30u : flips;
