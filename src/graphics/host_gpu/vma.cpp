@@ -218,6 +218,7 @@ bool GraphicContext::CreateAllocator() {
 }
 
 static void DestroyImagePool(VmaAllocator allocator);
+static uint64_t DeadImageBytes(); // (the image pool's: LogBlocks)
 
 // KYTY_SMALL_BLOCKS (small_blocks, 1 with the weave, 0 without; read at the start): the small things of video memory in blocks of 64 MiB
 // of their own, on cards whose blocks are 256 MiB.
@@ -498,9 +499,9 @@ void GraphicContext::LogBlocks(uint64_t flip, uint64_t line) const {
 	told_blocks = video.blockBytes, told_room = room, told_at = now;
 	if (small_pool != nullptr) vmaGetPoolStatistics(allocator, small_pool, &pool);
 	std::printf("Video memory blocks (flip %" PRIu64 "): %u from the driver, %" PRIu64 " MiB, %" PRIu64 " MiB of it room between things; %u of them the small things', %" PRIu64
-	            " MiB, room %" PRIu64 "; in use %" PRIu64 " MiB, the caches clear from %" PRIu64 "\n",
+	            " MiB, room %" PRIu64 "; %" PRIu64 " MiB of dead images kept for reuse; in use %" PRIu64 " MiB, the caches clear from %" PRIu64 "\n",
 	            flip, video.blockCount, static_cast<uint64_t>(video.blockBytes) >> 20u, room >> 20u, pool.blockCount, static_cast<uint64_t>(pool.blockBytes) >> 20u,
-	            static_cast<uint64_t>(pool.blockBytes - pool.allocationBytes) >> 20u, GetDeviceMemoryUsage() >> 20u, line >> 20u);
+	            static_cast<uint64_t>(pool.blockBytes - pool.allocationBytes) >> 20u, DeadImageBytes() >> 20u, GetDeviceMemoryUsage() >> 20u, line >> 20u);
 	std::fflush(stdout);
 }
 
@@ -693,6 +694,11 @@ std::array<uint32_t, 10> ImagePoolKey(const VulkanImage& image) {
 	return ImagePoolKey(info);
 }
 } // namespace
+
+static uint64_t DeadImageBytes() {
+	const std::scoped_lock lock(g_image_pool_mutex);
+	return g_image_pool_bytes;
+}
 
 static void DestroyImagePool(VmaAllocator allocator) {
 	std::scoped_lock lock(g_image_pool_mutex);
