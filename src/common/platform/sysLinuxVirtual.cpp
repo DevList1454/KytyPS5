@@ -991,17 +991,23 @@ bool SysVirtualWriteWatchByUffd() {
 // minor mode: UFFDIO_CONTINUE refuses it).
 static std::atomic<uint64_t> g_stale_write_protects {0};
 
-// The kernel's write protection of a page lifted for a write to it, where its bits have none.
+// The kernel's write protection of a page lifted for a write to it, where its bits have none. False: it has, or no access at all by now.
 static bool LiftStaleWriteProtect(uint64_t page) {
 	auto state = WatchPage(page);
 	if ((state & (WATCH_REGISTERED | WATCH_ZAPPED | WATCH_WP)) != WATCH_REGISTERED ||
-	    (state & WATCH_PROT) != (PROT_READ | PROT_WRITE) || !WriteProtect(page << 12u, 0x1000u, false))
+	    (state & (PROT_READ | PROT_WRITE)) != (PROT_READ | PROT_WRITE) || !WriteProtect(page << 12u, 0x1000u, false))
 		return false;
 	// (A protection of the page meanwhile, its bit set before this lift reached the kernel: set again. A write of another
 	// thread that passed in between is told with this one, which runs again and meets the protection.)
 	for (int tries = 0; tries < 8; tries++) {
 		const auto now = WatchPage(page);
-		if ((now & WATCH_ZAPPED) != 0 || ((now ^ state) & WATCH_WP) == 0) break;
+		// (Its access taken away meanwhile, and perhaps on its way back as a watch: mapped with its protection before its bits say
+		// so, which this lift would have taken off, unseen from then on. Dropped again: what comes next meets its bits.)
+		if ((now & WATCH_ZAPPED) != 0) {
+			(void)madvise(reinterpret_cast<void*>(page << 12u), 0x1000u, MADV_DONTNEED);
+			return false;
+		}
+		if (((now ^ state) & WATCH_WP) == 0) break;
 		(void)WriteProtect(page << 12u, 0x1000u, (now & WATCH_WP) != 0);
 		state = now;
 	}
