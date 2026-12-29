@@ -731,6 +731,8 @@ enum Id : uint32_t {
 	OldWorldAgain,       // ... of them made again within a minute of that load: both worlds needed them
 	OldWorldAgainBytes,  // ... their bytes
 	PairsBack,           // KYTY_KEEP_PAIRS: images of a surface used in two formats, kept over more than a flip and taken back
+	WorldPlansAsked,     // KYTY_WORLD_PLANS: plans out of memory asked of the workers as the game loaded their world
+	WorldPlansUsed,      // ... of them, met by a lookup
 	Count
 };
 
@@ -773,7 +775,7 @@ inline constexpr const char* Names[Count] = {
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed", "hot_bans_ended",
     "old_world_textures", "old_world_bytes", "old_world_again", "old_world_again_bytes",
-    "pairs_back"};
+    "pairs_back", "world_plans_asked", "world_plans_used"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked
