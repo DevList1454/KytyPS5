@@ -199,6 +199,8 @@ private:
 	using Map                          = std::map<uint64_t, std::shared_ptr<Piece>>; // by `begin`, none over another
 
 	static bool LockSoon(std::unique_lock<std::mutex>& lock);
+	[[nodiscard]] std::unique_lock<std::mutex> Ask();
+	void                                       StandBack() const; // (the helper: until nobody waits for the lock, 200 us at the most)
 	Map::iterator FindHolding(uint64_t address, uint64_t size);
 	Map::iterator FirstOver(uint64_t address);
 	bool          GiveUpOver(uint64_t address, uint64_t size, Why why);
@@ -214,6 +216,7 @@ private:
 	Map                    m_pieces;
 	std::vector<uint64_t>  m_gone; // (where the Gone ones begin)
 	std::atomic<uint32_t>  m_count {0}, m_gone_count {0};
+	std::atomic<uint32_t>  m_asking {0}; // threads that wait for the lock (Ask)
 	struct Free {
 		void operator()(void* memory) const { std::free(memory); }
 	};

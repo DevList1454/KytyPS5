@@ -172,6 +172,22 @@ void Table::Drop(Piece& piece, Why why) {
 	m_gone_count.fetch_add(1, std::memory_order_acq_rel);
 }
 
+// The lock for any other thread than the helper: it says that it waits, or the helper, which takes the lock again at once for its next part, would
+// have it back before the one that waits is awake.
+std::unique_lock<std::mutex> Table::Ask() {
+	std::unique_lock lock(m_mutex, std::try_to_lock);
+	if (!lock.owns_lock()) {
+		m_asking.fetch_add(1, std::memory_order_acq_rel);
+		lock.lock();
+		m_asking.fetch_sub(1, std::memory_order_acq_rel);
+	}
+	return lock;
+}
+void Table::StandBack() const {
+	for (const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(200); m_asking.load(std::memory_order_acquire) != 0 && std::chrono::steady_clock::now() < until;)
+		std::this_thread::yield();
+}
+
 // (Its watch ends a part at a time, the lock let go between two: whoever wants it meanwhile waits for one part, not for a texture of 64 MiB. The
 // piece stays in the table until then, Gone: a write or an unmap there finds it as ever, and nobody takes it.)
 std::shared_ptr<Piece> Table::TakeGone(bool& watched) {
@@ -186,6 +202,7 @@ std::shared_ptr<Piece> Table::TakeGone(bool& watched) {
 	for (uint64_t at = piece->begin, to = 0; at < piece->end; at = to) {
 		to = std::min(piece->end, at + PartBytes);
 		m_pages.Settle(at, to - at);
+		StandBack();
 		const std::lock_guard lock(m_mutex);
 		for (uint64_t page = at; page < to && !watched; page += PageSize) watched = piece->Watched(page);
 		Unwatch(*piece, at, to, false);
@@ -216,7 +233,7 @@ Table::Answer Table::BeginTake(uint64_t address, uint64_t size, std::shared_ptr<
 }
 
 void Table::EndTake(Piece& piece) {
-	const std::lock_guard lock(m_mutex);
+	const auto lock = Ask();
 	Release(piece);
 	piece.state = Piece::State::Taken;
 	piece.m_in  = false;
@@ -225,12 +242,12 @@ void Table::EndTake(Piece& piece) {
 }
 
 bool Table::Untouched(const Piece& piece) {
-	const std::lock_guard lock(m_mutex);
+	const auto lock = Ask();
 	return piece.state == Piece::State::Ready && piece.WrittenPages() == 0;
 }
 
 void Table::CancelTake(Piece& piece) {
-	const std::lock_guard lock(m_mutex);
+	const auto lock = Ask();
 	piece.state = Piece::State::Ready;
 	Drop(piece, Why::Different);
 }
@@ -258,8 +275,8 @@ void Table::Release(Piece& piece) {
 
 bool Table::WriteFault(uint64_t address) {
 	if (!MayHold(address, 1)) return false;
-	const std::lock_guard lock(m_mutex);
-	const auto            at = FindHolding(address, 1);
+	const auto lock = Ask();
+	const auto at   = FindHolding(address, 1);
 	if (at == m_pieces.end()) return false;
 	auto&          piece = *at->second;
 	const uint64_t page  = address & ~(PageSize - 1);
@@ -271,14 +288,14 @@ bool Table::WriteFault(uint64_t address) {
 }
 
 void Table::WrittenSlow(uint64_t address, uint64_t size) {
-	const uint64_t        begin = address & ~(PageSize - 1), end = (address + size + PageSize - 1) & ~(PageSize - 1);
-	const std::lock_guard lock(m_mutex);
+	const uint64_t begin = address & ~(PageSize - 1), end = (address + size + PageSize - 1) & ~(PageSize - 1);
+	const auto     lock  = Ask();
 	for (auto at = FirstOver(begin); at != m_pieces.end() && at->first < end; ++at) Unwatch(*at->second, begin, end, true);
 }
 
 void Table::Unmapped(uint64_t address, uint64_t size) {
 	if (!MayHold(address, size)) return;
-	const std::lock_guard lock(m_mutex);
+	const auto lock = Ask();
 	for (auto at = FirstOver(address); at != m_pieces.end() && at->first < address + size; ++at) {
 		auto& piece = *at->second;
 		piece.m_unmaps.fetch_add(1, std::memory_order_release);
