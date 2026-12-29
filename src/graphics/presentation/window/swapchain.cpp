@@ -533,7 +533,8 @@ struct Presenter::Impl {
 		now.late           = total(C::WeaveParcelsRefusedLate);
 		now.refused        = total(C::WeaveParcelsRefusedRegisters, C::WeaveParcelsRefusedMapping, C::WeaveParcelsRefusedShaders,
 		                           C::WeaveParcelsRefusedImageStart, C::WeaveParcelsRefusedBda, C::WeaveParcelsRefusedCopies,
-		                           C::WeaveParcelsRefusedRing, C::WeaveParcelsRefusedFreed, C::WeaveParcelsRefusedCapture);
+		                           C::WeaveParcelsRefusedRing, C::WeaveParcelsRefusedFreed, C::WeaveParcelsRefusedCapture,
+		                           C::WeaveParcelsEmpty, C::WeaveParcelsDistrusted, C::WeaveParcelsBehind); // (all that weren't opened)
 		now.draws          = total(C::TableDraws, C::DirectDraws);
 		now.worker_draws   = OverlayTally::g_worker_draws.load(std::memory_order_relaxed);
 		now.upload_bytes = total(C::UploadBytes, C::AsyncImageBytes);
