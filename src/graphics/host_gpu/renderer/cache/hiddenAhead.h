@@ -267,6 +267,7 @@ private:
 	void               Look(Clock::time_point now);
 	void               Forget(std::map<uint64_t, Entry>::iterator entry);
 	void               ForgetAll();
+	void               ForgetThings(); // ... but the lists, and what the shaders need
 	void               Choose(Clock::time_point now, bool sure); // (`sure`: a package's lists read the same twice just now)
 	void               AddRuns(Entry& entry, const std::vector<SectionLists::Range>& ranges);
 	void               AddTextures(Entry& entry, const std::vector<uint64_t>& objects);
@@ -424,6 +425,8 @@ private:
 	bool                                      m_runs_wait = false; // for room, as of the last batch: the textures don't wait for them
 	uint64_t                                  m_usage = 0, m_usage_flip = 0; // (and the flip it was read after: Usage)
 	bool                                      m_short = false;
+	bool                                      m_past  = false; // past the line where nothing goes into holes: no buffer or texture is made
+	Clock::time_point                         m_past_until {}; // ... until then at the earliest
 	struct {
 		uint64_t runs = 0, bytes = 0, textures = 0, texture_bytes = 0, shaders = 0, let_go = 0, skipped = 0;
 		std::array<std::array<uint64_t, static_cast<size_t>(Ahead::Why::Count)>, 2> why {}; // (buffers, images)

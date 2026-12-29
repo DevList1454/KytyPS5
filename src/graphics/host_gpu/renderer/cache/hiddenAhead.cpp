@@ -77,6 +77,7 @@ constexpr uint64_t UndrawnImages = uint64_t {2048} << 20u; // (at most, of image
 constexpr uint64_t PoolBlock = uint64_t {64} << 20u;       // (the helper's memory, a block at a time: 2.5 ms of its own)
 constexpr auto     AskLater = 500ms;                       // (what couldn't be made is asked for again)
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
+constexpr auto     PastFor   = 10s;                        // (past the line, on a card without small blocks: nothing is made for so long after)
 constexpr auto     HoleEvery = 1000ms;                     // (after no room was found between the things in the card's blocks)
 constexpr uint64_t RoomStep = uint64_t {64} << 20u;        // (more than the room kept there must be in the small blocks to take of it: KeepRoom)
 constexpr auto     ReturnEvery = 1000ms;                    // (its own pools without a thing in them, near the line: a look)
@@ -328,22 +329,23 @@ void HiddenAhead::Main() {
 		if (!Quiet()) break;
 		TellMissed();
 		const auto now = Clock::now();
-		// (At the collector's critical level what nobody uses goes first; nothing is made for a while.)
-		const bool any = !m_runs.empty() || !m_textures.empty() || !m_waiting.empty() || !m_waiting_textures.empty();
+		const bool any = m_past || !m_runs.empty() || !m_textures.empty() || !m_waiting.empty() || !m_waiting_textures.empty();
 		if (any) Usage();
 		const uint64_t line     = any ? Line() : UINT64_MAX;
-		const bool     critical = m_usage >= line;
+		const bool     critical = any && m_usage >= line; // (without a figure of the card's it reads as past every line)
 		if (critical && m_graphics.HolesAlways()) {
 			// (What lies in a hole gives the card nothing back: it goes only for the room that is kept. More is made in holes, as long as that room
 			// stays: KYTY_HOLES_PAST; nothing without it, until the figure is under the line again.)
 			if (now >= m_next_give) m_next_give = now + GiveEvery, GiveBackOwn();
 		} else if (critical) {
-			ForgetAll();
-			m_next_look = now + 10s;
+			// (What nobody uses goes first, and nothing that takes the card's memory is made for a while.)
+			if (!std::exchange(m_past, true)) ForgetThings();
+			m_past_until = now + PastFor;
 		} else if (m_usage > line - std::min(line, ImagesGiven) && now >= m_next_give) {
 			m_next_give = now + GiveEvery;
 			GiveBack(m_usage + OwnLeft() - line, -std::numeric_limits<float>::infinity(), true);
 		}
+		if (m_past && (m_graphics.HolesAlways() || (!critical && now >= m_past_until))) m_past = false, m_lost = true, m_next_choice = {}; // (all chosen anew)
 		if (any) KeepRoom(now), LeaveMemory();
 		ReturnPools(now);
 		if (now >= m_next_look) {
@@ -449,8 +451,7 @@ void HiddenAhead::Choose(Clock::time_point now, bool sure) {
 	SectionLists::Choice choice;
 	for (const auto& [distance, entry]: order) {
 		SectionLists::Choose(entry->contents, view, choice);
-		AddRuns(*entry, choice.buffers);
-		AddTextures(*entry, choice.textures);
+		if (!m_past) AddRuns(*entry, choice.buffers), AddTextures(*entry, choice.textures);
 		AddNames(*entry, choice.sets);
 	}
 	Rank();
@@ -1070,6 +1071,15 @@ void HiddenAhead::Again() {
 }
 
 void HiddenAhead::ForgetAll() {
+	ForgetThings();
+	m_names_moved |= !m_entries.empty();
+	m_entries.clear();
+}
+
+// All buffers and textures let go. What is hidden stays known, and what its shaders need stays made: that takes next to nothing of the card.
+// (Forgotten too, an asking without names let all of that go ten seconds later, and the lists, read anew, had it made again: without end on a
+// card that stands past its line.)
+void HiddenAhead::ForgetThings() {
 	m_moved_room = 0;
 	for (const auto& [begin, run]: m_runs) {
 		run->keep.store(false, std::memory_order_relaxed);
@@ -1088,8 +1098,7 @@ void HiddenAhead::ForgetAll() {
 	m_there.clear();
 	m_went.clear();
 	m_covered.clear();
-	m_names_moved |= !m_entries.empty();
-	m_entries.clear();
+	for (auto& [object, entry]: m_entries) entry.asked.clear(), entry.asked_textures.clear(), entry.again.clear();
 }
 
 bool HiddenAhead::Pace() {
