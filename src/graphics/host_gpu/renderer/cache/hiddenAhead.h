@@ -222,6 +222,7 @@ private:
 		std::set<uint64_t>                asked_textures; // ... and the textures' objects
 		std::set<uint64_t>                again;          // those of them that couldn't be made, asked for again (AskAgain)
 		std::map<uint64_t, uint8_t>       asked_sets;     // ... and the technique sets, with their passes
+		uint32_t                          unread = 0;     // choices that met a shader of theirs which couldn't be read
 		std::vector<ShaderAhead::Name>    names;          // their shaders
 		float                             distance = 0.0f; // its nearest thing's, at the last choice
 	};

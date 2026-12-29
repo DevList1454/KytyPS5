@@ -206,7 +206,8 @@ public:
 	// every shown object's record, whose lines the game's threads write.
 	[[nodiscard]] bool Still(const World& world, const Marks& marks);
 	[[nodiscard]] bool ReadTexture(uint64_t object, Texture& texture);
-	// The programs a technique set has for these passes (Choice::Use). False: not of its class.
+	// The programs a technique set has for these passes (Choice::Use). False: not of its class, or some of them can't be read now (the others
+	// are there).
 	[[nodiscard]] bool ReadPrograms(uint64_t set, uint8_t passes, std::vector<Programs>& programs);
 
 	uint64_t reads = 0, bytes = 0; // (both of all calls)
@@ -230,7 +231,7 @@ private:
 		return count == 0 || Bytes(address, values.data(), count * sizeof(T));
 	}
 	bool        Is(uint64_t object, uint64_t vtable);
-	uint64_t    Code(uint64_t program); // where a program's code lies; 0: not one
+	bool        Code(uint64_t program, uint64_t& code); // where a program's code lies; 0: not one. False: it can't be read now
 	static bool ReadVector(const uint8_t* bytes, uint64_t step, uint64_t most, Vector& vector);
 	static Buffer DecodeBuffer(const uint8_t* bytes);
 	static bool   DecodeDescriptor(const uint32_t* words, Range& range);

@@ -620,14 +620,15 @@ void Choose(const Contents& contents, const View& view, Choice& choice) {
 	SortUnique(choice.textures);
 }
 
-uint64_t Reader::Code(uint64_t program) {
+bool Reader::Code(uint64_t program, uint64_t& code) {
 	uint64_t                  shader = 0;
 	std::array<uint8_t, 0x48> header {};
-	if (!Pointer(program) || !Value(program, shader) || !Pointer(shader) || !Bytes(shader, header.data(), header.size()) ||
-	    At<uint32_t>(header.data(), 0) != 0x34333231u)
-		return 0;
+	code = 0;
+	if (!Pointer(program)) return true;
+	if (!Value(program, shader) || (Pointer(shader) && !Bytes(shader, header.data(), header.size()))) return false;
 	const auto size = At<uint32_t>(header.data(), 0x44);
-	return size != 0 && size < (1u << 20u) ? At<uint64_t>(header.data(), 0x10) : 0;
+	if (At<uint32_t>(header.data(), 0) == 0x34333231u && size != 0 && size < (1u << 20u)) code = At<uint64_t>(header.data(), 0x10);
+	return true;
 }
 
 bool Reader::ReadPrograms(uint64_t set, uint8_t passes, std::vector<Programs>& programs) {
@@ -638,13 +639,16 @@ bool Reader::ReadPrograms(uint64_t set, uint8_t passes, std::vector<Programs>& p
 	if (!Pointer(set) || !Bytes(set, bytes.data(), bytes.size())) return false;
 	if (const auto vtable = At<uint64_t>(bytes.data(), 0); vtable != m_classes.set[0] && vtable != m_classes.set[1]) return false;
 	if (At<uint32_t>(bytes.data(), 0x3d0) == 0) return true;
+	bool all = true;
 	for (const auto& [pass, technique]: Techniques) {
 		if ((passes & pass) == 0) continue;
 		const auto vertex = At<uint64_t>(bytes.data(), 0x78 + 0x38 * technique), pixel = At<uint64_t>(bytes.data(), 0x98 + 0x38 * technique);
 		if (vertex == 0) continue;
-		if (const Programs found {Code(vertex), pixel != 0 ? Code(pixel) : 0}; found.vertex != 0) programs.push_back(found);
+		Programs found;
+		if (!Code(vertex, found.vertex) || (pixel != 0 && !Code(pixel, found.pixel))) all = false;
+		else if (found.vertex != 0) programs.push_back(found);
 	}
-	return true;
+	return all;
 }
 
 bool Reader::ReadTexture(uint64_t object, Texture& texture) {

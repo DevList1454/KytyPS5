@@ -67,6 +67,7 @@ constexpr auto     TurnTime  = 7us;   // (at rest: what a thread whose processor
 constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
 constexpr auto     UnreadFor = 500ms; // (a world's lists that can't be read: so long what was made for it stays)
 constexpr uint32_t PartlessLooks = 5; // (the same for a package's)
+constexpr uint32_t UnreadChoices = 8; // (and so many choices ask for shaders that can't be read)
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
 constexpr uint32_t PacePerFlip = 3;    // (protections)
@@ -761,26 +762,37 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 
 // The shaders of the technique sets, and of passes of them, not met before.
 void HiddenAhead::AddNames(Entry& entry, const std::vector<SectionLists::Choice::Use>& sets) {
-	auto&                               reader = *m_reader;
-	std::vector<SectionLists::Programs> programs;
-	for (const auto& [set, passes]: sets) {
-		auto&         asked = entry.asked_sets[set];
-		const uint8_t more  = passes & ~asked;
-		if (more != 0 && reader.ReadPrograms(set, more, programs)) asked |= more;
-	}
+	constexpr uint64_t                     Unread = ~uint64_t {0};
+	auto&                                  reader = *m_reader;
+	std::vector<SectionLists::Programs>    programs;
 	std::unordered_map<uint64_t, uint64_t> hashes; // (many sets share a program)
 	const auto                             hash = [&](uint64_t code) {
         const auto [known, first] = hashes.try_emplace(code, 0);
-        if (first && !ShaderHashAtNoFault(code, known->second)) known->second = 0;
+        if (first && !ShaderHashAtNoFault(code, known->second)) known->second = Unread;
         return known->second;
 	};
-	bool added = false;
-	for (const auto& [vertex, pixel]: programs) {
-		const ShaderAhead::Name name {hash(vertex), pixel != 0 ? hash(pixel) : 0};
-		if (name.vertex == 0 || (pixel != 0 && name.pixel == 0) || std::ranges::find(entry.names, name) != entry.names.end()) continue;
-		entry.names.push_back(name);
-		added = true;
+	bool added = false, unread = false;
+	for (const auto& [set, passes]: sets) {
+		auto&         asked = entry.asked_sets[set];
+		const uint8_t more  = passes & ~asked;
+		if (more == 0) continue;
+		programs.clear();
+		bool all = reader.ReadPrograms(set, more, programs);
+		for (const auto& [vertex, pixel]: programs) {
+			const ShaderAhead::Name name {hash(vertex), pixel != 0 ? hash(pixel) : 0};
+			if (name.vertex == Unread || name.pixel == Unread) {
+				all = false;
+				continue;
+			}
+			if (name.vertex == 0 || (pixel != 0 && name.pixel == 0) || std::ranges::find(entry.names, name) != entry.names.end()) continue;
+			entry.names.push_back(name);
+			added = true;
+		}
+		// (One whose shader couldn't be read just now is asked for again, by the next choices.)
+		if (all || entry.unread >= UnreadChoices) asked |= more;
+		else unread = true;
 	}
+	if (unread) entry.unread++, m_refused = true; // (one comes in five seconds at the latest)
 	if (added) m_next_asking = {}, m_names_moved = true;
 }
 
