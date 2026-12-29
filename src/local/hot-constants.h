@@ -41,8 +41,8 @@
 // - A ban's end: KYTY_HOT_BAN_FRAMES (live hot_ban_frames N, 1,024 with the weave, LiveSwitch::BaseValues; 0: none, a ban
 //   lasts until the page is forgotten). Once no pointer has begun within 64 KiB below the page for N frames (between 7/8
 //   N and N: a head's pages are looked at once in N/8 frames, Heads), it may be hot again by the streak's rule. It is
-//   asked only where a streak makes the page due (BanOver): a ban on a page that nothing rewrites costs nothing. A
-//   pointer that begins there later bans it again as the first one did: given back, its hole lifted before that
+//   asked where a streak makes the page due (BanOver), and of one region a flip (EndBans), so that those nothing rewrites give their
+//   region's place back. A pointer that begins there later bans it again as the first one did: given back, its hole lifted before that
 //   preparation's syncs and draw. A page a pointer read faulted on (Faults) is banned for good.
 //   The game moves its data between its 120 MiB blocks without a free: a block its pointers have left holds per-frame data
 //   next, which the rule takes as any other once the bans are over.
@@ -213,6 +213,7 @@ public:
 		LiveCounters::Add(LiveCounters::HotPages, m_hot);
 		for (auto& region: m_regions)
 			if (region->hot != 0 && region->next_lease <= tick) Lapse(*region, back);
+		if (m_ban_frames != 0 && !m_regions.empty()) EndBans(*m_regions[tick % m_regions.size()]);
 		if (tick % 256 != 0) return;
 		for (size_t i = 0; i < m_regions.size();) {
 			const auto& region = *m_regions[i];
@@ -517,6 +518,13 @@ private:
 		m_report.ended++;
 		LiveCounters::Add(LiveCounters::HotBansEnded);
 		return true;
+	}
+	// The bans of a region that are over ended, whether its pages are rewritten or not (one region a flip): with the last of them an idle region
+	// can go, and leaves its place to another.
+	void EndBans(Region& region) {
+		if (region.banned == 0) return;
+		for (auto& p: region.pages)
+			if (p.banned && BanOver(p, m_tick)) p.banned = false, region.banned--;
 	}
 	// Hot from now; skipped only once holed, at the next flip (Holes).
 	void MakeHot(Region& region, uint32_t index, bool bda_read) {
