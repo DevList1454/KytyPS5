@@ -281,8 +281,8 @@ void HiddenAhead::TellMissed() {
 				const auto& miss = missed[i];
 				size_t      why  = Unlisted;
 				if (const auto known = m_textures.find(miss.address); known != m_textures.end()) why = known->second->begun ? Comes : Waits;
-				else if (const auto went = m_went.find(miss.address); went != m_went.end()) why = Went + static_cast<size_t>(went->second);
 				else if (std::ranges::any_of(m_there, [&](const auto& item) { return item.second.begin == miss.address; })) why = Lately;
+				else if (const auto went = m_went.find(miss.address); went != m_went.end()) why = Went + static_cast<size_t>(went->second);
 				else if (std::ranges::any_of(m_later, [&](const auto& item) { return item.second.begin == miss.address; })) why = Refused;
 				counts[why].first++, counts[why].second += miss.size, bytes += miss.size;
 				if (i - first < 48) places += (i == first ? " 0x" : ",0x") + [&] { char text[24]; std::snprintf(text, sizeof(text), "%llx/%zu", u(miss.address), why); return std::string(text); }();
@@ -322,8 +322,8 @@ void HiddenAhead::Main() {
 			std::this_thread::sleep_for(LookEvery);
 			continue;
 		}
-		TellMissed();
 		if (!Quiet()) break;
+		TellMissed();
 		const auto now = Clock::now();
 		// (At the collector's critical level what nobody uses goes first; nothing is made for a while.)
 		const bool any = !m_runs.empty() || !m_textures.empty() || !m_waiting.empty() || !m_waiting_textures.empty();
@@ -711,6 +711,7 @@ void HiddenAhead::AddTextures(Entry& entry, const std::vector<uint64_t>& objects
 		texture->distance   = entry.distance;
 		texture->owners.push_back(entry.serial);
 		m_textures.emplace(begin, texture);
+		m_went.erase(begin);
 		m_waiting_textures.push_back(std::move(texture));
 	}
 }
@@ -1055,6 +1056,7 @@ void HiddenAhead::ForgetAll() {
 	m_later.clear();
 	m_missing.clear();
 	m_there.clear();
+	m_went.clear();
 	m_covered.clear();
 	m_names_moved |= !m_entries.empty();
 	m_entries.clear();

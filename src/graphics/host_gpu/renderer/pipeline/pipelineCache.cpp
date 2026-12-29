@@ -1230,8 +1230,9 @@ struct PipelineCache::ProgramCache {
 	mutable std::vector<ReadHere> read_here;
 	uint32_t                      read_here_told = 0;
 	[[gnu::noinline]] void        NoteReadHere(const SourceEntry& source, int64_t begin) const {
+		const auto looked = programs.find(lookup_key); // (0: read for a draw prepared before, not by a lookup)
 		if (read_here.size() < 256)
-			read_here.push_back({lookup_key.hash, source.plan_spilled.raw, static_cast<uint32_t>((ShaderAhead::NowNs() - begin) / 1000), source.plan_worlds});
+			read_here.push_back({looked != programs.end() && &looked->second == &source ? lookup_key.hash : 0, source.plan_spilled.raw, static_cast<uint32_t>((ShaderAhead::NowNs() - begin) / 1000), source.plan_worlds});
 	}
 	[[gnu::noinline]] void TellReadHere() {
 		uint64_t us = 0;
