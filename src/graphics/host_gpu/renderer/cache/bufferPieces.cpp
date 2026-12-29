@@ -246,6 +246,21 @@ uint64_t BufferCache::LetGoUntaken(GuestRange freed, const RangeSet& taken, uint
 	return gone;
 }
 
+// (SplitUnmappedBuffers': a call for a call, so that it keeps its shape.) The old buffer goes, and what of it is in none of its pieces counts as
+// never sent, as where a whole buffer goes with its memory (DeleteUnmappedBuffers). Mapped since, and the GPU thread not told yet, it isn't in
+// the table the pieces are cut by, though a draw that claimed past its own memory may have sent it already: the next buffer there would
+// find its pages clean, and never be given their bytes.
+void BufferCache::DeleteCutBuffer(BufferId id, const std::vector<std::pair<uint64_t, uint64_t>>& pieces) {
+	const auto [begin, end] = std::pair {m_slot_buffers[id].CpuAddress(), m_slot_buffers[id].End()};
+	auto       at           = begin;
+	for (size_t i = 0; i <= pieces.size(); ++i) {
+		const auto to = i < pieces.size() ? pieces[i].first : end;
+		if (at < to && !m_memory_tracker.IsRegionGpuModified(at, to - at)) m_memory_tracker.UntrackMemory(at, to - at);
+		if (i < pieces.size()) at = pieces[i].second;
+	}
+	DeleteBuffer(id);
+}
+
 void BufferCache::RemoveAreas(uint64_t vaddr, uint64_t size) {
 	for (auto it = m_areas.lower_bound(vaddr); it != m_areas.end() && it->first < vaddr + size;)
 		it = it->second <= vaddr + size ? m_areas.erase(it) : std::next(it);

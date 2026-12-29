@@ -2680,7 +2680,7 @@ uint64_t BufferCache::SplitUnmappedBuffers(uint64_t vaddr, uint64_t size, FreeBl
 		LiveCounters::Add(LiveCounters::UnmapSplitFreedBytes, stop - begin - kept);
 		cut += stop - begin - kept;
 		if (over_free_blocks && splits != nullptr) splits->cut += stop - begin - kept;
-		DeleteBuffer(id);
+		DeleteCutBuffer(id, pieces);
 		for (const auto piece: ids) Register(piece);
 	}
 	return cut;

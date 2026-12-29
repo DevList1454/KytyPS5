@@ -607,6 +607,7 @@ private:
 	void                    PieceGone(uint64_t vaddr, uint64_t size);
 	bool                    PlaceArea(uint64_t vaddr, uint64_t size); // one area from now on (true: a new one), or none (too small or large), whatever stood there
 	void                    RemoveAreas(uint64_t vaddr, uint64_t size); // those that lie in it whole
+	void                    DeleteCutBuffer(BufferId id, const std::vector<std::pair<uint64_t, uint64_t>>& pieces); // (its own are to be registered: SplitUnmappedBuffers)
 	// The older buffers left in an area just placed cut at its edges, and out of older pieces' memories; one of them.
 	void                    TakeGround(uint64_t vaddr, uint64_t size);
 	void                    CutBuffer(BufferId id, GuestRange area);
