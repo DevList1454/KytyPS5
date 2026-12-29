@@ -2059,7 +2059,10 @@ bool HiddenAhead::TakeOne() {
 		// there. One another buffer is over by now goes: nobody would ask for it.)
 		if (auto& buffers = m_resources.GetBufferCache(); m_buffers.Untouched(*offer.piece) && !buffers.AheadWaits(offer.piece->begin, offer.piece->end))
 			id = buffers.AheadTake(*this, offer.piece->begin, offer.piece->Size());
-	} else if (m_images.Untouched(*offer.piece)) {
+	} else if (const uint64_t whole = static_cast<const Texture&>(*offer.piece).Whole();
+	           m_images.Untouched(*offer.piece) &&
+	           (whole == 0 || LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(offer.piece->begin, whole))) {
+		// (Where the game maps beside it just now it stays in the table for its first use: nothing is waited for in a wait.)
 		auto&                  cache = m_resources.GetTextureCache();
 		const std::scoped_lock lock {cache.m_lock};
 		// (A lookup would have looked for these first.)
