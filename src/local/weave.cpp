@@ -486,7 +486,7 @@ uint32_t AutoWorkers(uint32_t cpus) {
 
 // The start gates, in ApplyStartGates' order (keep the two in step: Predicted reads the environment where the switches
 // are not read yet; ApplyStartGates reads them, says why it stands down and acts).
-bool Predicted() {
+static bool Predict() {
 	const auto value = [](const char* name, uint32_t fallback) -> uint64_t {
 		const char* text = std::getenv(name);
 		return text != nullptr && *text != '\0' ? std::strtoull(text, nullptr, 10) : fallback;
@@ -511,6 +511,12 @@ bool Predicted() {
 	       value("KYTY_TABLE_XPR", now(kyty_local_table_xpr_mode)) != 0 &&
 	       value("KYTY_NATIVE_XPR", now(kyty_local_native_xpr_mode)) != 0;
 #endif
+}
+
+// (The first answer, asked before the GPU thread starts, holds: on Linux the CPUs are fewer once that thread has a core of its own.)
+bool Predicted() {
+	static const bool first = Predict();
+	return first;
 }
 
 void ApplyStartGates() {
