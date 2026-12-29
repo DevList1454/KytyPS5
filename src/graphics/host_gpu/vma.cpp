@@ -624,6 +624,7 @@ static uint64_t Rest(uint64_t whole, uint64_t part) {
 VideoMemory ReadVideoMemory(const GraphicContext& graphics) {
 	VideoMemory video;
 	if (graphics.allocator == nullptr) return video;
+	const uint64_t spare = SpareBlock::Held(); // (KYTY_SPARE_BLOCK: blocks kept ready, which the allocator doesn't know of; before the figures)
 	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
 	vmaGetHeapBudgets(graphics.allocator, budgets);
 	const auto& memory = graphics.physical_device_memory_properties;
@@ -644,6 +645,7 @@ VideoMemory ReadVideoMemory(const GraphicContext& graphics) {
 	video.textures = TallyNow(OverlayTally::g_image_bytes);
 	video.buffers  = TallyNow(OverlayTally::g_buffer_bytes);
 	video.other    = Rest(allocated, video.textures + video.buffers);
+	blocks += spare;
 	video.reserved = Rest(blocks, allocated);
 	video.driver   = Rest(video.used, blocks);
 	// The images made outside video memory. Where Windows says how much of the PC's memory the GPU uses, only what of that
