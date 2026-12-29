@@ -2134,9 +2134,11 @@ BufferId BufferCache::NewBuffer(uint64_t vaddr, uint64_t size) {
 // mappings for some milliseconds: a no is asked again once that is over. What the caches would make in its stead reads that memory, and waits for
 // the same.)
 static bool ShownOnce(uint64_t address, uint64_t size) {
-	if (LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(address, size)) return true;
-	LibKernel::Memory::AwaitMappingChanges(address, size);
-	return LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(address, size);
+	for (int asked = 0; asked < 4; ++asked) { // (one mapping may follow the other)
+		if (LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(address, size)) return true;
+		LibKernel::Memory::AwaitMappingChanges(address, size);
+	}
+	return false;
 }
 
 // Whether a run made ahead can't be a buffer of this cache now, though none is over it.
