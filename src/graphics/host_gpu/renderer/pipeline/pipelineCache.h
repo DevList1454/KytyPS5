@@ -649,6 +649,7 @@ private:
 	bool                         m_scene_warmed_all = false;
 	std::unordered_set<uint32_t> m_scenes_warmed;
 	void                         WarmScene(uint32_t scene, uint64_t compute_video, bool in_memory);
+	void KeepScene(uint32_t scene); // (its recorded plans marked as its own, where no scene is warmed any more)
 	void                         SceneLoop(uint64_t compute_video);
 	// Pipelines made where first needed (CreateGraphicsPipeline, CreateComputePipeline), and the time it took.
 	uint64_t m_render_pipelines   = 0;

@@ -6834,6 +6834,23 @@ void PipelineCache::WarmScene(uint32_t scene, uint64_t compute_video, bool in_me
 	}
 }
 
+// (KYTY_WORLD_PLANS) Once every recorded pipeline was made for a scene not known yet, no later one is warmed. Its recorded plans are its own all the
+// same: they come back as the game loads it, and stay while it is played.
+void PipelineCache::KeepScene(uint32_t scene) {
+	if (!m_scene_warmed_all || !ProgramCache::WorldPlansOn() || ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4 ||
+	    scene == SceneTags::None || !SceneTags::Knows(scene) || !m_scenes_warmed.insert(scene).second)
+		return;
+	const auto                         only = SceneTags::Recipes(scene);
+	std::vector<std::vector<uint32_t>> records, recipes;
+	if (!LocalShaderWarmup::Cache::ReadInputs(m_warmup_path, records, recipes)) return;
+	auto& programs = *m_program_cache; // (the two are this thread's while no scene is warmed)
+	programs.warm_records.assign(records.begin(), records.end());
+	programs.warm_recipes = std::move(recipes);
+	programs.KeepScenePlans(scene, &only, m_mutex);
+	programs.warm_records = {};
+	programs.warm_recipes = {};
+}
+
 // The warmup thread after its start-up work: each scene the game loads gets its recorded pipelines (WarmScene; none
 // once every recorded one was made), and the scene tags are saved every SaveSeconds, until m_warmup_stop.
 void PipelineCache::SceneLoop(uint64_t compute_video) {
@@ -6856,6 +6873,7 @@ void PipelineCache::SceneLoop(uint64_t compute_video) {
 			}
 			const auto scene = SceneTags::Current();
 			if (!m_scene_warmed_all && !m_scenes_warmed.contains(scene)) WarmScene(scene, compute_video, false);
+			KeepScene(scene);
 		}
 	}
 }
