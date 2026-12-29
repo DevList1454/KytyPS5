@@ -270,8 +270,9 @@ void GpuResourceManager::MapOnGpuThread(uint64_t vaddr, uint64_t size) {
 }
 
 // batch_map_syncs (kernel/memory.cpp KernelBatchMap2): a guest batch's ranges mapped on the GPU thread in
-// one command (each as MapMemory does, in order), not a command a range.
-void GpuResourceManager::MapMemoryBatch(const std::vector<std::pair<uint64_t, uint64_t>>& ranges) {
+// one command (each as MapMemory does, in order), not a command a range. The first `laid` of them the batch has just laid,
+// the others it gives back (entries it never came to).
+void GpuResourceManager::MapMemoryBatch(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, size_t laid) {
 	if (ranges.empty()) return;
 	bool aliased = false;
 	std::vector<std::pair<uint64_t, uint64_t>> areas(ranges.size()); // (as MapMemory's)
@@ -279,13 +280,16 @@ void GpuResourceManager::MapMemoryBatch(const std::vector<std::pair<uint64_t, ui
 		aliased |= !LibKernel::Memory::IsUniqueGuestBackingRange(ranges[i].first, ranges[i].second);
 		(void)LibKernel::Memory::GuestArea(ranges[i].first, &areas[i].first, &areas[i].second);
 	}
-	const auto map = [this, &ranges, &areas, aliased] {
+	const auto map = [this, &ranges, &areas, aliased, laid] {
 		if (aliased) m_buffer_cache.DrainGuestReadback();
 		for (size_t i = 0; i < ranges.size(); ++i) {
 			// (Since the batch's unmap a draw that claims past its own memory may have sent a range through a buffer reaching
 			// over it, which a freed neighbour then cut to what the table knows, not this range yet: its pages counted as sent
-			// with no buffer there, and the next one would never be given their bytes. All of it is to be sent again.)
-			m_buffer_cache.InvalidateMemory(ranges[i].first, ranges[i].second);
+			// with no buffer there, and the next one would never be given their bytes. All of it is to be sent again.
+			// Has one claimed to write there since, its new buffer holds nobody's bytes in those pages: of a range just laid,
+			// which the game doesn't know of yet, what lies in memory counts, and nothing is read back over it.)
+			if (i < laid) m_buffer_cache.InvalidateMemoryForWrite(ranges[i].first, ranges[i].second);
+			else m_buffer_cache.InvalidateMemory(ranges[i].first, ranges[i].second);
 			m_buffer_cache.PieceMapped(ranges[i].first, ranges[i].second, areas[i].first, areas[i].second);
 			MapOnGpuThread(ranges[i].first, ranges[i].second);
 		}

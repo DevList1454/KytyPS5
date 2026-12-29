@@ -5213,10 +5213,11 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 		int ran = INT32_MAX; // (the entry the call stopped at: batch_map_syncs 2's UNMAP entries after it never ran)
 		~BatchScope() {
 			if (!t_batch_gpu.active) return;
+			const auto laid = t_batch_gpu.maps.size();
 			RollBackHoistedUnmaps(ran); // (their maps deferred with the others, below)
 			RollBackHoistedMaps(ran); // (as theirs)
 			t_batch_gpu.active = false;
-			if (!t_batch_gpu.maps.empty()) GetGpuResources().MapMemoryBatch(t_batch_gpu.maps);
+			if (!t_batch_gpu.maps.empty()) GetGpuResources().MapMemoryBatch(t_batch_gpu.maps, laid);
 			HoistWatch::End();
 			t_batch_gpu.hoisted.clear();
 			t_batch_gpu.maps.clear();

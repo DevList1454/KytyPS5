@@ -72,7 +72,7 @@ public:
 	// memory pool decommit), not a range about to receive a mapping.
 	void               UnmapMemory(uint64_t vaddr, uint64_t size, bool releasing = false);
 	// batch_map_syncs: a guest batch's ranges in one GPU-thread command each way (KernelBatchMap2).
-	void MapMemoryBatch(const std::vector<std::pair<uint64_t, uint64_t>>& ranges);
+	void MapMemoryBatch(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, size_t laid);
 	void UnmapMemoryBatch(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, bool releasing = false);
 	// The game freed the range and keeps it mapped (LibKernel::Memory::NoteGameFree): queued for the GPU thread, whose
 	// commands run before any later submission (and between the packets of the one under way), without waiting. The
