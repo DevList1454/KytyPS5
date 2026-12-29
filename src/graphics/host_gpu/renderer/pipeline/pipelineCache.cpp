@@ -1043,7 +1043,7 @@ struct PipelineCache::ProgramCache {
 	// 30,000 plans one in six.
 	// - Which world the game loads it says itself (SceneTags), seconds before its picture. Which plans belong to one: those a lookup used there in
 	//   this session, those its hidden scenery names (AskPlans), and those its recorded play names, where it was played before (KeepScenePlans).
-	//   What is looked up in the first OldWorldFlips still draws the world that was left: on screen for a second yet.
+	//   What is looked up in the first OldWorldTime still draws the world that was left: on screen for a second yet.
 	// - They are read by the compile workers, with those there already as many as WorldMost: the large ones first, then those used last.
 	// - Over the budget the others go before them, and those after a thirtieth of the time: the world just left makes room for the one that came.
 	//   Its own only over a quarter more than the budget: a large world's 3,000 are to stay where that is 2,400 (32 GB of RAM, 23 of them free at
@@ -1057,8 +1057,8 @@ struct PipelineCache::ProgramCache {
 	std::vector<uint32_t> worlds;         // (SceneTags' names, by their bit)
 	uint32_t              world_bit  = 0; // the one the game is in, or loads; 0: none, or the switch is off
 	uint32_t              mark_bit   = 0; // what a use marks now: world_bit, or 0 while the world before may still be drawn
-	uint32_t              world_from = 0; // (plan_clock as the game went there)
-	static constexpr uint32_t OldWorldFlips = 150;
+	std::chrono::steady_clock::time_point world_from {}; // (when the game went there)
+	static constexpr auto OldWorldTime = std::chrono::milliseconds(1250);
 	uint64_t              world_seen = 0; // (SceneTags::Generation then)
 	bool                  world_due  = false; // its plans are to be looked through: it is new, or its recorded ones were just marked
 	uint32_t WorldBit(uint32_t scene) {
@@ -1102,9 +1102,9 @@ struct PipelineCache::ProgramCache {
 		if (const auto generation = SceneTags::Generation(); generation != world_seen) {
 			world_seen = generation;
 			world_due  = true;
-			if (const auto bit = WorldBit(SceneTags::Current()); bit != world_bit) world_bit = bit, mark_bit = 0, world_from = plan_clock;
+			if (const auto bit = WorldBit(SceneTags::Current()); bit != world_bit) world_bit = bit, mark_bit = 0, world_from = std::chrono::steady_clock::now();
 		}
-		if (mark_bit != world_bit && plan_clock - world_from >= OldWorldFlips) mark_bit = world_bit;
+		if (mark_bit != world_bit && std::chrono::steady_clock::now() - world_from >= OldWorldTime) mark_bit = world_bit;
 		if (!std::exchange(world_due, false) || world_bit == 0 || !push_job || plans_out == 0) return;
 		size_t                    there = 0; // (or on their way)
 		std::vector<SourceEntry*> back;
