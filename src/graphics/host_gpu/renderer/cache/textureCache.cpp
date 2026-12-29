@@ -6714,8 +6714,48 @@ struct TextureCache::OldTextures {
 	}
 };
 
+// (An instrument: the log alone.) How many of the textures there as a load begins the level loaded uses too: those that are left 35 s later, when the
+// others have gone by their age. The same world's levels too, of which nothing goes before.
+struct TextureCache::TexturesThere { // (a named one: OldTextures)
+	TextureCache& cache;
+	bool          operator()(ImageId id) {
+		const auto* image = cache.m_slot_images.try_get(id);
+		if (image != nullptr && image->info.data.size <= GraphicContext::SmallThing && GuestTexture(*image))
+			cache.m_load_look.there.push_back({id, image->info.data.address, image->info.data.size});
+		return false;
+	}
+};
+
+void TextureCache::TellShared(uint64_t tick) {
+	using namespace std::chrono_literals;
+	constexpr auto Later = 35s;
+	const auto     now   = std::chrono::steady_clock::now();
+	auto&          look  = m_load_look;
+	if (const auto loads = SceneTags::Loads(); loads != look.loads) {
+		look.loads = loads, look.began = now, look.used = m_total_used_memory;
+		look.there.clear();
+		TexturesThere there {*this};
+		m_lru_cache.ForEachItemBelow(tick + 1, there);
+		return;
+	}
+	if (look.there.empty() || now - look.began < Later) return;
+	uint64_t bytes = 0, left = 0, left_bytes = 0;
+	for (const auto& one: look.there) {
+		const auto* image = m_slot_images.try_get(one.id);
+		bytes += one.size;
+		if (image != nullptr && image->registered && image->info.data.address == one.address) left++, left_bytes += one.size;
+	}
+	std::printf("Textures at a load of %s: %zu of 16 MiB and less there as it began, %" PRIu64 " MiB; 35 s later %" PRIu64 " of them still, %" PRIu64
+	            " MiB; video memory in use %" PRIu64 " MiB then, %" PRIu64 " now, unix_ms=%lld\n",
+	            SceneTags::Name(SceneTags::Current()).c_str(), look.there.size(), bytes >> 20u, left, left_bytes >> 20u, look.used >> 20u, m_total_used_memory >> 20u,
+	            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
+	std::fflush(stdout);
+	look.there.clear();
+}
+
 void TextureCache::RetireOldWorld(uint64_t tick) {
 	using namespace std::chrono_literals;
+	TellShared(tick);
 	constexpr uint64_t Settled = 8, LookEvery = 8;
 	constexpr auto     Unused = 500ms;
 	const auto         now    = std::chrono::steady_clock::now();

@@ -40,6 +40,7 @@ struct State {
 	bool                                                       dirty = false;
 	std::atomic<uint32_t>                                      current {None};
 	std::atomic<uint64_t>                                      generation {0};
+	std::atomic<uint64_t>                                      loads {0}; // (the same scene's again too)
 };
 inline State& Get() {
 	static State* const state = new State(); // (never destroyed: binding threads may outlive static destruction)
@@ -56,11 +57,14 @@ inline std::string Name(uint32_t scene) {
 
 inline uint32_t Current() { return Get().current.load(std::memory_order_acquire); }
 inline uint64_t Generation() { return Get().generation.load(std::memory_order_acquire); }
+inline uint64_t Loads() { return Get().loads.load(std::memory_order_acquire); }
 
 // Any thread: the game loads `scene`.
 inline void Enter(uint32_t scene) {
 	auto& s = Get();
-	if (scene == None || s.current.load(std::memory_order_acquire) == scene) return;
+	if (scene == None) return;
+	s.loads.fetch_add(1, std::memory_order_acq_rel);
+	if (s.current.load(std::memory_order_acquire) == scene) return;
 	{
 		std::lock_guard lock(s.mutex);
 		const auto now = std::chrono::steady_clock::now();
