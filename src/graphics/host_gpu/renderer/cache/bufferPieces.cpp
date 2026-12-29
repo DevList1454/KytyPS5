@@ -734,7 +734,8 @@ std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t 
 	if (size < (room.end - room.begin) / 8) return nullptr;
 	const auto bytes = room.end - room.begin + Past;
 	const auto start = std::chrono::steady_clock::now();
-	const auto takes = GraphicContext::VideoMemoryTaken(bytes); // (for 120 MiB a block of 256, or these alone where blocks are 64)
+	const bool alone = m_graphics.LargeAlone(bytes); // (KYTY_LARGE_ALONE)
+	const auto takes = alone ? bytes : GraphicContext::VideoMemoryTaken(bytes); // (for 120 MiB a block of 256, or these alone where blocks are 64)
 	// (KYTY_HOLES_FIRST: in room the card's blocks have it takes nothing of the card, however little that has left.)
 	auto memory = m_graphics.HolesFirst()
 	                  ? BufferMemory::Make(m_graphics, room.begin, AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress, bytes, /*in_hole=*/true)
@@ -745,7 +746,7 @@ std::shared_ptr<BufferMemory> BufferCache::PieceMemory(uint64_t begin, uint64_t 
 		    m_retire_pressure || (m_graphics.CanReportMemoryUsage() && (m_graphics.GetVideoMemoryRoom() < takes + Headroom ||
 		                                                                m_graphics.GetDeviceMemoryUsage() + takes > m_critical_gc_memory))
 		              ? nullptr
-		              : BufferMemory::Make(m_graphics, room.begin, AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress, bytes);
+		              : BufferMemory::Make(m_graphics, room.begin, AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress, bytes, /*in_hole=*/false, alone);
 	const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
 	if (memory == nullptr) {
 		LiveCounters::Add(LiveCounters::PieceRefused);

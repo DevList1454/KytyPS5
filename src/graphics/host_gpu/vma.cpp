@@ -273,7 +273,54 @@ void GraphicContext::MakeSmallPool() {
 	                                         : "textures of 16 MiB and less, buffers of 2, in blocks of 64 MiB");
 }
 
+// KYTY_LARGE_ALONE (large_alone, 1 with the weave, 0 without; `set` live; beside the pool above): near the caches' line a large thing without a hole gets
+// memory of its own.
+//
+// Why. One of the game's large areas (120 MiB mostly, KYTY_BUFFER_PIECES) that finds no hole of its size had a block of 256 fetched. As it goes, something
+// small beside it stays, and the block with it: at the end of a long session one held a single texture of 21 MiB (KytyPS5 v3 S440, S441). Memory of its own
+// goes back whole, and takes 3.3 ms of the GPU thread's where the block took 5.3.
+// - From 1.5 GiB under the line on; before that a block is as good, for there is room.
+// - Not while a spare block lies ready (KYTY_SPARE_BLOCK): that is taken without a wait, as before. So no frame takes longer than it did.
+// - Areas, and textures over 16 MiB (a world's arrays). Not other buffers: one made anew at each growth would go to the driver each time.
+static std::atomic<uint64_t> g_under_line {UINT64_MAX}; // (what is left under it, as of the last flip)
+// (KYTY_HIDDEN_AHEAD) What TagAheadImage marks an allocation with; whether the helper's thread is there to free what is handed over (FreeAheadImages).
+static int               g_ahead_image_tag = 0;
+static std::atomic<bool> g_ahead_frees {false};
+
+void GraphicContext::NoteFill(uint64_t used, uint64_t line) noexcept {
+	g_under_line.store(line - std::min(line, used), std::memory_order_relaxed);
+}
+
+bool GraphicContext::LargeAlone(uint64_t bytes) const {
+	static const auto& on = LiveSwitch::FindBase("large_alone");
+	return bytes > SmallThing && small_pool != nullptr && g_under_line.load(std::memory_order_relaxed) < NearLine &&
+	       on.load(std::memory_order_relaxed) != 0 && !SpareBlock::LargeReady();
+}
+
+bool GraphicContext::LargeHole(uint64_t bytes) const {
+	constexpr uint64_t Apart  = uint64_t {64} << 10u; // (an image's place: whole 64 KiB)
+	auto&              blocks = *allocator->m_pBlockVectors[small_pool_type];
+	const VmaMutexLockRead lock(blocks.GetMutex(), true);
+	for (size_t i = 0; i < blocks.GetBlockCount(); ++i) {
+		const auto& data = *blocks.GetBlock(i)->m_pMetadata;
+		if (data.GetSumFreeSize() < bytes) continue;
+		uint64_t above = data.GetSize(); // (the things from the last one down)
+		for (auto handle = data.GetAllocationListBegin(); handle != VK_NULL_HANDLE; handle = data.GetNextAllocation(handle)) {
+			const uint64_t at = data.GetAllocationOffset(handle), end = at + static_cast<VmaAllocation>(data.GetAllocationUserData(handle))->GetSize();
+			const uint64_t from = (end + Apart - 1) & ~(Apart - 1);
+			if (above >= from && above - from >= bytes) return true;
+			above = at;
+		}
+		if (above >= bytes) return true;
+	}
+	return false;
+}
+
 void GraphicContext::AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes) const {
+	if (bytes > SmallThing && LargeAlone(bytes) && !LargeHole(bytes)) { // (an image: a buffer so large doesn't come here)
+		info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+		if (g_ahead_frees.load(std::memory_order_relaxed)) info.pUserData = &g_ahead_image_tag; // (given back to the driver by the helper's thread, as its own)
+	}
 	if (small_pool == nullptr || bytes > SmallThing) return;
 	info.pool = small_pool;
 	// (A pool with a block size of its own takes a new block past the system's budget too, where the others go elsewhere: so near it only
@@ -973,8 +1020,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 	return true;
 }
 
-// (KYTY_HIDDEN_AHEAD) What TagAheadImage marks an allocation with, and those handed over.
-static int                                            g_ahead_image_tag = 0;
+// (KYTY_HIDDEN_AHEAD) Those handed over to the helper's thread.
 static std::mutex                                     g_ahead_images_mutex;
 static std::vector<std::pair<VkImage, VmaAllocation>> g_ahead_images;
 static std::atomic<bool>                              g_ahead_images_any {false};
@@ -1184,6 +1230,7 @@ extern volatile std::atomic<uint32_t> kyty_local_buffer_reclaim_mode; // (stream
 void GraphicContext::SetAheadBufferPool(VmaPool pool) {
 	const std::scoped_lock lock(g_ahead_pools_mutex);
 	ahead_buffer_pool = pool;
+	g_ahead_frees.store(true, std::memory_order_relaxed);
 }
 
 // The allocator keeps one empty block of a pool as long as there is the pool. What was made in them is freed by the helper's own thread (images:
