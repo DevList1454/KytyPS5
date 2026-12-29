@@ -199,7 +199,7 @@ private:
 	static constexpr uint64_t Granules = (uint64_t {1} << 40u) / GranuleSize;
 	using Map                          = std::map<uint64_t, std::shared_ptr<Piece>>; // by `begin`, none over another
 
-	static bool LockSoon(std::unique_lock<std::mutex>& lock);
+	bool LockSoon(std::unique_lock<std::mutex>& lock);
 	[[nodiscard]] std::unique_lock<std::mutex> Ask();
 	void                                       StandBack() const; // (the helper: until nobody waits for the lock, 200 us at the most)
 	Map::iterator FindHolding(uint64_t address, uint64_t size);

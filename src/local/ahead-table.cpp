@@ -100,19 +100,22 @@ bool Table::GiveUpOver(uint64_t address, uint64_t size, Why why) {
 }
 
 // (The helper holds the lock for a protection change, some 4 to 10 us for WatchBytes, at the priority of the game's threads. Past that it
-// isn't running: whoever asks for something made ahead does without.)
+// isn't running: whoever asks for something made ahead does without. Said to be asking meanwhile, as in Ask: between two parts of a large
+// thing let go the helper has the lock again at once.)
 bool Table::LockSoon(std::unique_lock<std::mutex>& lock) {
 	if (lock.try_lock()) return true;
+	m_asking.fetch_add(1, std::memory_order_acq_rel);
 	const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(30);
-	while (std::chrono::steady_clock::now() < until) {
+	while (!lock.owns_lock() && std::chrono::steady_clock::now() < until) {
 		for (int spin = 0; spin < 16; ++spin) {
 #if defined(_M_X64) || defined(__x86_64__)
 			_mm_pause();
 #endif
 		}
-		if (lock.try_lock()) return true;
+		(void)lock.try_lock();
 	}
-	return false;
+	m_asking.fetch_sub(1, std::memory_order_acq_rel);
+	return lock.owns_lock();
 }
 
 bool Table::Add(const std::shared_ptr<Piece>& piece) {
