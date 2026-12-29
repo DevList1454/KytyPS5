@@ -238,7 +238,8 @@ bool HiddenAhead::Backing::Read(uint64_t address, void* data, uint64_t size) {
 	if (++reads % 4 == 0) owner.Turn();
 	if (reads >= 256) { // (some 40 us of small ones)
 		reads = 0;
-		if (!owner.Quiet()) return false;
+		(void)owner.Quiet(); // (beside workers that never rest: these 40 us in five milliseconds)
+		if (owner.m_stop.load(std::memory_order_acquire)) return false;
 	}
 	return ReadLists(address, static_cast<uint8_t*>(data), size);
 }
@@ -259,16 +260,9 @@ static bool ReadBytes(uint64_t address, uint8_t* to, uint64_t size) {
 	return true;
 }
 
+// (Never without an end: with few workers they may hardly ever all be done at once, and only this thread gives back what the card needs, its own
+// things, those the texture cache handed it and its empty blocks.)
 bool HiddenAhead::Quiet() {
-	while (!m_stop.load(std::memory_order_acquire)) {
-		if (!Weave::WorkLeft()) return true;
-		std::this_thread::sleep_for(100us);
-	}
-	return false;
-}
-
-// (For what gives memory back: with few workers they may hardly ever all be done at once.)
-bool HiddenAhead::QuietSoon() {
 	for (const auto until = Clock::now() + BusyFor; !m_stop.load(std::memory_order_acquire) && Clock::now() < until;) {
 		if (!Weave::WorkLeft()) return true;
 		std::this_thread::sleep_for(100us);
@@ -352,8 +346,7 @@ void HiddenAhead::Main() {
 			std::this_thread::sleep_for(LookEvery);
 			continue;
 		}
-		// (While it holds things it waits for the workers for some milliseconds at a time: what the card needs back is given back however busy they are.)
-		const bool quiet = m_runs.empty() && m_textures.empty() && !m_buffers.AnyGone() && !m_images.AnyGone() ? Quiet() : QuietSoon();
+		const bool quiet = Quiet(); // (else nothing is read or made, and what the card needs is given back all the same)
 		if (m_stop.load(std::memory_order_acquire)) break;
 		TellMissed();
 		const auto now = Clock::now();
@@ -439,7 +432,8 @@ void HiddenAhead::Look(Clock::time_point now) {
 		if (entry.sure || now < entry.read + SureAfter) continue;
 		m_turns = false;
 		SectionLists::Contents contents;
-		if (!Quiet() || !reader.ReadContents(package.part, contents)) continue;
+		(void)Quiet();
+		if (m_stop.load(std::memory_order_acquire) || !reader.ReadContents(package.part, contents)) continue;
 		entry.sure = entry.read != Clock::time_point {} && contents == entry.contents;
 		entry.read = now;
 		if (!entry.sure) entry.contents = std::move(contents);
