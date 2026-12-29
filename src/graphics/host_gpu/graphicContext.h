@@ -293,8 +293,8 @@ struct GraphicContext {
 		uint64_t              bytes = 0;
 	};
 	[[nodiscard]] bool            FindSparseBlock(uint64_t most, const std::vector<VkDeviceMemory>& but, SparseBlock& found) const;
-	// A game buffer made in a hole of the small things' blocks, but not of that one. False: there is none.
-	[[nodiscard]] bool            CreateBufferElsewhere(uint64_t size, uint64_t address, VkDeviceMemory but, VkBuffer& buffer, VmaAllocation& memory) const;
+	// A game buffer made in a hole of the small things' blocks, but not of that block, nor of one that holds less than it did. False: there is none.
+	[[nodiscard]] bool            CreateBufferElsewhere(uint64_t size, uint64_t address, const SparseBlock& from, VkBuffer& buffer, VmaAllocation& memory) const;
 	// So many at the most of the dead textures that lie in it go: how many did. (Their vmaDestroyImage is the caller's time.)
 	uint32_t                      DropDeadTexturesIn(VkDeviceMemory memory, uint32_t most) const;
 	[[nodiscard]] VkDeviceMemory  MemoryOf(VmaAllocation allocation) const;

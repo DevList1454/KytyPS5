@@ -607,15 +607,15 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 // blocks for good. At the end of 23 minutes through six worlds 57 of them, 1.5 MiB, held 8 blocks of 64 MiB, one of 80 KiB two of the hidden
 // scenery helper's; so the card stood past its line, where the caches clear what is still wanted (KytyPS5 v3 S440, S441).
 // - Which: no living texture, nothing of the emulator's own, and no more than 4 MiB of buffers in it. The one with the least first.
-// - How: a new buffer in a hole of another block, never a new block; the bytes copied on the card; the old one out, the new one in, as Defragment
+// - How: a new buffer in a hole of another block that holds more, never a new block; the bytes copied on the card; the old one out, the new one in, as Defragment
 //   does on small cards. The dead textures, kept for reuse only, go. The allocator hands the block back as the last old one is freed, by the
 //   reclaimer's thread. (It keeps one empty block of a pool, as ever.)
-// - When: from 1 GiB under the line on. One look a second, four things a flip.
+// - When: from 1 GiB under the line on. One look a second, two things a flip: some 50 us each.
 // - Not a buffer a game thread waits for, one with room behind its end, or one made ahead that nobody has used: its block is left alone for a while.
-bool BufferCache::MoveSmallBuffer(uint64_t address, VkDeviceMemory from) {
+bool BufferCache::MoveSmallBuffer(uint64_t address, const GraphicContext::SparseBlock& from) {
 	const auto        id     = OwnerOf(address);
 	const auto* const source = id ? m_slot_buffers.try_get(id) : nullptr;
-	if (source == nullptr || source->is_deleted || source->CpuAddress() != address || m_graphics.MemoryOf(source->Allocation()) != from) return true; // (gone since)
+	if (source == nullptr || source->is_deleted || source->CpuAddress() != address || m_graphics.MemoryOf(source->Allocation()) != from.memory) return true; // (gone since)
 	const auto size = source->Size();
 	if (source->used_tick == 0 || source->Room() != 0 || source->past.load(std::memory_order_relaxed) != 0 || ReadbackOver(address, size)) return false;
 	VkBuffer      native = VK_NULL_HANDLE;
@@ -648,7 +648,7 @@ bool BufferCache::MoveSmallBuffer(uint64_t address, VkDeviceMemory from) {
 void BufferCache::EmptyBlocks() {
 	using namespace std::chrono_literals;
 	constexpr uint64_t Under = uint64_t {1024} << 20u, Holds = uint64_t {4} << 20u;
-	constexpr uint32_t AtOnce = 4;
+	constexpr uint32_t AtOnce = 2;
 	constexpr auto     Every = 1s, Freed = 5s, Later = 30s;
 	auto&              work  = m_emptied;
 	if (work.block.memory == VK_NULL_HANDLE) {
@@ -668,7 +668,7 @@ void BufferCache::EmptyBlocks() {
 	// (On the command buffer being recorded, outside a speculation: MoveSpilledBufferBack.)
 	if (!m_scheduler.Active() || m_scheduler.Current().IsInvalid() || Spec::Current() != nullptr) return;
 	for (uint32_t n = 0; n < AtOnce && work.at < work.block.buffers.size(); ++n) {
-		if (MoveSmallBuffer(work.block.buffers[work.at], work.block.memory)) {
+		if (MoveSmallBuffer(work.block.buffers[work.at], work.block)) {
 			work.at++;
 			continue;
 		}

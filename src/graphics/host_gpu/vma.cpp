@@ -1181,7 +1181,21 @@ bool GraphicContext::FindSparseBlock(uint64_t most, const std::vector<VkDeviceMe
 	return found.memory != VK_NULL_HANDLE;
 }
 
-bool GraphicContext::CreateBufferElsewhere(uint64_t size, uint64_t address, VkDeviceMemory but, VkBuffer& buffer, VmaAllocation& memory) const {
+// (What lies in the small things' block of that memory, but for `size` of it. The allocator takes the fullest block with room: one that holds nothing,
+// which it keeps, only where no other has any, and things moved there would be moved back a while later, and so on.)
+static uint64_t HeldBeside(VmaPool pool, VkDeviceMemory memory, uint64_t size) {
+	auto&                  blocks = pool->m_BlockVector;
+	const VmaMutexLockRead lock(blocks.GetMutex(), true);
+	for (size_t i = 0; i < blocks.GetBlockCount(); ++i) {
+		const auto* const block = blocks.GetBlock(i);
+		if (block->GetDeviceMemory() != memory) continue;
+		const uint64_t used = block->m_pMetadata->GetSize() - block->m_pMetadata->GetSumFreeSize();
+		return used - std::min(used, size);
+	}
+	return 0;
+}
+
+bool GraphicContext::CreateBufferElsewhere(uint64_t size, uint64_t address, const SparseBlock& from, VkBuffer& buffer, VmaAllocation& memory) const {
 	VkBufferCreateInfo info {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; // (as Buffer::Buffer makes a game buffer)
 	info.size  = size;
 	info.usage = static_cast<VkBufferUsageFlags>(AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress);
@@ -1196,8 +1210,8 @@ bool GraphicContext::CreateBufferElsewhere(uint64_t size, uint64_t address, VkDe
 	allocation.pUserData = BufferMark(address);
 	VmaAllocationInfo place {};
 	if (vmaCreateBuffer(allocator, &info, &allocation, &buffer, &memory, &place) != VK_SUCCESS) return false;
-	if (place.deviceMemory != but) return true;
-	vmaDestroyBuffer(allocator, buffer, memory); // (the fullest block with room is taken: no other has any)
+	if (place.deviceMemory != from.memory && HeldBeside(small_pool, place.deviceMemory, place.size) >= std::max<uint64_t>(from.bytes, 1)) return true;
+	vmaDestroyBuffer(allocator, buffer, memory);
 	return false;
 }
 

@@ -320,6 +320,7 @@ void HiddenAhead::Main() {
 			ForgetAll();
 			ForgetShaders();
 			LetGo(true);
+			ReturnPools(Clock::now());
 			std::this_thread::sleep_for(LookEvery);
 			continue;
 		}
