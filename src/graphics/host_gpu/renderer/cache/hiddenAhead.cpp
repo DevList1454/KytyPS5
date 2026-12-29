@@ -18,6 +18,7 @@
 #include "kernel/memory.h"
 
 #include "ahead-copy.h"
+#include "device-fault.h"
 #include "light-ahead.h"
 #include "live-control.h" // (the flips' times)
 #include "live-counters.h"
@@ -1754,17 +1755,20 @@ void HiddenAhead::StageTextures(Clock::time_point now) {
 	}
 }
 
+// (A lost device is told first, as whoever meets it does: the report says what the card was at.)
+static void Check(VkResult result, const char* what) {
+	if (result == VK_ERROR_DEVICE_LOST) DeviceFault::Report();
+	if (result != VK_SUCCESS) EXIT("hidden scenery ahead: %s failed: %d\n", what, static_cast<int>(result));
+}
+
 // The slices' copies recorded, submitted and waited for: the card has their bytes once it returns.
 void HiddenAhead::Submit() {
 	const auto& d     = Vk();
-	const auto  check = [](VkResult result, const char* what) {
-        if (result != VK_SUCCESS) EXIT("hidden scenery ahead: %s failed: %d\n", what, static_cast<int>(result));
-	};
 	m_staging->Flush(0, m_staging->Size());
-	check(d.vkResetCommandBuffer(m_command, 0), "reset its commands");
+	Check(d.vkResetCommandBuffer(m_command, 0), "reset its commands");
 	VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	check(d.vkBeginCommandBuffer(m_command, &begin), "begin its commands");
+	Check(d.vkBeginCommandBuffer(m_command, &begin), "begin its commands");
 	for (const auto& slice: m_slices) {
 		const VkBufferCopy copy {slice.staged, slice.offset, slice.size};
 		d.vkCmdCopyBuffer(m_command, m_staging->Handle(), slice.run->buffer, 1, &copy);
@@ -1781,11 +1785,8 @@ void HiddenAhead::Submit() {
 }
 
 void HiddenAhead::Finish() {
-	const auto& d     = Vk();
-	const auto  check = [](VkResult result, const char* what) {
-        if (result != VK_SUCCESS) EXIT("hidden scenery ahead: %s failed: %d\n", what, static_cast<int>(result));
-	};
-	check(d.vkEndCommandBuffer(m_command), "end its commands");
+	const auto& d = Vk();
+	Check(d.vkEndCommandBuffer(m_command), "end its commands");
 	const uint64_t                value = ++m_value;
 	VkTimelineSemaphoreSubmitInfo values {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
 	values.signalSemaphoreValueCount = 1;
@@ -1799,7 +1800,7 @@ void HiddenAhead::Finish() {
 	{
 		// (The queue is the readbacks' too: the thread that submits those may wait for this lock.)
 		Common::LockGuard                 lock(m_graphics.readback_queue_mutex);
-		check(d.vkQueueSubmit(m_graphics.readback_queue, 1, &submit, VK_NULL_HANDLE), "submit its copies");
+		Check(d.vkQueueSubmit(m_graphics.readback_queue, 1, &submit, VK_NULL_HANDLE), "submit its copies");
 	}
 	VkSemaphoreWaitInfo wait {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
 	wait.semaphoreCount = 1;
@@ -1808,7 +1809,7 @@ void HiddenAhead::Finish() {
 	for (;;) {
 		const auto result = d.vkWaitSemaphores(m_graphics.device, &wait, 5'000'000'000ull);
 		if (result == VK_SUCCESS) break;
-		if (result != VK_TIMEOUT) check(result, "wait for its copies");
+		if (result != VK_TIMEOUT) Check(result, "wait for its copies");
 		std::printf("STALL hidden scenery ahead: a copy of %zu pieces not done after 5 s\n", m_slices.size() + m_image_slices.size());
 		std::fflush(stdout);
 	}
@@ -1822,10 +1823,10 @@ void HiddenAhead::Verify() {
 	const auto& d = Vk();
 	if (m_back == nullptr)
 		m_back = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0, vk::BufferUsageFlagBits::eTransferDst, StagingBytes);
-	if (d.vkResetCommandBuffer(m_command, 0) != VK_SUCCESS) EXIT("hidden scenery ahead: reset its commands failed\n");
+	Check(d.vkResetCommandBuffer(m_command, 0), "reset its commands");
 	VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	if (d.vkBeginCommandBuffer(m_command, &begin) != VK_SUCCESS) EXIT("hidden scenery ahead: begin its commands failed\n");
+	Check(d.vkBeginCommandBuffer(m_command, &begin), "begin its commands");
 	for (const auto& slice: m_slices) {
 		const VkBufferCopy copy {slice.offset, slice.staged, slice.size};
 		d.vkCmdCopyBuffer(m_command, slice.run->buffer, m_back->Handle(), 1, &copy);
