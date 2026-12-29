@@ -286,16 +286,21 @@ struct GraphicContext {
 	// ... and a scratch buffer of the tiler's, kept for reuse when it isn't in use: this alone.
 	[[nodiscard]] static void*    ScratchMark() { return reinterpret_cast<void*>(uintptr_t {4}); }
 	// The blocks of the small things', and of the hidden scenery helper's buffers, in which nothing lies but game buffers, `most` bytes of them, and
-	// dead textures kept for reuse: the one with the least first. Then (KYTY_MOVE_TEXTURES) those with living textures or scratch buffers too,
-	// `most_with` bytes of all together. Not those of `but`. (None, too, if somebody has the blocks' lock for longer than a look.)
+	// dead textures kept for reuse: the one with the least first. Then (KYTY_MOVE_TEXTURES, `with`) those with living textures, scratch buffers or more
+	// buffers too, `most_with` bytes of all together. Not those of `but`. (None, too, if somebody has the blocks' lock for longer than a look.)
 	struct SparseBlock {
-		VkDeviceMemory                                  memory = VK_NULL_HANDLE;
-		std::vector<uint64_t>                           buffers;  // (their addresses)
-		std::vector<std::pair<uint64_t, VmaAllocation>> textures; // (the living ones': the address and the memory)
-		uint32_t                                        scratch = 0; // (the tiler's buffers)
-		uint64_t                                        bytes   = 0; // (what lies there, but for dead textures)
-		[[nodiscard]] bool                              With() const { return !textures.empty() || scratch != 0; }
-		[[nodiscard]] bool                              Empty() const { return buffers.empty() && !With(); }
+		struct Texture {
+			uint64_t      address = 0;
+			VmaAllocation memory  = nullptr; // (to be told apart by: the helper may have freed one meanwhile)
+			uint64_t      size = 0, alignment = 0;
+		};
+		VkDeviceMemory        memory = VK_NULL_HANDLE;
+		std::vector<uint64_t> buffers;         // (their addresses)
+		std::vector<Texture>  textures;        // (the living ones)
+		uint32_t              scratch = 0;     // (the tiler's buffers)
+		uint64_t              bytes   = 0;     // (what lies there, but for dead textures)
+		bool                  with    = false; // (more than a few buffers: by KYTY_MOVE_TEXTURES' rules)
+		[[nodiscard]] bool    Empty() const { return buffers.empty() && textures.empty() && scratch == 0; }
 	};
 	[[nodiscard]] std::vector<SparseBlock> SparseBlocks(uint64_t most, uint64_t most_with, const std::vector<VkDeviceMemory>& but) const;
 	// What lives in the small things' block of that memory now. Gone: there is no such block. Other: something of another kind lies there.

@@ -6699,7 +6699,7 @@ void TextureCache::RetireStaleImages(uint64_t tick) {
 		m_scene_generation = generation;
 		m_scene_tick       = tick;
 	}
-	m_scene_load = SceneTags::Loads();
+	if (std::exchange(m_scene_load, SceneTags::Loads()) != m_scene_load) m_load_began = std::chrono::steady_clock::now();
 	if (tick <= MinIdleTicks) return;
 	const uint64_t below = std::min(m_tick_clock.Before(tick, RetireTime), tick - MinIdleTicks);
 	if (below == 0) return;

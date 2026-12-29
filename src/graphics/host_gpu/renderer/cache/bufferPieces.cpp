@@ -685,8 +685,8 @@ bool BufferCache::MayEmpty(const GraphicContext::SparseBlock& block) {
 	for (const auto address: block.buffers)
 		if (const auto* const buffer = SmallBufferIn(address, block.memory); buffer != nullptr && !MayMove(*buffer, /*unused=*/true)) return false;
 	auto& images = m_resources->GetTextureCache();
-	for (const auto& [address, memory]: block.textures)
-		if (images.MayMove(address, memory) == TextureCache::Moves::Never) return false;
+	for (const auto& texture: block.textures)
+		if (images.MayMove(texture.address, texture.memory) == TextureCache::Moves::Never) return false;
 	return m_graphics.HolesFor(block);
 }
 
@@ -708,6 +708,7 @@ void BufferCache::EmptyWith() {
 		uint32_t moves  = 0;
 		auto&    images = m_resources->GetTextureCache();
 		if (here.scratch != 0) images.DropScratchIn(work.block.memory);
+		GraphicContext::SortBlocks(m_graphics.small_pool); // (this one last: it was full of dead textures perhaps)
 		for (const auto address: here.buffers) {
 			const auto* const buffer = SmallBufferIn(address, work.block.memory);
 			// (The helper's, or the old one of a moved buffer, until the card is done with it; or a game thread waits for bytes of it.)
@@ -717,7 +718,7 @@ void BufferCache::EmptyWith() {
 			bytes += size;
 			if (++moves == AtOnce) break;
 		}
-		for (const auto& [address, memory]: here.textures) {
+		for (const auto& [address, memory, size_there, alignment]: here.textures) {
 			if (fails || moves >= AtOnce || bytes >= Most) break;
 			const auto answer = images.MayMove(address, memory);
 			if (answer == TextureCache::Moves::Unknown) continue;
@@ -777,9 +778,9 @@ void BufferCache::EmptyBlocks() {
 		const bool         with  = moves.load(std::memory_order_relaxed) != 0 && images.UsedAtFlip() + UnderWith > images.ClearsFrom() && images.SinceLoad() > 8s;
 		uint32_t looked = 0;
 		for (auto& block: m_graphics.SparseBlocks(Holds, with ? HoldsWith : 0, but)) {
-			if (block.With()) {
+			if (block.with) {
 				if (!MayEmpty(block)) {
-					work.refused.emplace_back(block.memory, now + Soon); // (another at the next look)
+					work.refused.emplace_back(block.memory, now + Later); // (others at the next look, all of them before this one again)
 					if (++looked == 4) break;
 					continue;
 				}
@@ -799,6 +800,7 @@ void BufferCache::EmptyBlocks() {
 			work.block = std::move(block);
 			break;
 		}
+		LiveCounters::Add(LiveCounters::EmptiedLookNs, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - now).count()));
 		if (work.block.memory == VK_NULL_HANDLE) return;
 		work.at = 0, work.moved = work.dead = work.waits = work.textures = 0, work.alone = false;
 	}

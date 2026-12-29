@@ -1114,13 +1114,14 @@ static bool LooksLike(const VmaBlockMetadata& data, const std::vector<VmaAllocat
 		const auto  mark       = allocation != nullptr ? reinterpret_cast<uint64_t>(allocation->GetUserData()) : 0;
 		if ((mark & 1u) != 0) block.buffers.push_back(mark & ~uint64_t {1});
 		else if (std::ranges::binary_search(dead, allocation)) continue; // (a dead one keeps the mark it had)
-		else if ((mark & 2u) != 0) block.textures.emplace_back(mark & ~uint64_t {2}, allocation);
+		else if ((mark & 2u) != 0) block.textures.push_back({mark & ~uint64_t {2}, allocation, allocation->GetSize(), allocation->GetAlignment()});
 		else if (allocation != nullptr && allocation->GetUserData() == GraphicContext::ScratchMark()) block.scratch++;
 		else return false;
 		block.bytes += allocation->GetSize();
-		if (block.bytes > (block.With() ? most_with : std::max(most, most_with))) return false;
+		if (block.bytes > std::max(most, most_with)) return false;
 	}
-	return block.With() || block.bytes <= most;
+	block.with = !block.textures.empty() || block.scratch != 0 || block.bytes > most;
+	return !block.with || block.bytes <= most_with;
 }
 
 // The allocator offers the first of a pool's blocks with room, and lets only its last one go when that is empty. Both are right once the fullest come
@@ -1170,7 +1171,7 @@ std::vector<GraphicContext::SparseBlock> GraphicContext::SparseBlocks(uint64_t m
 		}
 		blocks.GetMutex().UnlockWrite();
 	}
-	std::ranges::stable_sort(found, {}, [](const SparseBlock& block) { return std::pair {block.With(), block.bytes}; });
+	std::ranges::stable_sort(found, {}, [](const SparseBlock& block) { return std::pair {block.with, block.bytes}; });
 	return found;
 }
 
@@ -1271,24 +1272,29 @@ void GraphicContext::SweepEmptyBlock(bool look) const {
 }
 
 bool GraphicContext::HolesFor(const SparseBlock& from) const {
+	constexpr size_t           Most = 64;
 	std::vector<VmaAllocation> places;
 	bool                       all = true;
-	for (const auto& [address, memory]: from.textures) {
+	for (const auto& texture: from.textures) {
 		VkMemoryRequirements needs {};
-		needs.size           = memory->GetSize();
-		needs.alignment      = memory->GetAlignment();
+		needs.size           = texture.size;
+		needs.alignment      = texture.alignment;
 		needs.memoryTypeBits = 1u << small_pool_type;
 		if (needs.size < uint64_t {1} << 20u) continue;
 		VmaAllocationCreateInfo info {};
 		AskHole(info, needs.size);
-		VmaAllocation     place = nullptr;
-		VmaAllocationInfo where {};
-		all = vmaAllocateMemory(allocator, &needs, &info, &place, &where) == VK_SUCCESS;
-		// (By CreateImageElsewhere's rule.)
-		if (all) places.push_back(place), all = where.deviceMemory != from.memory && HeldBeside(small_pool, where.deviceMemory, where.size) >= from.bytes;
+		// (By CreateImageElsewhere's rule. The dead textures are there still, so this very block may be offered first: held too, and the next asked for.)
+		for (bool elsewhere = false; all && !elsewhere;) {
+			VmaAllocation     place = nullptr;
+			VmaAllocationInfo where {};
+			all = places.size() < Most && vmaAllocateMemory(allocator, &needs, &info, &place, &where) == VK_SUCCESS;
+			if (!all) break;
+			places.push_back(place);
+			elsewhere = where.deviceMemory != from.memory && HeldBeside(small_pool, where.deviceMemory, where.size) >= from.bytes;
+		}
 		if (!all) break;
 	}
-	for (const auto place: places) vmaFreeMemory(allocator, place); // (none is the last thing in its block: it holds more than this one)
+	for (const auto place: places) ReclaimMemory(*this, place); // (whoever frees in the pool may pay for an empty block: not this thread)
 	return all;
 }
 

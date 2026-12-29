@@ -453,7 +453,7 @@ public:
 	[[nodiscard]] uint64_t MoveTexture(uint64_t address, VmaAllocation memory, const GraphicContext::SparseBlock& from);
 	void                   DropScratchIn(VkDeviceMemory memory) { m_tiler.DropScratchIn(memory); }
 	// How long ago the game began to load a level, by the last flip.
-	[[nodiscard]] std::chrono::steady_clock::duration SinceLoad() const { return std::chrono::steady_clock::now() - m_world_load.began; }
+	[[nodiscard]] std::chrono::steady_clock::duration SinceLoad() const { return std::chrono::steady_clock::now() - m_load_began; }
 	struct OldTextures;
 	void NoteTextureMade(const ImageDesc& desc);
 	void NoteLevelsTexture(uint64_t size) { // (one more is the cache's: as much of the level left may go)
@@ -852,6 +852,7 @@ private:
 	uint64_t         m_scene_generation       = 0; // RetireStaleImages: the world the game is in (SceneTags), entered
 	uint64_t         m_scene_tick             = 0; // at this tick
 	uint64_t         m_scene_load             = 0; // and the levels it has loaded, the same one again too
+	std::chrono::steady_clock::time_point m_load_began {}; // ... when the last of them began
 	// (What an image is marked with as it is registered: the world, and the load within it.)
 	[[nodiscard]] uint32_t WorldMark() const { return static_cast<uint32_t>(m_scene_generation << 16u | (m_scene_load & 0xffffu)); }
 	// RetireOldWorld's: the load of another world under way (`over`: none), when it began, the flip at which to look next; what it let go,
