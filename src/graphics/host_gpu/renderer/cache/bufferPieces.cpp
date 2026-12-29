@@ -488,7 +488,7 @@ uint64_t BufferCache::ProofEpoch(uint64_t vaddr, uint64_t size) const {
 }
 
 bool BufferCache::NotAtTurn(uint64_t vaddr, uint64_t size, uint64_t unregistered) {
-	return IsRegionCpuModified(vaddr, size) || (m_unregister_epoch != unregistered && Mode() != 0);
+	return IsRegionCpuModified(vaddr, size) || m_unregister_epoch != unregistered; // (whatever the switch says: set to 0 in play, a claim kept from before makes a buffer here)
 }
 
 void BufferCache::BehindMask() {
