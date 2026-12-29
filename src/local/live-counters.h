@@ -726,6 +726,10 @@ enum Id : uint32_t {
 	SharedPageJoined,    // of shared_page_reads: no GPU write in flight on the page, another thread's request waiting over it
 	SharedPageNarrowed,  // reads of the game's own bytes that left the snapshot window's later pages out (value 2: that would)
 	HotBansEnded,        // KYTY_HOT_BAN_FRAMES: hot constants' banned pages made hot by their streak, their ban over
+	OldWorldTextures,    // KYTY_OLD_WORLD_FIRST: textures of the world the game left, let go as it loads the next
+	OldWorldBytes,       // ... their bytes
+	OldWorldAgain,       // ... of them made again within a minute of that load: both worlds needed them
+	OldWorldAgainBytes,  // ... their bytes
 	Count
 };
 
@@ -766,7 +770,8 @@ inline constexpr const char* Names[Count] = {
     "weave_hole_tables", "weave_hole_set", "weave_hole_buffer", "weave_hole_ring_room", "weave_hole_memory", "weave_hole_other",
     "weave_asks_declined", "weave_parcels_empty", "weave_parcels_distrusted", "weave_parcels_behind",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
-    "shared_page_joined", "shared_page_narrowed", "hot_bans_ended"};
+    "shared_page_joined", "shared_page_narrowed", "hot_bans_ended",
+    "old_world_textures", "old_world_bytes", "old_world_again", "old_world_again_bytes"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked

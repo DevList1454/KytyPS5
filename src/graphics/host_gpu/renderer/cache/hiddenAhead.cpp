@@ -1815,6 +1815,7 @@ bool HiddenAhead::SameTexture(const ImageInfo& a, const ImageInfo& b) {
 
 // (FindImage's, in place of InsertImage: a call for a call, so that FindImage keeps its shape. m_lock is held.)
 ImageId TextureCache::MakeImage(const ImageDesc& desc, bool may_fail) {
+	NoteTextureMade(desc); // (KYTY_OLD_WORLD_FIRST; a call, so that this keeps its shape)
 	if (auto* ahead = HiddenAhead::Active(); ahead != nullptr && desc.type == BindingType::Texture) [[unlikely]] {
 		if (const auto id = AheadTake(*ahead, desc.info)) return id;
 		LiveCounters::Add(LiveCounters::HiddenAheadImageMissed);

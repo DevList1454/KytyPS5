@@ -440,6 +440,9 @@ public:
 	void LogPcMemory(uint64_t tick);
 	// The images no draw or dispatch used for a while go (RunGarbageCollector, once a flip).
 	void RetireStaleImages(uint64_t tick);
+	void RetireOldWorld(uint64_t tick); // (KYTY_OLD_WORLD_FIRST)
+	struct OldTextures;
+	void NoteTextureMade(const ImageDesc& desc);
 	// The latest tick of a GPU-written image's download that will write guest memory overlapping
 	// the range once the GPU completes it (on the priority thread); 0 when none is pending.
 	[[nodiscard]] uint64_t PendingDownloadTick(uint64_t address, uint64_t size);
@@ -821,6 +824,16 @@ private:
 	TickClock        m_tick_clock;                 // the collectors count ages in time
 	uint64_t         m_scene_generation       = 0; // RetireStaleImages: the world the game is in (SceneTags), entered
 	uint64_t         m_scene_tick             = 0; // at this tick
+	// RetireOldWorld's: the load of another world under way (`over`: none), when it began, the flip at which to look next; what it let go,
+	// by address, with its size, until a while after; and where textures lie that both worlds were seen to need.
+	struct WorldLoad {
+		uint64_t                               world = 0, next = 0;
+		std::chrono::steady_clock::time_point  began {};
+		bool                                   over = true;
+		std::unordered_map<uint64_t, uint64_t> gone;
+		std::unordered_set<uint64_t>           shared;
+	};
+	WorldLoad        m_world_load;
 	std::atomic<uint64_t> m_frame {0};
 	struct PendingDownload {
 		uint64_t address = 0, size = 0, tick = 0;

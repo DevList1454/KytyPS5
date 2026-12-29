@@ -249,6 +249,9 @@ struct GraphicContext {
 	static constexpr uint64_t     SmallBlock = uint64_t {64} << 20u, SmallThing = uint64_t {16} << 20u;
 	uint64_t                      small_buffer    = uint64_t {2} << 20u; // the largest buffer that goes there (MakeSmallPool)
 	VmaPool                       small_pool      = nullptr;
+	// So near the line where the caches clear the card counts as filling: a world left goes at once (TextureCache::RetireOldWorld), and
+	// the closer it comes the more room hidden scenery leaves for what is drawn (HiddenAhead::RoomKept).
+	static constexpr uint64_t     NearLine = uint64_t {1536} << 20u;
 	uint32_t                      small_pool_type = UINT32_MAX; // its memory type: video memory
 	// An allocation of so many bytes, a buffer of usages AllFlags has or a sampled colour image, asks for a place there, if there is such
 	// a pool and it is small. LeaveSmallPool: it got none there, and asks as if there were no such pool (false: it hadn't asked there).

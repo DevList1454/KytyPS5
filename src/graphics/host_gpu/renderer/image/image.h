@@ -475,6 +475,7 @@ public:
 	mutable std::atomic<uint32_t> state_busy {0};
 	// RegisterImage calls on this object: a proof names one registration.
 	uint32_t         registrations      = 0;
+	uint32_t         world              = 0; // the world it was registered in, by the count of those entered (TextureCache::RetireOldWorld)
 	// TextureCache::ViewLevelBytes's last answer: the view's levels (base | count << 8; UINT32_MAX: none yet) and their
 	// bytes [level_begin, level_end) (level_end 0: the view needs the whole image).
 	mutable uint32_t level_view         = UINT32_MAX;
