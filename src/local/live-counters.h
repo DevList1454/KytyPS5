@@ -730,6 +730,7 @@ enum Id : uint32_t {
 	OldWorldBytes,       // ... their bytes
 	OldWorldAgain,       // ... of them made again within a minute of that load: both worlds needed them
 	OldWorldAgainBytes,  // ... their bytes
+	PairsBack,           // KYTY_KEEP_PAIRS: images of a surface used in two formats, kept over more than a flip and taken back
 	Count
 };
 
@@ -771,7 +772,8 @@ inline constexpr const char* Names[Count] = {
     "weave_asks_declined", "weave_parcels_empty", "weave_parcels_distrusted", "weave_parcels_behind",
     "shared_page_reads", "shared_page_again", "shared_page_compared", "shared_page_unsettled", "shared_page_mismatch",
     "shared_page_joined", "shared_page_narrowed", "hot_bans_ended",
-    "old_world_textures", "old_world_bytes", "old_world_again", "old_world_again_bytes"};
+    "old_world_textures", "old_world_bytes", "old_world_again", "old_world_again_bytes",
+    "pairs_back"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked

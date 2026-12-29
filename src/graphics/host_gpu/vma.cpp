@@ -672,6 +672,13 @@ struct PooledImage {
 std::mutex               g_image_pool_mutex;
 std::vector<PooledImage> g_image_pool;
 uint64_t                 g_image_pool_bytes = 0;
+std::atomic<uint64_t>    g_pairs_held {0}; // (HoldPairs)
+std::atomic<uint32_t>    g_image_pool_trims {0};
+
+// (What of the pool's limit is left to it. Read under its mutex or not: the holder changes it once a flip.)
+uint64_t ImagePoolRoom() {
+	return g_image_pool_limit - std::min(g_image_pool_limit, g_pairs_held.load(std::memory_order_relaxed));
+}
 
 std::array<uint32_t, 10> ImagePoolKey(const vk::ImageCreateInfo& info) {
 	return {static_cast<uint32_t>(static_cast<VkImageCreateFlags>(info.flags)), static_cast<uint32_t>(info.imageType),
@@ -709,7 +716,18 @@ static void DestroyImagePool(VmaAllocator allocator) {
 	g_image_pool_bytes = 0;
 }
 
+uint32_t GraphicContext::ImagePoolTrims() noexcept {
+	return g_image_pool_trims.load(std::memory_order_relaxed);
+}
+uint64_t GraphicContext::ImagePoolLimit() noexcept {
+	return g_image_pool_limit;
+}
+void GraphicContext::HoldPairs(uint64_t bytes) noexcept {
+	g_pairs_held.store(bytes, std::memory_order_relaxed);
+}
+
 void GraphicContext::TrimImagePool() {
+	g_image_pool_trims.fetch_add(1, std::memory_order_relaxed);
 	if (allocator != nullptr) DestroyImagePool(allocator);
 	FreeAheadImages();
 }
@@ -1027,7 +1045,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 		std::scoped_lock lock(g_image_pool_mutex);
 		g_image_pool.push_back({ImagePoolKey(image), image.image, image.allocation, allocation_info.size});
 		g_image_pool_bytes += allocation_info.size;
-		while (g_image_pool_bytes > g_image_pool_limit && !g_image_pool.empty()) {
+		while (g_image_pool_bytes > ImagePoolRoom() && !g_image_pool.empty()) {
 			auto& oldest = g_image_pool.front();
 			FreePooledImage(allocator, oldest.image, oldest.allocation);
 			g_image_pool_bytes -= oldest.bytes;

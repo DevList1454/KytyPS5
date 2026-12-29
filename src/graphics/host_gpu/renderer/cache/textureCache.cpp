@@ -698,6 +698,7 @@ size_t TextureCache::ReclaimImageMemory(uint64_t bytes, bool all) {
 		return false;
 	});
 	std::erase_if(victims, [&](ImageId id) { return !DetachImage(id); });
+	TakePairs(victims); // (KYTY_KEEP_PAIRS)
 	size_t   held       = 0;
 	uint64_t held_bytes = 0;
 	if (!victims.empty()) {
@@ -1888,7 +1889,7 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 	}
 	info.htile_clear_mask = 0;
 	auto replacement_id   = TakeParkedImage(info);
-	if (!replacement_id) replacement_id = InsertImage(info);
+	if (!replacement_id) replacement_id = MakePairImage(info);
 	auto& replacement = m_slot_images[replacement_id];
 	replacement.usage         = cached.usage;
 	if (cached.binding.is_bound || cached.binding.is_target) {
@@ -1936,12 +1937,75 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 		cached.track_addr     = 0;
 		cached.track_addr_end = 0;
 	}
-	ParkImage(cached_id);
+	ParkImage(cached_id, replacement_id);
 	return replacement_id;
 }
 
-// (FreeImage's, but parked: TakeParkedImage takes it back for its description; the collector retires it a flip on.)
-void TextureCache::ParkImage(ImageId id) {
+// KYTY_KEEP_PAIRS (keep_pairs, 1 with the weave, 0 without; `set` live): two images of one surface, which the game writes as colour and reads
+// as depth in turn, stay both.
+//
+// Why. A card's driver has no image that is both, so each turn copies one into the other. Of a surface taken so every frame the one not in
+// use waits here for a flip and is taken back. But the depth of the light probes (384x384, 360 layers, 135 MiB) turns only when they are lit
+// anew, each time scenery appears: by then its second image had gone to the image pool, among the textures nobody uses any more, which push it
+// out after 5 to 20 s in play. So the driver was asked for 135 MiB again, 3 to 5 ms of the GPU thread's in the very frame that shows something
+// new, and given them back later, 1.6 ms. While a level loads they turn every few flips: then two of them lay on the card, the one let go
+// still with the GPU (KytyPS5 v3 S438, S439).
+// - Kept is one that was let go here before and asked for again in the same shape: a surface that turned once and never again keeps nothing.
+// - As long as the other one stands. If that goes, with its memory or for another image there, this one goes as before.
+// - Its bytes come out of what the image pool may hold (HoldPairs), half of that at the most: it lay there after each turn anyway.
+// - Not while video memory has run out, nor for some seconds after.
+// Taken back, it is what an image made anew is (Image::PrepareReuse): all of its bytes are copied into it.
+ImageId TextureCache::MakePairImage(const ImageInfo& info) {
+	if (const auto pair = m_pairs.find({info.data.address, info.pixel_format}); pair != m_pairs.end() && pair->second.shape == ShapeOf(info))
+		pair->second.back = true;
+	return InsertImage(info);
+}
+
+bool TextureCache::KeepsPair(uint64_t address, const ParkedImage& parked, uint64_t tick) {
+	static const auto& on    = LiveSwitch::FindBase("keep_pairs");
+	const auto* const  image = m_slot_images.try_get(parked.id);
+	const auto* const  other = m_slot_images.try_get(parked.other);
+	if (on.load(std::memory_order_relaxed) == 0) {
+		m_pairs.clear();
+		return false;
+	}
+	if (image == nullptr || other == nullptr || !other->registered || !(other->info.data == image->info.data)) return false;
+	const auto shape = ShapeOf(image->info);
+	const auto key   = std::pair {address, shape.format};
+	if (m_pairs.size() >= 256 && !m_pairs.contains(key)) m_pairs.clear(); // (a handful in play)
+	auto& pair = m_pairs[key];
+	if (!(pair.shape == shape)) pair = {shape};
+	if (const auto trims = m_graphics.ImagePoolTrims(); std::exchange(m_pool_trims, trims) != trims) m_pairs_off = tick;
+	const uint64_t bytes = image->AccountedSize();
+	const bool     room  = (m_pairs_off == 0 || m_pairs_off <= m_tick_clock.Before(tick, StaleTime)) && m_pair_bytes + bytes <= m_graphics.ImagePoolLimit() / 2;
+	if (!pair.back || !room) return false;
+	m_pair_bytes += bytes;
+	return true;
+}
+
+// (The collector, of one not taken back since the flip before: the game left that use of the memory, or comes back to it.)
+bool TextureCache::LetParkedGo(uint64_t address, const ParkedImage& parked, uint64_t tick) {
+	if (parked.tick + 1 >= tick || KeepsPair(address, parked, tick)) return false;
+	RetireImage(parked.id);
+	return true;
+}
+
+void TextureCache::TakePairs(std::vector<ImageId>& into) {
+	for (auto at = m_parked.begin(); at != m_parked.end();) {
+		if (at->second.tick + 2 >= m_gc_tick) { // (parked in this flip or the one before: as without this)
+			++at;
+			continue;
+		}
+		into.push_back(at->second.id);
+		at = m_parked.erase(at);
+	}
+	m_pairs_off  = m_gc_tick;
+	m_pair_bytes = 0;
+	m_graphics.HoldPairs(0);
+}
+
+// (FreeImage's, but parked: TakeParkedImage takes it back for its description; the collector retires it a flip on, or keeps it: KeepsPair.)
+void TextureCache::ParkImage(ImageId id, ImageId other) {
 	auto& image = m_slot_images[id];
 	if (image.IsGpuModified()) {
 		image.ClearGpuModified();
@@ -1950,7 +2014,7 @@ void TextureCache::ParkImage(ImageId id) {
 	if (!DetachImage(id)) return;
 	auto& parked = m_parked[address];
 	if (parked.id) RetireImage(parked.id);
-	parked = {id, m_gc_tick};
+	parked = {id, m_gc_tick, other};
 }
 
 // An image a depth overlap parked at `info`'s memory made for the same Vulkan image (all of its description but the
@@ -1967,6 +2031,7 @@ ImageId TextureCache::TakeParkedImage(const ImageInfo& info) {
 	    held.bgra16 != info.bgra16 || held.mip_layout != info.mip_layout || info.data.Empty())
 		return {};
 	const auto id = parked->second.id;
+	LiveCounters::Add(LiveCounters::PairsBack, static_cast<uint64_t>(parked->second.tick + 2 < m_gc_tick)); // (one kept)
 	m_parked.erase(parked);
 	image->PrepareReuse(info);
 	RegisterImage(id);
@@ -6704,12 +6769,10 @@ void TextureCache::RunGarbageCollector() {
 	std::scoped_lock lock {m_lock};
 	const uint64_t   tick = m_gc_tick++;
 	m_tick_clock.Begin(tick);
-	// Parked images not taken back since the flip before: the game left that use of the memory.
-	std::erase_if(m_parked, [&](const auto& item) {
-		if (item.second.tick + 1 >= tick) return false;
-		RetireImage(item.second.id);
-		return true;
-	});
+	// Parked images not taken back since the flip before.
+	m_pair_bytes = 0;
+	std::erase_if(m_parked, [&](const auto& item) { return LetParkedGo(item.first, item.second, tick); });
+	m_graphics.HoldPairs(m_pair_bytes);
 	KeepFlatVolumes();
 	RetireStaleImages(tick);
 	RetireOldWorld(tick);

@@ -535,8 +535,14 @@ private:
 	struct ParkedImage {
 		ImageId  id;
 		uint64_t tick = 0;
+		ImageId  other {}; // (a depth overlap's: the image in its place)
 	};
 	std::unordered_map<uint64_t, ParkedImage> m_parked;
+	[[nodiscard]] bool LetParkedGo(uint64_t address, const ParkedImage& parked, uint64_t tick);
+	// (KYTY_KEEP_PAIRS)
+	[[nodiscard]] bool    KeepsPair(uint64_t address, const ParkedImage& parked, uint64_t tick);
+	[[nodiscard]] ImageId MakePairImage(const ImageInfo& info);
+	void                  TakePairs(std::vector<ImageId>& into); // (video memory ran out: those kept, out of here)
 	// Views of one allocation in shapes neither holds (a texture pool sampled as 256 layers of 11 levels and as 1649
 	// layers of one: another layer pitch), both only sampled: images of their own side by side (GuestTexture), where an
 	// image for one freed the other's (a draw sampling both re-uploaded GBs per pass, 10-11). Their count: a write
@@ -565,7 +571,7 @@ private:
 	void                        KeepFlatVolumes();
 	[[nodiscard]] OverlapResult OverlapOf(const ImageInfo& requested, BindingType binding, ImageId cached_id, ImageId merged_id);
 	[[nodiscard]] OverlapResult BesideFlatVolume(const ImageInfo& requested, BindingType binding, ImageId cached_id, ImageId merged_id);
-	void                      ParkImage(ImageId id);
+	void                      ParkImage(ImageId id, ImageId other = {});
 	[[nodiscard]] ImageId     TakeParkedImage(const ImageInfo& info);
 	void                      FreeImage(ImageId id, const char* site = "");
 	void                      TouchImage(Image& image);
@@ -843,6 +849,15 @@ private:
 		std::unordered_map<uint64_t, TextureShape> gone, shared;
 	};
 	WorldLoad        m_world_load;
+	// KYTY_KEEP_PAIRS: the shape in which one was let go at an address while the other stood there, by that and its format, and whether it was
+	// asked for so again.
+	struct PairShape {
+		TextureShape shape;
+		bool         back = false;
+	};
+	std::map<std::pair<uint64_t, vk::Format>, PairShape> m_pairs;
+	uint64_t         m_pair_bytes = 0, m_pairs_off = 0; // those held as of this flip; the flip video memory ran out at last
+	uint32_t         m_pool_trims = 0;
 	std::atomic<uint64_t> m_frame {0};
 	struct PendingDownload {
 		uint64_t address = 0, size = 0, tick = 0;

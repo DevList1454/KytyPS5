@@ -225,6 +225,11 @@ struct GraphicContext {
 	void                   DeleteImage(VulkanImage& image);
 	// Frees the images kept for reuse (KYTY_IMAGE_POOL): video memory ran out.
 	void                   TrimImagePool();
+	// How often that was done; what the pool holds at the most, and so many bytes of that taken by images the texture cache keeps itself
+	// (KYTY_KEEP_PAIRS).
+	[[nodiscard]] static uint32_t ImagePoolTrims() noexcept;
+	[[nodiscard]] static uint64_t ImagePoolLimit() noexcept;
+	static void                   HoldPairs(uint64_t bytes) noexcept;
 	void                   ReportMemoryFallback(const char* what, uint64_t bytes) const;
 	// Out of memory past every fallback (issue #228: VMA's answer is OUT_OF_DEVICE_MEMORY whatever refused it): the
 	// driver's own answer to the same size in video and in system memory, VMA's memory objects against the GPU's limit
