@@ -370,7 +370,8 @@ void HiddenAhead::Main() {
 		if (m_past && (m_graphics.HolesAlways() || (!critical && now >= m_past_until))) m_past = false, m_lost = true, m_next_choice = {}; // (all chosen anew)
 		if (any) KeepRoom(now), LeaveMemory();
 		ReturnPools(now);
-		if (quiet && now >= m_next_look) {
+		const bool look = quiet && now >= m_next_look;
+		if (look) {
 			Look(now);
 			m_next_look = now + LookEvery;
 			LiveCounters::Add(LiveCounters::HiddenAheadReadUs, Us(Clock::now() - now));
@@ -378,7 +379,7 @@ void HiddenAhead::Main() {
 		// (Past the line things may stay: what is let go goes fast, not what is still filled.)
 		m_urgent = (critical && !m_graphics.HolesAlways()) || ((critical || m_urgent) && (m_buffers.AnyGone() || m_images.AnyGone()));
 		LetGo(false);
-		if (!quiet) continue;
+		if (!quiet || (look && Weave::WorkLeft())) continue; // (a look is read to its end beside them, but nothing made)
 		if (!Make(Clock::now()) && !Shaders(Clock::now())) {
 			if (Mode() == 3) Again();
 			Report(now);
