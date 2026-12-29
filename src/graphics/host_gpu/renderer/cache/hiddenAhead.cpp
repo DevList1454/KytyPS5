@@ -216,10 +216,15 @@ void HiddenAhead::Unwatch(uint64_t address, uint64_t size) {
 // view, each comes into it once more: 400 MiB of a hall's walk. A page the GPU wrote can't be read there (asked
 // first, or the copy would stop at each), nor can one whose mapping goes meanwhile: the copy stops, and the backing answers, or says
 // no. Bytes that change under the copy are the watch's to tell, as they were.
+// (Linux) By the table of mappings first, as the lists: nothing held. A reader's slot, which the other way takes for each piece, is waited
+// for by whoever maps memory or takes it away, and through him by every protection change: put aside in the middle of a piece, this thread
+// held them all up. A write through the second view is told once its bytes are there, so a copy that met it half done has its page marked.
 static bool ReadGame(uint64_t address, uint8_t* to, uint64_t size) {
 #if defined(_WIN32)
 	if (address >> 40u == 0 && !LibKernel::Memory::ReadFaults(address, size) &&
 	    Common::GuardedCopy(to, reinterpret_cast<const void*>(address), size) == 0) return true;
+#else
+	if (LibKernel::Memory::TryReadBackingUnheld(address, to, size)) return true;
 #endif
 	return LibKernel::Memory::TryReadBackingToHost(address, to, size);
 }
