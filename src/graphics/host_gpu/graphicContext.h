@@ -247,6 +247,7 @@ struct GraphicContext {
 	// KYTY_SMALL_BLOCKS (MakeSmallPool, vma.cpp): video memory's small things in blocks of 64 MiB of their own, on cards whose blocks
 	// are larger. Null: where VMA puts them.
 	static constexpr uint64_t     SmallBlock = uint64_t {64} << 20u, SmallThing = uint64_t {16} << 20u;
+	uint64_t                      small_buffer    = uint64_t {2} << 20u; // the largest buffer that goes there (MakeSmallPool)
 	VmaPool                       small_pool      = nullptr;
 	uint32_t                      small_pool_type = UINT32_MAX; // its memory type: video memory
 	// An allocation of so many bytes, a buffer of usages AllFlags has or a sampled colour image, asks for a place there, if there is such

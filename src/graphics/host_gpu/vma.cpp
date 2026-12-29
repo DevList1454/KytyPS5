@@ -231,6 +231,9 @@ static void DestroyImagePool(VmaAllocator allocator);
 // - What goes in: things of 16 MiB and less, some 99 in 100: the game's buffers, the tiler's scratch buffers, and images that shaders
 //   only sample. A block of 64 MiB is empty sooner, and what is larger no longer has them between itself and the next: it fits again
 //   where another large one was. What the GPU draws into stays where it was: few come and go.
+// - Of the buffers those of 2 MiB and less alone. A texture there is of 5.4 MiB at most but for one in a hundred, and so is the room one
+//   leaves: a buffer of 13 MiB fitted into 14 of 104 blocks that had 2.4 GB of room between them, and a block was fetched for it (v3
+//   S435, S436). There were 70 of those, 424 MiB, beside 2,300 smaller ones. KYTY_SMALL_BLOCKS=2: up to 16 MiB, as the textures.
 // - Not where blocks are 64 MiB already (a card under 13 GiB), nor on one short of video memory, whose buffers have a pool of their own.
 // - A block of 64 MiB is fetched from AMD's Windows driver in 2.3 ms, one of 256 in 6.0. How many there are costs a submission nothing
 //   there (16 to 128 of them, S434).
@@ -262,9 +265,11 @@ void GraphicContext::MakeSmallPool() {
 		if (vmaCreatePool(allocator, &pool, &small_pool) != VK_SUCCESS) small_pool = nullptr;
 	}
 	if (small_pool != nullptr) small_pool_type = of_buffers, SpareBlock::SmallPoolThere();
+	if (LiveSwitch::AtStart("small_blocks") == 2) small_buffer = SmallThing;
 	std::printf("Small blocks: %s (KYTY_SMALL_BLOCKS=0 turns them off)\n",
-	            small_pool != nullptr ? "things of video memory of 16 MiB and less in blocks of 64 MiB"
-	                                  : "no pool, this driver wants buffers and textures in different memory");
+	            small_pool == nullptr        ? "no pool, this driver wants buffers and textures in different memory"
+	            : small_buffer == SmallThing ? "things of video memory of 16 MiB and less in blocks of 64 MiB"
+	                                         : "textures of 16 MiB and less, buffers of 2, in blocks of 64 MiB");
 }
 
 void GraphicContext::AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes) const {
@@ -280,11 +285,11 @@ void GraphicContext::AskSmallPool(VmaAllocationCreateInfo& info, uint64_t bytes)
 
 void GraphicContext::AskGamePool(VmaAllocationCreateInfo& info, uint64_t bytes) const {
 	info.pool = game_buffer_pool;
-	if (game_buffer_pool == nullptr) AskSmallPool(info, bytes);
+	if (game_buffer_pool == nullptr && bytes <= small_buffer) AskSmallPool(info, bytes);
 }
 
 VkResult GraphicContext::CreateSmallBuffer(const VkBufferCreateInfo& create, VmaAllocationCreateInfo& info, VkBuffer& buffer, VmaAllocation& memory) const {
-	AskSmallPool(info, create.size);
+	if (create.size <= small_buffer) AskSmallPool(info, create.size);
 	const auto result = vmaCreateBuffer(allocator, &create, &info, &buffer, &memory, nullptr);
 	return result != VK_SUCCESS && LeaveSmallPool(info) ? vmaCreateBuffer(allocator, &create, &info, &buffer, &memory, nullptr) : result;
 }
