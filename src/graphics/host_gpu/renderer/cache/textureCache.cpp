@@ -6751,13 +6751,14 @@ struct TextureCache::OldTextures {
 	size_t                  count = 0;
 	uint64_t                bytes = 0;
 	bool                    operator()(ImageId id) {
-		const auto* image = cache.m_slot_images.try_get(id);
-		auto&       load  = cache.m_world_load;
+		auto* image = cache.m_slot_images.try_get(id);
+		auto& load  = cache.m_world_load;
 		if (image == nullptr || image->info.data.size > GraphicContext::SmallThing || !GuestTexture(*image)) return false;
 		const uint32_t mark = cache.WorldMark();
 		if (load.same ? image->world == mark || image->world >> 16u != mark >> 16u : (image->world >> 16u) + 1 != mark >> 16u) return false;
 		if (const auto shared = load.shared.find(image->info.data.address); shared != load.shared.end() && shared->second.shape == ShapeOf(image->info)) {
-			shared->second.load = load.load;
+			shared->second.met = load.looked;
+			image->world       = mark; // (as if made here: the load that leaves this world meets it again)
 			return false;
 		}
 		ids[count++] = id;
@@ -6766,12 +6767,15 @@ struct TextureCache::OldTextures {
 	}
 };
 
-// What two worlds or levels were seen to need, and no load has met since the last SharedLoads of them: the game has put something else there, or
-// needs it no more. (Kept for good, the list filled in an hour of travelling, and nothing new was learned.)
+// What two worlds or levels were seen to need, and none of the last SharedLoads loads that looked has met: the game has put something else there, or
+// needs it no more. (Kept for good, the list filled in an hour of travelling, and nothing new was learned. A load far from the line looks for
+// nothing.)
 void TextureCache::ForgetShared() {
 	constexpr uint64_t SharedLoads = 12;
 	auto&              load        = m_world_load;
-	for (auto at = load.shared.begin(); at != load.shared.end();) at = at->second.load + SharedLoads < load.load ? load.shared.erase(at) : std::next(at);
+	load.looks = true;
+	load.looked++;
+	for (auto at = load.shared.begin(); at != load.shared.end();) at = at->second.met + SharedLoads < load.looked ? load.shared.erase(at) : std::next(at);
 }
 
 void TextureCache::RetireOldWorld(uint64_t tick) {
@@ -6792,8 +6796,8 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 		load.began = now;
 		load.next  = tick;
 		load.over  = false;
+		load.looks = false;
 		load.gone.clear();
-		ForgetShared();
 	}
 	if (load.over) {
 		if (!load.gone.empty() && now - load.began > 60s) load.gone.clear();
@@ -6806,6 +6810,7 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 	if (tick < load.next || tick <= Settled || (load.same && load.let >= load.made)) return;
 	const uint64_t line = ClearsFrom();
 	if (m_total_used_memory <= line - std::min(line, GraphicContext::NearLine)) return;
+	if (!load.looks) ForgetShared();
 	OldTextures old {*this};
 	m_lru_cache.ForEachItemBelow(std::min(m_tick_clock.Before(tick, Unused), tick - Settled), old);
 	load.next = old.count != 0 ? tick : tick + LookEvery;
@@ -6826,7 +6831,7 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 	if (gone == m_world_load.gone.end() || gone->second != ShapeOf(desc.info)) return;
 	LiveCounters::Add(LiveCounters::OldWorldAgain);
 	LiveCounters::Add(LiveCounters::OldWorldAgainBytes, gone->second.size);
-	if (m_world_load.shared.size() < 4096) m_world_load.shared.insert_or_assign(gone->first, WorldLoad::Shared {gone->second, m_world_load.load});
+	if (m_world_load.shared.size() < 4096) m_world_load.shared.insert_or_assign(gone->first, WorldLoad::Shared {gone->second, m_world_load.looked});
 	m_world_load.gone.erase(gone);
 }
 

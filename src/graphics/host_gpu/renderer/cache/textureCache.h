@@ -877,9 +877,11 @@ private:
 		std::unordered_map<uint64_t, TextureShape> gone;
 		struct Shared {
 			TextureShape shape;
-			uint64_t     load = 0; // the last one that met it here
+			uint64_t     met = 0; // the last load that did, by their count (looked)
 		};
 		std::unordered_map<uint64_t, Shared>       shared;
+		bool                                       looks  = false; // this load has looked for what may go
+		uint64_t                                   looked = 0;     // ... and how many have
 	};
 	WorldLoad        m_world_load;
 	// KYTY_KEEP_PAIRS: the shape in which one was let go at an address while the other stood there, by that and its format, and whether it was
