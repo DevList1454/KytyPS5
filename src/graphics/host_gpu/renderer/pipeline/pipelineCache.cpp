@@ -1014,7 +1014,7 @@ struct PipelineCache::ProgramCache {
 	}
 	// (KYTY_PLAN_PRELOAD_USE) A lookup uses or makes the source's plan now.
 	void NoteLookup(SourceEntry& source) const {
-		source.plan_worlds |= world_bit; // (KYTY_WORLD_PLANS)
+		source.plan_worlds |= mark_bit; // (KYTY_WORLD_PLANS)
 		source.plan_lookup = plan_clock;
 		source.plan_looked = true;
 	}
@@ -1043,6 +1043,7 @@ struct PipelineCache::ProgramCache {
 	// 30,000 plans one in six.
 	// - Which world the game loads it says itself (SceneTags), seconds before its picture. Which plans belong to one: those a lookup used there in
 	//   this session, those its hidden scenery names (AskPlans), and those its recorded play names, where it was played before (KeepScenePlans).
+	//   What is looked up in the first OldWorldFlips still draws the world that was left: on screen for a second yet.
 	// - They are read by the compile workers, with those there already as many as WorldMost: the large ones first, then those used last.
 	// - Over the budget the others go before them, and those after a thirtieth of the time: the world just left makes room for the one that came.
 	//   Its own only over a quarter more than the budget: a large world's 3,000 are to stay where that is 2,400 (32 GB of RAM, 23 of them free at
@@ -1055,6 +1056,9 @@ struct PipelineCache::ProgramCache {
 	}
 	std::vector<uint32_t> worlds;         // (SceneTags' names, by their bit)
 	uint32_t              world_bit  = 0; // the one the game is in, or loads; 0: none, or the switch is off
+	uint32_t              mark_bit   = 0; // what a use marks now: world_bit, or 0 while the world before may still be drawn
+	uint32_t              world_from = 0; // (plan_clock as the game went there)
+	static constexpr uint32_t OldWorldFlips = 150;
 	uint64_t              world_seen = 0; // (SceneTags::Generation then)
 	bool                  world_due  = false; // its plans are to be looked through: it is new, or its recorded ones were just marked
 	uint32_t WorldBit(uint32_t scene) {
@@ -1092,14 +1096,15 @@ struct PipelineCache::ProgramCache {
 	};
 	[[gnu::noinline]] void FollowWorld() {
 		if (!WorldPlansOn()) {
-			world_bit = 0, world_seen = 0;
+			world_bit = mark_bit = 0, world_seen = 0;
 			return;
 		}
 		if (const auto generation = SceneTags::Generation(); generation != world_seen) {
 			world_seen = generation;
-			world_bit  = WorldBit(SceneTags::Current());
 			world_due  = true;
+			if (const auto bit = WorldBit(SceneTags::Current()); bit != world_bit) world_bit = bit, mark_bit = 0, world_from = plan_clock;
 		}
+		if (mark_bit != world_bit && plan_clock - world_from >= OldWorldFlips) mark_bit = world_bit;
 		if (!std::exchange(world_due, false) || world_bit == 0 || !push_job || plans_out == 0) return;
 		size_t                    there = 0; // (or on their way)
 		std::vector<SourceEntry*> back;
@@ -1111,7 +1116,7 @@ struct PipelineCache::ProgramCache {
 		const size_t most = WorldMost(), named = there + back.size();
 		std::ranges::sort(back, SoonerBack {});
 		back.resize(std::min(back.size(), most - std::min(most, there)));
-		constexpr size_t PlansPerJob = 4;
+		constexpr size_t PlansPerJob = 16; // (some 3 ms of a worker's)
 		for (size_t first = 0; first < back.size(); first += PlansPerJob) {
 			ReadPlans job {plan_loads, {}, programs_erased};
 			for (size_t i = first; i < std::min(back.size(), first + PlansPerJob); ++i) {
@@ -3488,7 +3493,7 @@ struct PipelineCache::ProgramCache {
 		for (auto it = first; it != last; ++it) {
 			auto& source      = *it->second;
 			source.plan_named = true;
-			source.plan_worlds |= world_bit; // (KYTY_WORLD_PLANS)
+			source.plan_worlds |= mark_bit; // (KYTY_WORLD_PLANS)
 			if (source.plan_job != nullptr) {
 				sources_ahead[&source] = asking;
 				continue;
