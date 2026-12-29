@@ -76,6 +76,13 @@ void Stop() {
 	std::fflush(stdout);
 }
 
+void End() {
+	if (g_one) Large::Leave();
+	if (g_two) Small::Leave();
+	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	while (((g_one && !Large::Left()) || (g_two && !Small::Left())) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
 // (The small one is told what the large one holds as in use: so both together stay as far under the line as each asks for. Told so of each
 // other, both let go of all they hold.)
 void AtFlip(uint64_t used, uint64_t line) noexcept {

@@ -42,7 +42,8 @@ struct Call {
 	Call() { g_begun.fetch_add(1, std::memory_order_release); }
 	~Call();
 };
-std::atomic<bool>                g_over {false};  // (Stop has begun: nothing is kept any more)
+std::atomic<bool>                g_over {false};  // (Stop or End has begun: nothing is kept any more)
+std::atomic<bool>                g_left {false};  // (the thread is through)
 // The blocks of such a kind the allocator has, by handle, with their type; and those it gave back that are kept, the last one first out.
 struct Stock {
 	std::mutex                                   mutex; // (held for a look or a move, no call under it)
@@ -373,7 +374,7 @@ void FetchAhead() {
 	Line("Spare block: %llu MiB %s in %.1f ms, unix_ms=%lld\n", static_cast<unsigned long long>(g_block >> 20u), result < 0 ? "refused by the driver" : "taken ahead", Ms(took), UnixMs());
 }
 
-void Main() {
+void Work() {
 	LocalPlatform::SetThreadName("Kyty.Spare");
 	std::unique_lock lock(g_mutex);
 	while (!g_stop) {
@@ -421,6 +422,11 @@ void Main() {
 	}
 }
 
+void Main() {
+	Work();
+	g_left.store(true, std::memory_order_release);
+}
+
 } // namespace
 
 PFN_vkAllocateMemory Start(const Driver& driver, const VkPhysicalDeviceMemoryProperties& types, uint64_t block, void (*refresh)()) {
@@ -432,6 +438,7 @@ PFN_vkAllocateMemory Start(const Driver& driver, const VkPhysicalDeviceMemoryPro
 	g_on      = &LiveSwitch::FindBase("spare_block");
 	g_stop    = false;
 	g_over    = false;
+	g_left    = false;
 	g_thread  = new std::thread(Main);
 	std::printf("Spare block: on, %llu MiB kept ready once the GPU thread's own fetch took 1 ms or longer, and up to %u of those the allocator gives back (KYTY_SPARE_BLOCK=0: off)\n",
 	            static_cast<unsigned long long>(block >> 20u), Limit());
@@ -443,14 +450,20 @@ PFN_vkFreeMemory FreeCall() noexcept {
 	return Free;
 }
 
-void Stop() {
-	if (g_thread == nullptr) return;
+// The thread told to end, and whether it has.
+void Leave() {
 	g_over = true;
 	{
 		const std::scoped_lock lock(g_mutex);
 		g_stop = true;
 	}
 	g_wake.notify_all();
+}
+bool Left() { return g_left.load(std::memory_order_acquire); }
+
+void Stop() {
+	if (g_thread == nullptr) return;
+	Leave();
 	g_thread->join();
 	delete std::exchange(g_thread, nullptr);
 	(void)GiveBack("the emulator ends");

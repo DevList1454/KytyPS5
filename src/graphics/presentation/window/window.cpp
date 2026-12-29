@@ -1146,6 +1146,7 @@ void WindowRun() {
 	}
 #endif
 	g_window->render_context->GetPipelineCache().StopWarmup();
+	g_window->render_context->GetGpuResources().EndHelpers();
 	g_window->render_context->GetPipelineCache().ReportSession();
 	g_window->render_context->GetPipelineCache().Save();
 }

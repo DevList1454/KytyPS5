@@ -23,6 +23,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "kernel/memory.h"
 #include "loader/demonsSoulsPageFree.h"
+#include "spare-block.h"
 #include "speculation-state.h"
 #include "fresh-memory.h"
 #include "texture-offload.h"
@@ -64,6 +65,11 @@ GpuResourceManager::GpuResourceManager(GraphicContext& graphics, CommandSchedule
 
 GpuResourceManager::~GpuResourceManager() {
 	m_hidden_ahead.Stop();
+}
+
+void GpuResourceManager::EndHelpers() {
+	m_hidden_ahead.End();
+	SpareBlock::End();
 }
 
 void GpuResourceManager::BeginAliasWrite() noexcept {

@@ -152,6 +152,9 @@ public:
 	void Start();
 	// The helper joined and all it made let go, before the caches and the page manager go.
 	void Stop();
+	// The process is to end without that (the window's close): the helper leaves the driver and does nothing more. All stays as it is, for the
+	// other threads still run.
+	void End();
 	// The cache its shaders' names go to, which outlives this one's helper.
 	void UsePipelines(PipelineCache& pipelines) { m_pipelines.store(&pipelines, std::memory_order_release); }
 
@@ -347,7 +350,7 @@ private:
 	static inline std::atomic<HiddenAhead*> s_active {nullptr};
 	std::atomic<int64_t>*                   m_switch = nullptr;
 	std::atomic<PipelineCache*>             m_pipelines {nullptr};
-	std::atomic<bool>                       m_stop {false};
+	std::atomic<bool>                       m_stop {false}, m_over {false}, m_ended {false}; // (over: End; ended: the thread is through)
 	std::thread                             m_thread;
 
 	std::mutex            m_offers_mutex; // (held for a push, a pop)

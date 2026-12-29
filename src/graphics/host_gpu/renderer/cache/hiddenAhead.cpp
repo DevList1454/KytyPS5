@@ -157,9 +157,17 @@ void HiddenAhead::Start() {
 	m_thread = std::thread(&HiddenAhead::Main, this);
 }
 
+// (Waited for a second at the most: a card that hangs keeps the helper at its copy, and the emulator is to end all the same.)
+void HiddenAhead::End() {
+	m_over.store(true, std::memory_order_release);
+	m_stop.store(true, std::memory_order_release);
+	for (int look = 0; look < 1000 && m_thread.joinable() && !m_ended.load(std::memory_order_acquire); ++look) std::this_thread::sleep_for(1ms);
+}
+
 void HiddenAhead::Stop() {
 	m_stop.store(true, std::memory_order_release);
 	if (m_thread.joinable()) m_thread.join();
+	if (m_over.load(std::memory_order_acquire)) ForgetAll(), LetGo(true);
 	s_active.store(nullptr, std::memory_order_release);
 	const auto& d = Vk();
 	m_offers.clear();
@@ -385,8 +393,8 @@ void HiddenAhead::Main() {
 			std::this_thread::sleep_for(std::clamp<Clock::duration>(next - Clock::now(), 1ms, LookEvery));
 		}
 	}
-	ForgetAll();
-	LetGo(true);
+	if (!m_over.load(std::memory_order_acquire)) ForgetAll(), LetGo(true);
+	m_ended.store(true, std::memory_order_release);
 }
 
 // The packages' states, and the lists of those hidden; each second what of them would be seen from here.

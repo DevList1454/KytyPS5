@@ -47,6 +47,9 @@ void SmallPoolThere() noexcept;
 #endif
 // Before the allocator goes: the thread ended, the spare given back.
 void Stop();
+// The process is to end without that: its threads leave the driver, waited for a second at the most. The allocator may go on asking: it
+// gets memory from the driver from then on.
+void End();
 // The GPU thread, each flip: the video memory in use without the spare (0: not known), and the line above which the caches make room.
 void AtFlip(uint64_t used, uint64_t line) noexcept;
 // What of the memory the driver says is in use may be the spare's (never less than is): the caches' figure is without it.

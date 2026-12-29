@@ -37,6 +37,9 @@ public:
 	[[nodiscard]] TextureCache& GetTextureCache() { return m_texture_cache; }
 	// (KYTY_HIDDEN_AHEAD: the cache hidden scenery's shaders are named to.)
 	void                        UsePipelinesAhead(PipelineCache& pipelines);
+	// As the window closes, before the process ends without destructors: the threads that go to the driver by themselves (the hidden scenery's
+	// helper, the spare blocks') leave it. Ended inside it they may hold a lock that the driver's own end waits for.
+	void EndHelpers();
 	[[nodiscard]] bool          HasReadWatchers(uint64_t vaddr, uint64_t size) const noexcept {
         return m_page_manager.HasReadWatchers(vaddr, size);
 	}
