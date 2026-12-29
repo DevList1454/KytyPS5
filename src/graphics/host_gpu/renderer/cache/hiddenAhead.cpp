@@ -187,6 +187,7 @@ bool HiddenAhead::Mapped(uint64_t address, uint64_t size) {
 bool HiddenAhead::Alone(uint64_t address, uint64_t size) {
 	return LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(address, size);
 }
+void HiddenAhead::Settle(uint64_t address, uint64_t size) { LibKernel::Memory::AwaitMappingChanges(address, size); }
 void HiddenAhead::Watch(uint64_t address, uint64_t size) {
 	LiveCounters::Add(LiveCounters::HiddenAheadProtects);
 	m_pages.WatchWritesNow(address, size);

@@ -21,8 +21,9 @@
 //   whole range and gives each larger level its memory as it streams it in, and the emulator clears those addresses first.
 //
 // Locks: the table's own mutex, and inside it the page manager's, never another: a write-back calls Written with a tracker region's
-// held. Nothing here reads guest memory. The
-// helper holds it for one protection change of at most WatchBytes at a time.
+// held. Nothing here reads guest memory. The helper holds it for one protection change of at most PartBytes at a time, and asks for it once no
+// mapping is being made or taken away (Settle), for which that change would wait with the lock in hand: some milliseconds, and the GPU thread
+// behind it at its take-over.
 #include <algorithm>
 #include <atomic>
 #include <compare>
@@ -36,7 +37,7 @@
 
 namespace Ahead {
 
-inline constexpr uint64_t PageSize = 4096, GranuleSize = 16384, WatchBytes = 256 * 1024;
+inline constexpr uint64_t PageSize = 4096, GranuleSize = 16384, WatchBytes = 256 * 1024, PartBytes = 1024 * 1024; // (PartBytes: unwatched at a time)
 
 // Ranges (address, size; in order of address) as whole 16 KiB granules, those that share one joined: the buffer cache gives a
 // granule one buffer, so two runs in it would be in each other's way, and the second lost. (Two that only touch stay two.)
@@ -51,6 +52,7 @@ struct Pages {
 	virtual ~Pages()                                            = default;
 	virtual bool Mapped(uint64_t address, uint64_t size)  = 0;
 	virtual bool Alone(uint64_t address, uint64_t size)   = 0; // no byte of it shown at another address too: a write there meets no watch
+	virtual void Settle(uint64_t /*address*/, uint64_t /*size*/) {} // returns once no mapping is being made or taken away: a protection change would wait for that
 	virtual void Watch(uint64_t address, uint64_t size)   = 0; // one more watcher of writes to whole pages
 	virtual void Unwatch(uint64_t address, uint64_t size) = 0; // ... one less
 };

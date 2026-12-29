@@ -99,7 +99,7 @@ bool Table::GiveUpOver(uint64_t address, uint64_t size, Why why) {
 	return any;
 }
 
-// (The helper holds the lock for a protection change, some 4 to 10 us, at the priority of the game's threads. Past that it
+// (The helper holds the lock for a protection change, some 4 to 10 us for WatchBytes, at the priority of the game's threads. Past that it
 // isn't running: whoever asks for something made ahead does without.)
 bool Table::LockSoon(std::unique_lock<std::mutex>& lock) {
 	if (lock.try_lock()) return true;
@@ -131,8 +131,9 @@ Table::Watched Table::Watch(Piece& piece, uint64_t begin, uint64_t end) {
 	// answer finds the piece, which is in the table since Add: the count has moved by the second look, and it is asked again; or the
 	// pages are watched by then, and the piece is over.)
 	for (;;) {
-		const uint32_t        unmaps = piece.m_unmaps.load(std::memory_order_acquire);
-		const bool            there = m_pages.Mapped(begin, end - begin), alone = there && m_pages.Alone(begin, end - begin);
+		const uint32_t unmaps = piece.m_unmaps.load(std::memory_order_acquire);
+		const bool     there = m_pages.Mapped(begin, end - begin), alone = there && m_pages.Alone(begin, end - begin);
+		if (alone) m_pages.Settle(begin, end - begin);
 		const std::lock_guard lock(m_mutex);
 		if (piece.state == Piece::State::Gone) return Watched::Gone;
 		if (piece.m_unmaps.load(std::memory_order_relaxed) != unmaps) continue;
@@ -171,18 +172,29 @@ void Table::Drop(Piece& piece, Why why) {
 	m_gone_count.fetch_add(1, std::memory_order_acq_rel);
 }
 
+// (Its watch ends a part at a time, the lock let go between two: whoever wants it meanwhile waits for one part, not for a texture of 64 MiB. The
+// piece stays in the table until then, Gone: a write or an unmap there finds it as ever, and nobody takes it.)
 std::shared_ptr<Piece> Table::TakeGone(bool& watched) {
+	watched = false;
+	std::shared_ptr<Piece> piece;
+	{
+		const std::lock_guard lock(m_mutex);
+		if (m_gone.empty()) return nullptr;
+		piece = m_pieces.find(m_gone.back())->second; // (a Gone piece leaves the table here alone)
+		m_gone.pop_back();
+	}
+	for (uint64_t at = piece->begin, to = 0; at < piece->end; at = to) {
+		to = std::min(piece->end, at + PartBytes);
+		m_pages.Settle(at, to - at);
+		const std::lock_guard lock(m_mutex);
+		for (uint64_t page = at; page < to && !watched; page += PageSize) watched = piece->Watched(page);
+		Unwatch(*piece, at, to, false);
+	}
 	const std::lock_guard lock(m_mutex);
-	if (m_gone.empty()) return nullptr;
-	const auto at = m_pieces.find(m_gone.back());
-	m_gone.pop_back();
-	m_gone_count.fetch_sub(1, std::memory_order_acq_rel);
-	auto piece = std::move(at->second); // (a Gone piece leaves the table here alone)
-	watched    = false;
-	piece->ForEachWatched([&](uint64_t, uint64_t) { watched = true; });
-	Release(*piece);
+	Mark(*piece, false);
 	piece->m_in = false;
-	m_pieces.erase(at);
+	m_pieces.erase(piece->begin);
+	m_gone_count.fetch_sub(1, std::memory_order_acq_rel);
 	return piece;
 }
 
@@ -272,7 +284,7 @@ void Table::Unmapped(uint64_t address, uint64_t size) {
 		piece.m_unmaps.fetch_add(1, std::memory_order_release);
 		if (!piece.Touched(address, address + size)) continue; // (a part not copied: a level still to come, whose memory comes now)
 		Drop(piece, Why::Remapped);
-		Unwatch(piece, piece.begin, piece.end, false); // (its watch ends here, with the mapping; the rest is the helper's)
+		Unwatch(piece, address & ~(PageSize - 1), (address + size + PageSize - 1) & ~(PageSize - 1), false); // (the watch of what goes ends here, with the mapping; the rest is the helper's: TakeGone)
 	}
 }
 
