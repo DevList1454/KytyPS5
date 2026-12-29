@@ -547,6 +547,7 @@ private:
 	// (KYTY_KEEP_PAIRS)
 	[[nodiscard]] bool     KeepsPair(uint64_t address, const ParkedImage& parked, uint64_t tick);
 	[[nodiscard]] uint64_t KeptPairs() const; // (their bytes)
+	[[nodiscard]] uint64_t PairsLine() const noexcept; // (from how much in use on none is kept)
 	[[nodiscard]] ImageId  MakePairImage(const ImageInfo& info);
 	void                   TakePairs(std::vector<ImageId>& into); // (video memory ran out: those kept, out of here)
 	// Views of one allocation in shapes neither holds (a texture pool sampled as 256 layers of 11 levels and as 1649

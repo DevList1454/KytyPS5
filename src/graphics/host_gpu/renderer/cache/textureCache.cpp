@@ -1955,8 +1955,10 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 // - As long as the other one stands. If that goes, with its memory or for another image there, this one goes as before.
 // - Its bytes are taken off what the image pool may hold (HoldPairs: from the next image that dies on), half of that at the most: it lay there
 //   after each turn anyway. Where that is full, those that haven't turned since the game loaded its world make room.
-// - Not while video memory has run out, nor for some seconds after, nor over the line where the caches clear (ClearsFrom): a buffer or a target
-//   the card has no memory for empties the image pool, and can't reach one kept here.
+// - Not while video memory has run out, nor for some seconds after: a buffer or a target the card has no memory for empties the image pool, and
+//   can't reach one kept here. Nor over the line. On a card whose small things have blocks of their own (KYTY_SMALL_BLOCKS) that is where the first of
+//   the caches clears (ClearsFrom), for hidden scenery goes by it. On a smaller one it is this collector's: there the card stands between the
+//   two for much of the time (at 34 of one session's 67 looks), and the driver would be asked for the image again and again.
 // Taken back, it is what an image made anew is (Image::PrepareReuse), and gets the other one's bytes as that would.
 ImageId TextureCache::MakePairImage(const ImageInfo& info) {
 	if (const auto pair = m_pairs.find({info.data.address, info.pixel_format}); pair != m_pairs.end() && pair->second.shape == ShapeOf(info))
@@ -1966,6 +1968,10 @@ ImageId TextureCache::MakePairImage(const ImageInfo& info) {
 
 uint64_t TextureCache::ClearsFrom() const noexcept {
 	return std::min(CollectsAbove(), m_buffer_cache.CriticalMemory());
+}
+
+uint64_t TextureCache::PairsLine() const noexcept {
+	return m_graphics.small_pool != nullptr ? ClearsFrom() : CollectsAbove();
 }
 
 bool TextureCache::KeepsPair(uint64_t address, const ParkedImage& parked, uint64_t tick) {
@@ -1984,7 +1990,7 @@ bool TextureCache::KeepsPair(uint64_t address, const ParkedImage& parked, uint64
 	if (!(pair.shape == shape)) pair = {shape};
 	if (const auto trims = m_graphics.ImagePoolTrims(); std::exchange(m_pool_trims, trims) != trims) m_pairs_off = tick;
 	const bool out = (m_pairs_off != 0 && m_pairs_off > m_tick_clock.Before(tick, StaleTime)) ||
-	                 m_total_used_memory >= ClearsFrom();
+	                 m_total_used_memory >= PairsLine();
 	if (!pair.back || out) return false;
 	// (One kept already has its place: another takes none from it.)
 	if (parked.kept || m_pair_bytes + image->AccountedSize() <= m_graphics.ImagePoolLimit() / 2) return true;
