@@ -514,6 +514,7 @@ void BufferCache::NoteAcross(uint64_t vaddr, uint64_t size) const {
 	if (static uint32_t lines = 0; lines++ < 100) { // (the GPU thread's)
 		std::printf("Buffer pieces: %" PRIu64 " KiB asked for in one across the edge of the game's area at 0x%" PRIx64 ", from %" PRIu64 " KiB before it\n", size >> 10u, edge,
 		            (edge - vaddr) >> 10u);
+		if (lines == 100) std::printf("Buffer pieces: no more lines like this one\n");
 		std::fflush(stdout);
 	}
 }
@@ -776,6 +777,7 @@ void BufferCache::EmptyWith() {
 		std::printf("Small blocks: one with textures %s, %u textures and %u buffers moved out of it (%" PRIu64 " MiB lived there), %u dead ones dropped; in use %" PRIu64
 		            " MiB\n", done ? "emptied" : "given up", work.textures, work.moved, work.block.bytes >> 20u, work.dead,
 		            m_resources->GetTextureCache().UsedAtFlip() >> 20u);
+		if (lines == 1000) std::printf("Small blocks: no more lines like this one\n");
 		std::fflush(stdout);
 	}
 }
@@ -863,6 +865,7 @@ void BufferCache::EmptyBlocks() {
 	if (static uint32_t lines = 0; lines++ < 400) { // (the GPU thread's)
 		std::printf("Small blocks: one emptied, %u buffers moved out of it (%" PRIu64 " KiB held it), %u dead textures dropped; in use %" PRIu64 " MiB\n", work.moved,
 		            work.block.bytes >> 10u, work.dead, m_resources->GetTextureCache().UsedAtFlip() >> 20u);
+		if (lines == 400) std::printf("Small blocks: no more lines like this one\n");
 		std::fflush(stdout);
 	}
 }
@@ -888,6 +891,7 @@ void BufferCache::PieceFrame(uint64_t tick) {
 	if (tick % Report != 0 || (idle >> 24u) == (told >> 24u) || lines++ >= 400) return;
 	told = idle;
 	std::printf("Buffer pieces: %" PRIu64 " now, %" PRIu64 " MiB, buffers over %" PRIu64 " of them\n", count, held >> 20u, used >> 20u);
+	if (lines == 400) std::printf("Buffer pieces: no more lines like this one\n");
 	std::fflush(stdout);
 }
 
