@@ -661,8 +661,13 @@ bool BufferCache::MoveSmallBuffer(BufferId id, const GraphicContext::SparseBlock
 	const auto low = std::exchange(m_freed_lo, UINT64_MAX), high = std::exchange(m_freed_hi, 0);
 	NoteGpuWrite(address, size);
 	m_freed_lo = low, m_freed_hi = high;
+	const auto aged           = m_slot_buffers[id].lru_id; // (as old as it was: one nobody uses goes when it would have)
+	m_slot_buffers[id].lru_id = m_lru_cache.Insert(id, m_gc_tick);
 	DeleteBuffer(id);
 	Register(moved_id);
+	m_lru_cache.Exchange(moved.lru_id, aged);
+	m_lru_cache.Free(std::exchange(moved.lru_id, aged));
+	if (auto* const ahead = HiddenAhead::Active(); ahead != nullptr) ahead->NoteMoved(/*image=*/false, id, moved_id);
 	LiveCounters::Add(LiveCounters::EmptiedMoves);
 	LiveCounters::Add(LiveCounters::EmptiedMoveBytes, size);
 	m_emptied.moved++;
