@@ -525,6 +525,9 @@ void HiddenAhead::GiveBack(uint64_t bytes, float beyond, bool caches) {
 		    (!texture->taken.load(std::memory_order_relaxed) || texture->early.load(std::memory_order_relaxed)))
 			farthest.push_back(texture.get());
 	std::ranges::sort(farthest, std::ranges::greater {}, &Texture::distance);
+	// (A place, and the card has no memory to spare for what takes it: those first whose memory comes back with it.)
+	if (!caches && m_usage + bytes + OwnLeft() > Line())
+		std::ranges::stable_partition(farthest, [](const Texture* texture) { return !texture->taken.load(std::memory_order_relaxed); });
 	uint64_t given = 0;
 	for (auto* const texture: farthest) {
 		if (given >= bytes) break;
