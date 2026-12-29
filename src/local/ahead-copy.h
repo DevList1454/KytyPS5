@@ -11,7 +11,7 @@ namespace Ahead {
 // Made for both queues' families (`families`, two, must outlive the call that makes it). An image made for one family alone, written
 // on another's queue, has undefined contents for the first unless it is handed over, by a release there and an acquire on the
 // graphics queue: that would be work for the graphics queue at the first use. The compression a card may give an image only one queue
-// uses is not lost here: block-compressed ones get none (S400, an RX 9070 XT: sampled as fast, +0.00 % +- 0.06, the same memory).
+// uses is not lost here: block-compressed ones get none (measured on an AMD card: sampled as fast, the same memory).
 inline void ForBothQueues(VkImageCreateInfo& info, const uint32_t* families) {
 	info.sharingMode           = VK_SHARING_MODE_CONCURRENT;
 	info.queueFamilyIndexCount = 2;

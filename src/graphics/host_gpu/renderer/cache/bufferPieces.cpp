@@ -1,24 +1,24 @@
 // KYTY_BUFFER_PIECES (buffer_pieces, 1 with the weave, 0 without; `set` live; 2: compared): one memory of the card's for a piece of
 // the game's memory, and the game buffers over it bound into that, each at its own place.
 //
-// A 16 KiB page has one buffer, so a buffer that meets another, or grows, is made anew over both (BufferCache::CreateBuffer), and each
-// had memory of its own: the old and the new at once, and a copy of all the old bytes. The game fills its areas for a frame's data,
-// 120 MiB each, piece by piece from several ends: in ten recorded walks through m02_01's hall 188 buffers of 16 MiB and more were made
-// anew, 8,074 MiB of memory asked for, 86 of them for bytes that weren't there before (KytyPS5 v3 S416). On a card with 256 MiB blocks
-// each second or third of them had the GPU thread fetch a block from the driver, 5 to 10 ms on AMD's Windows driver, while another was
-// given back; where blocks are 64 MiB (cards under 13 GiB) every one over 32 MiB was a fetch of its own.
+// A 16 KiB page has one buffer, so a buffer that meets another, or grows, is made anew over both (BufferCache::CreateBuffer). Without a
+// piece each has memory of its own: the old and the new at once, and a copy of all the old bytes. The game fills its areas for a frame's data,
+// 120 MiB each, piece by piece from several ends: in ten recorded walks through one hall 188 buffers of 16 MiB and more are made
+// anew so, 8,074 MiB of memory asked for, 86 of them for bytes that weren't there before. On a card with 256 MiB blocks
+// each second or third of them has the GPU thread fetch a block from the driver, 5 to 10 ms on AMD's Windows driver, while another is
+// given back; where blocks are 64 MiB (cards under 13 GiB) every one over 32 MiB is a fetch of its own.
 // - What a piece is: the memory mapped in one stretch round the buffer, up to the edges of the game's area there (m_areas), 16 to 256
 //   MiB. An area is what the game reserved in one call: its page allocator reserves each block so, then maps it with whatever runs of
-//   pages are free, in one call in the first world, in 100 to 1,300 later (KytyPS5 v3 S418: its code). Where no such area is known: what
+//   pages are free, in one call in the first world, in 100 to 1,300 later. Where no such area is known: what
 //   it mapped in one call.
-// - But one block in eleven of 16 to 256 MiB (S423, its code at the desk, seven worlds) has no call of its own: it is cut from ground given
-//   back before, which stays mapped and is joined with free ground of other reservations. Over an old edge it got two memories, in a
-//   reservation too large none. So the allocator itself is heard, by hooks on its free and its hand-out (PieceBlock): a block given back is
+// - But one block in eleven of 16 to 256 MiB has no call of its own: it is cut from ground given
+//   back before, which stays mapped and is joined with free ground of other reservations. By the calls alone it would get two memories over an
+//   old edge, in a reservation too large none. So the allocator itself is heard, by hooks on its free and its hand-out (PieceBlock): a block given back is
 //   no area any more, one handed out is, with its own edges. (Another version of the game, not hooked: the calls alone.)
 // - The memory comes with the piece's first buffer of 16 MiB and an eighth of it; every buffer CreateBuffer makes there after that is
 //   bound into it, but for what follows. Joined there, a buffer takes no memory and copies nothing: the old bytes lie where the new one
 //   looks. One that has its own memory (made before the piece's came, or over its edge, or where the card was short, or by another road:
-//   SplitUnmappedBuffers, the hidden scenery's) is copied as before.
+//   SplitUnmappedBuffers, the hidden scenery's) is copied.
 // - Bytes unmapped since the memory was made take no new buffer (Piece::gone); the rest goes on. So memory the game unmaps and maps
 //   again never comes to lie on bytes the GPU may still read for what stood there before. They get another memory with the next large
 //   buffer over them once no older one has bytes of that stretch that may still take one.
@@ -30,15 +30,14 @@
 //   full barrier then. One joined hands on whether a copy was recorded into it there (Buffer::written_serial: uploads into it stay in
 //   order in that command buffer); after one let go in it over the same bytes they stay in order whatever it was.
 // - It costs the piece's size from the start, where the buffers in it come to most of that in time (89 to 92 % in three recorded launches),
-//   and saves holding a growing buffer twice: over a walk 150 MiB less to 140 more. Where the card's blocks have room for it, there
+//   and saves holding a growing buffer twice: over a walk from some 110 MiB less to 140 more. Where the card's blocks have room for it, there
 //   (KYTY_HOLES_FIRST). Else not where the card is short: 256 MiB beside it must be
 //   free, where the driver says so, and the caches not come by it to where they let go of everything unused (m_critical_gc_memory). It
 //   goes with its last buffer
 //   only: what is unmapped or let go inside it before frees nothing.
 // - The room a growing buffer gets stops at the piece's edge, and that of one beside an area at the area's.
 // - A buffer reaching past it all the same gets its own memory, as without this, and so does every one that grows over it: one such buffer
-//   took the whole area out of its piece, with a copy of all of it and up to 15 MiB of padding (six of the first world's eight areas in a
-//   launch, S419). So what asks for one is served otherwise (S420):
+//   takes the whole area out of its piece, with a copy of all of it and up to 15 MiB of padding. So what asks for one is served otherwise:
 //   - What shaders read through pointers finds each page by itself: a buffer on each side of the edge (PagesToEdge).
 //   - A descriptor that only reads. The game's draws of a few points say 3,072 records whatever they draw (36 KiB, four thousand of them in
 //     a picture of its memory), and one near an area's end claims bytes behind it. A binding needs one buffer: the area's own, whose
@@ -80,7 +79,7 @@ constexpr uint64_t Most     = uint64_t {256} << 20u; // a piece
 constexpr uint64_t Headroom = uint64_t {256} << 20u; // free on the card beside it (as BufferCache::MoveSpilledBufferBack leaves)
 constexpr uint32_t Seldom   = 8;                     // looks in a row, 64 flips apart (some 6 s at 90 fps), at which hardly any of a piece was used
 constexpr uint64_t Past     = uint64_t {512} << 10u; // room behind an area's end for what a binding claims there (the most the game's claim is 440 KiB)
-constexpr uint64_t Looked   = uint64_t {4} << 20u;   // of each join compared at 2, from its end (so the place is shown, not the order)
+constexpr uint64_t Looked   = uint64_t {4} << 20u;   // of each join compared at 2, from its end
 
 constexpr bool Fits(uint64_t bytes) {
 	return bytes >= Least && bytes <= Most;
@@ -406,7 +405,7 @@ void BufferCache::CopyBehind(const Buffer& buffer, uint64_t from, uint64_t to) {
 
 // An upload into `owner` (UploadDirtyRanges): what of it is also kept behind an edge goes there out of the same staging memory, ahead of the
 // command buffer or in its order as the upload itself. (Behind one of the game's three areas for a frame's data bytes change in every
-// frame, S420: a copy after each change would end a pass and wait for the card each time.) Until `m_mirrored` falls again, the
+// frame: a copy after each change would end a pass and wait for the card each time.) Until `m_mirrored` falls again, the
 // changes told are this upload's.
 void BufferCache::MirrorUpload(const Buffer& owner, vk::Buffer source, const std::vector<vk::BufferCopy>& copies, uint64_t last_dirty) {
 	m_mirrored = true;
@@ -460,7 +459,7 @@ void BufferCache::MirrorImage(uint64_t vaddr, uint64_t size) {
 }
 
 // Every 512 flips: what no draw claimed since the last look needn't be sent twice any more, and its entry goes: with none left, no proof kept
-// and no bytes changed are looked at for them (S423; so nothing of this is left some 12 s after the switch is 0 either). Who holds a proof
+// and no bytes changed are looked at for them (so nothing of this is left some 12 s after the switch is 0 either). Who holds a proof
 // made with one doesn't ask: so all are taken back here, and the next claim tells the bytes again, without a copy.
 void BufferCache::BehindFrame() {
 	for (const auto& one: m_behind)
@@ -519,7 +518,7 @@ void BufferCache::NoteAcross(uint64_t vaddr, uint64_t size) const {
 	}
 }
 
-// At 2: the copy behind `buffer` against the bytes of the buffers that own them, as PieceJoin compares.
+// At 2: the copy behind `buffer` against the bytes of the first buffer behind the edge, as PieceJoin compares.
 void BufferCache::CompareBehind(const Buffer& buffer, uint64_t bytes) {
 	static uint32_t asked = 0; // (the GPU thread's; one binding in eight)
 	if (asked++ % 8 != 0) return;
@@ -630,8 +629,8 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 //
 // Why. The driver gets a block back once nothing lies in it, and small buffers live long: what the card wrote, or shaders read through pointers,
 // goes by no age (RetireStaleBuffers), some 300 of 60 KiB after a minute's walk. They lie wherever there was room as they were made, and hold those
-// blocks for good. At the end of 23 minutes through six worlds 42 of them, 1.5 MiB, held 8 blocks of 64 MiB, and in the hidden scenery
-// helper's own three lay one of 80 KiB; so the card stood past its line, where the caches clear what is still wanted (KytyPS5 v3 S440, S441).
+// blocks for good. Without this, at the end of 23 minutes through six worlds 42 of them, 1.5 MiB, hold 8 blocks of 64 MiB, and in the hidden scenery
+// helper's own three lies one of 80 KiB; so the card stands past its line, where the caches clear what is still wanted.
 // - Which: no living texture, nothing of the emulator's own, and no more than 4 MiB of buffers in it. The one with the least first.
 // - How: the dead textures go, kept for reuse only. Then a new buffer in a hole of another block that holds more, never a new block; the bytes copied
 //   on the card; the old one out, the new one in, as Defragment does on small cards. All their memory is freed by the reclaimer's thread, which
@@ -643,8 +642,8 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 // KYTY_MOVE_TEXTURES (move_textures, 1 with the weave, 0 without; `set` live; beside KYTY_EMPTY_BLOCKS): nearer the line, one in which textures live
 // goes too.
 //
-// Why. The blocks fetched as two levels lay on the card together stay as long as one texture of the later one lies in each. At the end of those 23
-// minutes 90 blocks of 64 MiB held 3.7 GiB, for which 58 would do; over hours it is a little more with each load (KytyPS5 v3 S440, S444).
+// Why. The blocks fetched as two levels lay on the card together stay as long as one texture of the later one lies in each. Without this 90 blocks of
+// 64 MiB hold 3.7 GiB at the end of those 23 minutes, for which 58 would do; over hours it is a little more with each load.
 // - Which: no more than 38 MiB of living things in it, the one with the least first, when the others have room for them and a block more. Nothing whose
 //   bytes a GPU buffer wrote and the texture hasn't yet, nothing bound at this moment.
 // - How: the dead ones go, and the scratch buffers the tiler keeps for the next upload. What the hidden scenery's helper made there and nobody has

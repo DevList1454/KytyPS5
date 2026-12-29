@@ -224,7 +224,7 @@ void KYTY_SYSV_ABI OnHandOut(uint64_t block) {
 	Libs::LibKernel::Memory::NoteGameBlock(Load(block + AddressAt), Load(block + WholeAt), true);
 }
 
-// The hand-out's end: its answer loaded as before, and a block of 16 MiB and more told. Every register the caller may count on is still in
+// The hand-out's end: its answer loaded as the game does, and a block of 16 MiB and more told. Every register the caller may count on is still in
 // the function's frame here or kept by OnHandOut, the others are the caller's to lose; the frame's rsp is a multiple of 32.
 void EmitHandOutThunk(Xbyak::CodeGenerator& c, uint64_t resume) {
 	using namespace Xbyak::util;

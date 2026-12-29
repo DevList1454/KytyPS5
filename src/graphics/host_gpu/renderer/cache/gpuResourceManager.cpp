@@ -648,9 +648,9 @@ int GpuResourceManager::UnmappedSinceLogged(uint64_t epoch, uint64_t vaddr, uint
 }
 
 // KYTY_BDA_SPAN_CAP (live bda_span_cap, a weave base switch: LiveSwitch::BaseValues; N: N; 0: 4096 under KYTY_SPECULATE=4,
-// else 256 as before): the registration spans one refresh takes incrementally; past them it rebuilds the requests over the
+// else 256): the registration spans one refresh takes incrementally; past them it rebuilds the requests over the
 // whole address space (an area's first frame passed 64 / 256 again and again and paid the full rebuild each time: ~1 ms a
-// commit's batch in mode 4, 1.0-1.7 ms of a hall's frame of 957 registrations with the weave, KytyPS5 v3 S391).
+// commit's batch in mode 4, 1.0-1.7 ms of a hall's frame of 957 registrations with the weave).
 static size_t BdaSpanCap() {
 	static auto& span_cap = LiveSwitch::FindBase("bda_span_cap");
 	const auto   cap      = span_cap.load(std::memory_order_relaxed);

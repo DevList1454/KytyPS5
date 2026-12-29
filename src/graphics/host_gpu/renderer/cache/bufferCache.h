@@ -309,7 +309,7 @@ public:
 	};
 	void SynchronizeRegionRequest(SyncRegionRequest& request);
 	// KYTY_HOT_CONSTANTS (live hot_constants, 1 with the weave; src/local/hot-constants.h), the GPU thread's BDA preparations.
-	// HotOpen: a bounded preparation's ranges, and the pointers' that begin inside one (the faults on holes applied, their
+	// HotOpen: a bounded preparation's ranges, and the pointers' that begin inside one (what was read of holes applied, their
 	// heads banned, the lifts owed written);
 	// true when its syncs leave holed pages dirty (value 1), HotClose after them. HotFull: an unbounded preparation's,
 	// before its syncs (the faults applied, regions with skipped pages given back, every hole lifted). At 0: one relaxed
@@ -475,9 +475,9 @@ public:
 	void PieceUnmapped(uint64_t vaddr, uint64_t size);
 	// The game's page allocator gave [vaddr, vaddr + size) back, or handed it out as one block (GpuResourceManager::GameBlock).
 	void PieceBlock(uint64_t vaddr, uint64_t size, bool handed_out);
-	// The mapped parts of registered buffers in [begin, end), adjacent ones merged.
 	// The mapped parts of guest [vaddr, vaddr + size) (GpuResourceManager::MappedRanges), added to `out`.
 	void MappedRanges(uint64_t vaddr, uint64_t size, RangeSet& out) const;
+	// The mapped parts of registered buffers in [begin, end), adjacent ones merged.
 	void CollectMappedRegisteredRanges(const RangeSet& mapped, uint64_t begin, uint64_t end,
 	                                   std::vector<RangeSet::Range>& ranges) const;
 	// The spans of the buffers registered or unregistered since the last call, appended to `spans`; false when
@@ -718,8 +718,6 @@ private:
 	TableUploadVerify     m_table_verify; // (value 2)
 	std::atomic<int64_t>* m_table_upload_switch = nullptr; // (made in the constructor, as m_hot_switch)
 	int64_t               m_table_upload_mode   = 0;       // as the last flip read it (0 under KYTY_SPECULATE)
-	// KYTY_LIGHT_AHEAD (light-ahead.h; lightAhead.cpp): the level's baked lighting given its buffers when the game
-	// finishes loading it (the collector, once a flip; two loads while there is none), and those kept until their first use.
 	// KYTY_HIDDEN_AHEAD (cache/hiddenAhead.cpp): a new buffer over a range, one the helper made where there is one (AheadTake;
 	// {}: none), else CreateBuffer's.
 	[[nodiscard]] BufferId NewBuffer(uint64_t vaddr, uint64_t size);
@@ -728,6 +726,8 @@ private:
 	uint64_t               m_ahead_tick = 0, m_ahead_ns = 0; // the frame of its last question, and its time in it
 	bool                   m_ahead_took = false;
 
+	// KYTY_LIGHT_AHEAD (light-ahead.h; lightAhead.cpp): the level's baked lighting given its buffers when the game
+	// finishes loading it (the collector, once a flip; two loads while there is none), and those kept until their first use.
 	void LightAheadFrame(uint64_t tick);
 	void LightAheadFlip(uint64_t tick);
 	void LightAheadLearn(LightAhead::Table& light);

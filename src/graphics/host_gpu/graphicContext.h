@@ -247,7 +247,8 @@ struct GraphicContext {
 	// 12.06-12.21 GiB of budget, DLSS-G and DLSS on, ran with full textures at 11.7 GiB in use and no frame drops).
 	bool                          reduce_texture_levels = false;
 	// The game buffers' own VMA pool (BufferCache), whose blocks BufferCache::Defragment compacts. KYTY_BUFFER_DEFRAG:
-	// on with a small video memory, 0 off, 1 on any GPU. Null: off, game buffers in VMA's default pools.
+	// on with a small video memory, 0 off, 1 on any GPU. Null: off, game buffers in
+	// the small things' pool or VMA's default ones (AskGamePool).
 	VmaPool                       game_buffer_pool = nullptr;
 	// KYTY_SMALL_BLOCKS (MakeSmallPool, vma.cpp): video memory's small things in blocks of 64 MiB of their own, on cards whose blocks
 	// are larger. Null: where VMA puts them.

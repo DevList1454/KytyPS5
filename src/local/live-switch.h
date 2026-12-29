@@ -85,7 +85,7 @@ inline bool Set(const char* name, int64_t value) {
 // lines); FollowWeave sets those made already once the start gates have decided, and again after a start that failed.
 // Set in the environment, the value set holds either way. weave_secondaries is 0 here: off with the weave too, turned
 // on by its variable (KYTY_WEAVE_SECONDARIES=1). table_upload's, light_ahead's, hidden_ahead's, pipeline_ahead's,
-// buffer_pieces' and shared_page_reads' verify value, 2, is their variable's or a `set`'s. plan_ahead's and pipeline_ahead's lists are made as the pipeline cache is
+// buffer_pieces', shared_page_reads' and levels_current's verify value, 2, is their variable's or a `set`'s. plan_ahead's and pipeline_ahead's lists are made as the pipeline cache is
 // (BaseAsked), hidden_ahead's helper and the game's hook at the start: set on later in a run that began without them, they find
 // nothing. What flat_volumes has the shader prefetch list is decided at the start too (VolumeForms), and all of shader_reserve and
 // prefetch_flat_later; so are wait_log and small_blocks. spare_block's thread is made at the start: set on later in a run that began without it, it does nothing.

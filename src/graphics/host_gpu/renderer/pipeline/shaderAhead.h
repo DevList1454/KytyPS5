@@ -2,12 +2,13 @@
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_SHADERAHEAD_H_
 
 // What the shaders of hidden scenery need before their first draw (KYTY_HIDDEN_AHEAD, cache/hiddenAhead.h: its helper reads their
-// names from the game's lists): their resource plans (KYTY_PLAN_AHEAD). Three rules hold for every job:
+// names from the game's lists): their resource plans (KYTY_PLAN_AHEAD) and their recorded pipelines
+// (KYTY_PIPELINE_AHEAD, pipelineAhead.h). Three rules hold for every job:
 // - The GPU thread never waits for a job. One not done when its draw comes is left, and the thread does the work itself, as
 //   without a helper. (The two share locks held for a moment; and on Windows a file's reads through one handle go one after
 //   another: the plans' file.)
 // - A job holds all it reads, and its result waits in the job until a lookup takes it: nothing is put in its place in between, so
-//   no frame pays for a plan nobody draws with.
+//   no frame pays for what nobody draws with.
 // - The helper takes the pipeline cache's lock only where it is free, for a few names at a time, never while it runs a job.
 
 #include <atomic>
@@ -31,8 +32,8 @@ struct Name {
 	[[nodiscard]] auto operator<=>(const Name& other) const { return std::pair(vertex, pixel) <=> std::pair(other.vertex, other.pixel); }
 };
 
-// Why the GPU thread had to do itself what a job is for: its shader was never named; the job was queued, running or came to nothing
-// usable in time; it was named, and no job was asked for.
+// Why the GPU thread had to do itself what a job is for: its shader was never named; the job was still queued or running; it was
+// named, and no job was asked for or it failed.
 enum class Why : uint32_t { Unnamed, Waiting, Unasked };
 // The GPU thread did it itself since `begin`: `first` is the first of six counters, a count and its microseconds for each.
 void NoteSync(LiveCounters::Id first, Why why, int64_t begin);

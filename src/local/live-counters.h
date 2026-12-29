@@ -617,7 +617,7 @@ enum Id : uint32_t {
 	HiddenAheadImageMissed, // ... sampled textures' images the GPU thread made itself
 	HiddenAheadCompared, // ... KYTY_HIDDEN_AHEAD=2: copies read back and compared
 	HiddenAheadMismatch, // ... of them, or of what was taken over, that differ (must read 0)
-	HiddenAheadBatches, // ... copies on the copy engine (256 KB at most)
+	HiddenAheadBatches, // ... copies on the copy engine (some 256 KB)
 	HiddenAheadReadUs, // ... microseconds of the helper reading the game's lists
 	HiddenAheadWorkUs, // ... and making buffers, its waits in between included
 	ShadersAheadLockNs, // ... nanoseconds it held the pipeline cache's lock, a few names at a time (KYTY_PLAN_AHEAD)
@@ -630,9 +630,9 @@ enum Id : uint32_t {
 	PlanAheadRefused, // plans not asked for: as many held as may be
 	PlanSyncUnnamed,   // plans the GPU thread read itself, their shader never named (KYTY_PLAN_AHEAD on)
 	PlanSyncUnnamedUs, // ... microseconds
-	PlanSyncWaiting,   // ... named, the helper's job not done or failed
+	PlanSyncWaiting,   // ... named, the helper's job still queued or running
 	PlanSyncWaitingUs,
-	PlanSyncUnasked,   // ... named, and no job: the plan wasn't out or not made yet at the last name, or there was no room
+	PlanSyncUnasked,   // ... named, and no job (the plan wasn't out or not made yet at the last name, or there was no room), or it failed
 	PlanSyncUnaskedUs,
 	PipelineAheadAsked,     // KYTY_PIPELINE_AHEAD: recorded pipelines asked of the helper by hidden scenery's shaders
 	PipelineAheadReady,     // ... of them, there at their first draw
@@ -663,7 +663,7 @@ enum Id : uint32_t {
 	FlatVolumeKept,      // ... 2D textures there left as they are: their size, format or memory
 	FlatVolumeCopies,    // ... copies met for the first time (one made again counts again)
 	VideoMemoryWaitUs,   // KYTY_WAIT_LOG: the GPU thread's time in the driver's calls for video memory (a block taken or given back), microseconds
-	WeaveHoldWaitUs,     // ... asleep at a safepoint, for a weave worker to end its draw (weave.cpp, Stall), microseconds
+	WeaveHoldWaitUs,     // ... asleep for the weave's threads (weave.cpp, Stall: at a safepoint, or pausing), microseconds
 	WindowLetGo,         // KYTY_EMPTY_HANDED: a write fault let go of what it had and gave its processor away: a lock on its way stayed held
 	WindowLetGoOut,      // ... 64 times in a row, and then waited as without the switch
 	LockWaitUs,          // KYTY_WAIT_LOG: the GPU thread's time past the first pauses at a lock that is asked for again and again (the texture
@@ -704,8 +704,8 @@ enum Id : uint32_t {
 	PieceSeldom,         // pieces of which less than an eighth was used for some seconds: they take no small buffer until a large one comes
 	WeaveHolePacket,     // the draws the weave's workers left to the GPU thread, by what they lacked (Weave::Miss, in its order): a draw
 	WeaveHolePair,       // no worker makes, no table pair, its shaders, its variant, its state, its targets, its tables, its set, a buffer, room in
-	WeaveHoleShaders,    // the ring, the guest's memory (a read declined), another (KYTY_HITCH_LOG_MS: in a slow frame's line, where the GPU
-	WeaveHoleVariant,    // thread's own work for them had no name, KytyPS5 v3 S415)
+	WeaveHoleShaders,    // the ring, the guest's memory (a read declined), another (KYTY_HITCH_LOG_MS: in a slow frame's line, beside the GPU
+	WeaveHoleVariant,    // thread's own work for them)
 	WeaveHoleState,
 	WeaveHoleTargets,
 	WeaveHoleTables,
@@ -726,7 +726,7 @@ enum Id : uint32_t {
 	SharedPageJoined,    // of shared_page_reads: no GPU write in flight on the page, another thread's request waiting over it
 	SharedPageNarrowed,  // reads of the game's own bytes that left the snapshot window's later pages out (value 2: that would)
 	HotBansEnded,        // KYTY_HOT_BAN_FRAMES: hot constants' banned pages made hot by their streak, their ban over
-	OldWorldTextures,    // KYTY_OLD_WORLD_FIRST: textures of the world the game left, let go as it loads the next
+	OldWorldTextures,    // KYTY_OLD_WORLD_FIRST: textures of the world, or of the level, the game left, let go as it loads the next
 	OldWorldBytes,       // ... their bytes
 	OldWorldAgain,       // ... of them made again within a minute of that load: both worlds needed them
 	OldWorldAgainBytes,  // ... their bytes

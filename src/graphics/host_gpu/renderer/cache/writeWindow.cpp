@@ -6,14 +6,14 @@
 // (TrackingSpinLock::lock), and past 512 pauses give the processor to whoever is ready there, a thread of lower priority too. On a
 // busy PC the next turn may come milliseconds later, and until then everybody waits for what the thread has in its hand: the other
 // job threads and the GPU thread for the texture cache, and the GPU thread, asleep and in no counter, for the table, which it
-// takes alone at each map and unmap. In a recording of 12 s round m02_01's hall (KytyPS5 v3 S408, read by S414) that kept the
+// takes alone at each map and unmap. In a recording of 12 s round one hall that kept the
 // texture cache's lock for 2.1, 1.1 and 1.1 ms, once with six threads and the GPU thread asking, and threads stood without a
-// processor with the table in hand for up to 9.3 ms; the GPU thread met some 1 ms of it twice. With every processor busy, at the
-// desk, it waited up to 31 ms.
+// processor with the table in hand for up to 9.3 ms; the GPU thread met some 1 ms of it twice. With every processor busy
+// it waits up to 31 ms.
 //
 // So here neither lock is waited for with something in hand: each is asked for as long as lock() asks without giving way, and one
-// still held then has everything let go, the processor given away, and the fault begun again. Not covered, as before: a thread
-// Windows takes off by itself, and the sleeping ones further in (the downloads' mutex, the address space's, a page region's lock).
+// still held then has everything let go, the processor given away, and the fault begun again. This is about these two locks alone: not about a thread
+// Windows takes off by itself, nor about the sleeping ones further in (the downloads' mutex, the address space's, a page region's lock).
 // The functions below are the twins of GpuResourceManager's and BufferCache's TryInvalidateCpuWriteWindow and of MemoryTracker's:
 // a change there belongs here too. They stand aside where the originals keep the texture cache's lock to the end
 // (KYTY_WRITE_WINDOW_HANDOFF=0) or it may have readers (its shared mode, on for good once

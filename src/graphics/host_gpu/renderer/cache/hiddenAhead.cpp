@@ -212,7 +212,7 @@ void HiddenAhead::Unwatch(uint64_t address, uint64_t size) {
 // --- The helper ---
 
 // (Windows) Through the game's own view first. Its pages are in the working set, where the game wrote them; read through the second
-// view, each came into it once more: 400 MiB of a hall's walk (KytyPS5 v3 S401). A page the GPU wrote can't be read there (asked
+// view, each comes into it once more: 400 MiB of a hall's walk. A page the GPU wrote can't be read there (asked
 // first, or the copy would stop at each), nor can one whose mapping goes meanwhile: the copy stops, and the backing answers, or says
 // no. Bytes that change under the copy are the watch's to tell, as they were.
 static bool ReadGame(uint64_t address, uint8_t* to, uint64_t size) {
@@ -366,7 +366,7 @@ void HiddenAhead::Main() {
 			// stays: KYTY_HOLES_PAST; nothing without it, until the figure is under the line again.)
 			if (now >= m_next_give) m_next_give = now + GiveEvery, GiveBackOwn();
 		} else if (critical) {
-			// (What nobody uses goes first, and nothing that takes the card's memory is made for a while.)
+			// (Without the small blocks all of it goes at once, and nothing is made for a while.)
 			if (!std::exchange(m_past, true)) ForgetThings();
 			m_past_until = now + PastFor;
 		} else if (m_usage > line - std::min(line, ImagesGiven) && now >= m_next_give) {
@@ -559,9 +559,8 @@ uint64_t HiddenAhead::SmallRoom(Clock::time_point now) {
 // KYTY_HOLES_PAST (holes_past, 1 with the weave, 0 without; `set` live; beside KYTY_HOLES_FIRST=1): what is hidden is made in holes past the line
 // too, by the same rule as under it: the room for what is drawn stays free, 1.5 GiB from the line on.
 //
-// Past the line nothing was made. But what lies in a hole takes nothing of the card there either, and a card can stand past its line for long: the
-// blocks of a load come back slowly, and other programs take video memory. In the last minutes of a session up to 2,400 things waited beside 0.5
-// to 4.9 GiB of holes (KytyPS5 v3 S440, S441).
+// What lies in a hole takes nothing of the card past the line either, and a card can stand there for long: the blocks of a load come back slowly,
+// and other programs take video memory. Without this up to 2,400 things wait beside 0.5 to 4.9 GiB of holes then.
 bool HiddenAhead::HolesPast() const {
 	static const auto& on = LiveSwitch::FindBase("holes_past");
 	return on.load(std::memory_order_relaxed) != 0 && m_graphics.HolesAlways();
@@ -575,12 +574,11 @@ bool HiddenAhead::RoomInHoles(uint64_t size, Clock::time_point now) {
 }
 
 // KYTY_HIDDEN_NEAR (hidden_near, MiB; 2048 with the weave; `set` live): so many of the images nobody has drawn are held at the most while room
-// is kept; 1024: half of what is held elsewhere, as it was.
+// is kept; 1024: half of what is held elsewhere.
 //
-// The images round the player want what they want whatever the card holds: round one hall 1.6 GB. With 1 GiB the farthest of them waited, and
-// gave way to nearer ones one a second as the player walked on, while the small blocks had 0.8 to 1.1 GiB of room of which 0.3 was to be left
-// (RoomKept): 36 were not there when the hall came into view, 6 where all were held (KytyPS5 v3 S438, S439). What is to be left for what is
-// drawn is said by that rule, by the card's own figure.
+// The images round the player want what they want whatever the card holds: round one hall 1.6 GB. With 1 GiB the farthest of them wait, and
+// 36 of them are not there when the hall comes into view, 6 where all are held. What is to be left for what is drawn is said by another rule, by
+// the card's own figure (RoomKept).
 static uint64_t UndrawnNear() {
 	static const auto& most = LiveSwitch::FindBase("hidden_near");
 	const auto         mib  = most.load(std::memory_order_relaxed);
@@ -1010,9 +1008,9 @@ void HiddenAhead::Miss(const Ahead::Span& span, uint64_t changes) {
 // KYTY_HIDDEN_AGAIN (hidden_again, 1 with the weave, 0 without; `set` live): what the last choice passed over, for its caches had it already, is
 // looked at every five seconds: once some of it has left them, a choice is made without a step taken.
 //
-// What is drawn no longer goes from its cache by its age, 20 s for a texture. A choice comes with a step or a new list, so while the player
-// stood still nobody noticed: in one wait before a hall 525 textures went, and 45 textures and 245 buffers of the hidden scenery were made only
-// with the first step (KytyPS5 v3 S438). One who waits at a door and then goes through takes that step into the scenery itself.
+// What is drawn no longer goes from its cache by its age, 20 s for a texture. A choice comes with a step or a new list: without this, what
+// goes while the player stands still would be missing at the next step, in one wait before a hall 45 textures and 245 buffers of the hidden
+// scenery. One who waits at a door and then goes through takes that step into the scenery itself.
 bool HiddenAhead::PassedOverLeft() {
 	static const auto& on = LiveSwitch::FindBase("hidden_again");
 	if (on.load(std::memory_order_relaxed) == 0) return false;
@@ -2055,8 +2053,8 @@ bool HiddenAhead::TakeOne() {
 	offer.piece->early.store(true, std::memory_order_relaxed); // (before it is taken: GiveBack may end it at once)
 	if (!offer.image) {
 		// (One the cache wouldn't have now, a page of the hot constants in it, stays in the table for its first use, as they all do where the
-		// game isn't held. Taken and refused it was let go, and made again with the next choice, every 5 s for as long as the player stood
-		// there. One another buffer is over by now goes, as before: nobody would ask for it.)
+		// game isn't held: taken and refused it would be let go, and made again with the next choice, every 5 s for as long as the player stands
+		// there. One another buffer is over by now goes: nobody would ask for it.)
 		if (auto& buffers = m_resources.GetBufferCache(); m_buffers.Untouched(*offer.piece) && !buffers.AheadWaits(offer.piece->begin, offer.piece->end))
 			id = buffers.AheadTake(*this, offer.piece->begin, offer.piece->Size());
 	} else if (m_images.Untouched(*offer.piece)) {
@@ -2382,7 +2380,7 @@ void GpuResourceManager::UsePipelinesAhead(PipelineCache& pipelines) {
 	m_hidden_ahead.UsePipelines(pipelines);
 }
 
-// Any thread: a write fault first ends a watch of the helper's, then is the caches' as before, unless nobody else watches the
+// Any thread: a write fault first ends a watch of the helper's, then is the caches', unless nobody else watches the
 // page: it is writable then, and the write goes on. (A page only the helper watched would else stay protected for ever: no
 // cache has anything to drop there.)
 bool GpuResourceManager::HandleFaultFirst(PageFaultAccess access, uint64_t fault_vaddr) noexcept {

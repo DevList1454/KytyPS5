@@ -5977,8 +5977,7 @@ bool BufferCache::HotOpenSlow(std::span<const GuestRange> ranges, std::span<cons
 	const auto back = [this](uint64_t base) { HotGiveBack(base); };
 	m_hot.Faults(back);
 	m_hot.Heads(ranges, back);
-	// (With bans that end, every pointer's own start too: a merged range names its first alone. At KYTY_HOT_BAN_FRAMES=0
-	// as before.)
+	// (Where bans end, the pointers' own starts too: KYTY_HOT_BAN_FRAMES.)
 	if (!starts.empty() && m_hot.BansEnd()) m_hot.Heads(starts, back);
 	if (m_hot.LiftsDue()) [[unlikely]] HotApply(false); // (before this preparation's syncs and its draw)
 	m_hot_scope = true;

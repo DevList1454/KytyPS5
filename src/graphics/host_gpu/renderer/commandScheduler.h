@@ -36,7 +36,7 @@ public:
 	void           Finish();
 	// Finish a complete dispatch; may submit, but never waits for the GPU.
 	void           CompleteDispatch();
-	// How many draws and dispatches of the game were completed (these two): what two lookups for the same one have alike.
+	// Moves with each call of these two (a dispatch, or a run of draws completed together): what two lookups for the same one have alike.
 	[[nodiscard]] uint64_t Actions() const noexcept { return m_actions; }
 	// Finish `draws` complete draws; may submit (KYTY_DRAW_BATCH), but never waits for the GPU.
 	void           CompleteDraws(uint32_t draws);

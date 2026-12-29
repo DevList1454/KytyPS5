@@ -883,10 +883,9 @@ uint32_t Image::CopyRows(uint64_t row_size, uint32_t rows, uint64_t capacity) no
 
 // KYTY_LAYERS_AT_ONCE (layers_at_once, 1 with the weave, 0 without; `set` live).
 //
-// A copy between two formats goes through a buffer, and went a layer at a time through its first bytes, with two barriers each. For the 360
-// layers of the light probes' depth, there and back, that was 2.8 ms of the GPU's time and 2 ms of the recording thread's, in the frames that
-// show something new. The layers of one level lie one behind the other in the buffer now, as many as it holds, 128 MiB: 1.3 ms and nothing to
-// speak of (KytyPS5 v3 S439). The bytes are the same.
+// A copy between two formats goes through a buffer. The layers of one level lie one behind the other in it, as many as it holds, 128 MiB. A layer
+// at a time through its first bytes (0) each needs two barriers: for the 360 layers of the light probes' depth, there and back, 2.8 ms of the
+// GPU's time instead of 1.3, and 2 ms of the recording thread's, in the frames that show something new. The bytes are the same.
 static void PlaceLayers(vk::BufferImageCopy& copy, bool deep, uint32_t first, uint32_t count) {
 	(deep ? copy.imageExtent.depth : copy.imageSubresource.layerCount) = count;
 	if (deep) copy.imageOffset.z = static_cast<int32_t>(first);

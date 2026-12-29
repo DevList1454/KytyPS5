@@ -43,13 +43,11 @@
 //   N and N: a head's pages are looked at once in N/8 frames, Heads), it may be hot again by the streak's rule. It is
 //   asked where a streak makes the page due (BanOver), and of one region a flip (EndBans), so that those nothing rewrites give their
 //   region's place back. A pointer that begins there later bans it again as the first one did: given back, its hole lifted before that
-//   preparation's syncs and draw. A page a pointer read faulted on (Faults) is banned for good.
+//   preparation's syncs and draw. A page a pointer read asked for (Faults) stays banned.
 //   The game moves its data between its 120 MiB blocks without a free: a block its pointers have left holds per-frame data
 //   next, which the rule takes as any other once the bans are over.
-//   Set while the game runs: to 0, bans that ended don't come back (0 is the rule without an end only from the start, or
-//   once the table was emptied, hot_constants 0); from 0, the bans made at 0 are over at once where no pointer begins.
-// - With N, every pointer's own start bans, not the merged ranges' alone (BufferCache::HotOpenSlow): a second pointer
-//   within 4 GiB above the first begins no range of its own.
+//   Set while the game runs, a ban made before is judged by the new N.
+// - With N, the starts are the pointers' own, those inside a merged range among them (BufferCache::HotOpenSlow).
 // - An unbounded preparation (PrepareBda, no bases) gives back every region with skipped pages and lifts every hole
 //   before its syncs, which sync as before; its pages stay hot, holed again at the next flip.
 // - Forgotten at a free and an unmap (BufferCache::DropFreedRange, DeleteUnmappedBuffers): given back, then unknown.

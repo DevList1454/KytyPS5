@@ -554,7 +554,7 @@ static bool PreloadByUseOn() {
 // KYTY_PLAN_AHEAD (live plan_ahead): the resource plans of hidden scenery's shaders (KYTY_HIDDEN_AHEAD names them) read by its helper
 // before their first draws: those the sweep sent out, and those the shader prefetch wrote for a program the game hasn't met
 // (ProgramCache::AskPlans). Else the GPU thread reads each at its first draw: ~72 us, 85 of them in the frame a hall comes into
-// view (KytyPS5 v3 S391). 0: that, as before.
+// view (0: so).
 static bool PlanAheadOn() {
 	static auto& on = LiveSwitch::FindBase("plan_ahead");
 	return on.load(std::memory_order_relaxed) != 0;
@@ -1036,20 +1036,19 @@ struct PipelineCache::ProgramCache {
 	// KYTY_WORLD_PLANS (live world_plans, 1 with the weave, 0 without): a world's plans come back while the game loads it, and leave last while
 	// it is played.
 	//
-	// Why. Plans left memory by their last use alone, whichever world they serve, and came back one by one at the draw that needed them: 0.2 ms
-	// each of the GPU thread's, 1.6 to 6.5 for the large ones of the lighting. After a few worlds some 3,700 in 23 minutes, in the first
-	// seconds after a load and wherever scenery came into view, 13 to 36 of them in a frame: up to 6.5 ms of it, once 27 (KytyPS5 v3 S438,
-	// S439). What the first one brought back with it (PreloadPlans: those last used at about the same time) was mostly of no use there: of
-	// 30,000 plans one in six.
+	// Why. By their last use alone plans leave memory whichever world they serve, and come back one by one at the draw that needs them: 0.2 ms
+	// each of the GPU thread's, 1.6 to 6.5 for the large ones of the lighting. After a few worlds that is some 3,700 in 23 minutes, in the first
+	// seconds after a load and wherever scenery comes into view, 13 to 36 of them in a frame: up to 6.5 ms of it, once 27. What the first one
+	// brings back with it (PreloadPlans: those last used at about the same time) is mostly of no use there: of 30,000 plans one in six.
 	// - Which world the game loads it says itself (SceneTags), seconds before its picture. Which plans belong to one: those a lookup used there in
 	//   this session, those its hidden scenery names (AskPlans), and those its recorded play names, where it was played before (KeepScenePlans).
 	//   What is looked up in the first OldWorldTime still draws the world that was left: on screen for a second yet.
 	// - They are read by the compile workers, with those there already as many as WorldMost: the large ones first, then those used last.
 	// - Over the budget the others go before them, and those after a thirtieth of the time: the world just left makes room for the one that came.
-	//   Its own only over a quarter more than the budget: a large world's 3,000 are to stay where that is 2,400 (32 GB of RAM, 23 of them free at
-	//   the start). Fewer are in memory all the same: before, those brought back beside the ones used stayed as long as they.
-	// - A preload under way as a program is erased is given up as before, but not marked as under way for good (loads_tracked): no worker and no
-	//   helper would have read those again.
+	//   Its own only over a quarter more than the budget: a large world's 3,000 are to stay where that is 2,400. Fewer are in memory
+	//   all the same than by their last use alone, where those brought back beside the ones used stay as long as they.
+	// - A preload under way as a program is erased is given up, and not marked as under way for good (loads_tracked): no worker and no helper would
+	//   read those again.
 	static bool WorldPlansOn() {
 		static auto& on = LiveSwitch::FindBase("world_plans");
 		return on.load(std::memory_order_relaxed) != 0;
@@ -1865,7 +1864,7 @@ struct PipelineCache::ProgramCache {
 		// said it wouldn't (Claim, NoteFlatAsked): where the game binds larger flat textures, or a sampler with a border, those near it
 		// are made ahead as they were before, and so are those the last PassedWindows windows had passed over by then (`passed`, their
 		// places, each group once, under follow_mutex), the nearest first. What older ones did is NextFlat's. (As many as a level's entry
-		// opens: some 600 forms new to play in 0.6 s, 236 of them in 0.1, KytyPS5 v3 S412.)
+		// opens: some 600 forms new to play in 0.6 s, 236 of them in 0.1.)
 		bool Waits(const Group& group) const {
 			return group.waits.load(std::memory_order_relaxed) && !flat_asked.load(std::memory_order_relaxed);
 		}

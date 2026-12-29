@@ -184,11 +184,10 @@ static bool IsGpuAddressRange(uint64_t vaddr, uint64_t size) {
 // ~160 entries, ~320 round trips, ~20 ms of the render thread's frame). Entries that overlap another, or are not fixed
 // MAP_DIRECT into reserved memory, run as before; so does every call of fewer than two such entries. (2: the UNMAP entries
 // too; one the call never runs, because an entry before it failed, has its GPU side rolled back: RollBackHoistedUnmaps.)
-// With the weave (KytyPS5 v3 S448): Demon's Souls keeps its frames' data in blocks of 120 MiB and takes another whenever two
+// With the weave: Demon's Souls keeps its frames' data in blocks of 120 MiB and takes another whenever two
 // frames in a row need more than those hold, 60 to 70 times in 24 minutes through six worlds. In the first world such a block
 // is one mapping; some worlds later free memory lies in pieces and it is 360 to 1,300. Told one by one, each waited for twice,
-// that was 1,400 turns of the GPU thread in one frame, which stood idle 7 to 21 ms of it for the game: 9 of a launch's 25
-// frames of 25 ms and more.
+// that is 1,400 turns of the GPU thread in one frame, which stands idle 7 to 21 ms of it for the game.
 struct BatchGpuSyncs {
 	bool                                       active = false, unmaps = false; // (unmaps: batch_map_syncs 2)
 	std::vector<std::pair<uint64_t, uint64_t>> hoisted, maps;
@@ -275,7 +274,7 @@ static void HoistMap(int index, uint64_t start, uint64_t size) {
 }
 
 // At the call's end: the ground of the MAP_DIRECT entries from `ran` on, where the call stopped, is in the GPU's table
-// again (with the call's deferred maps), as if the call had not come to them. (Before, an aperture lost it for good.)
+// again (with the call's deferred maps), as if the call had not come to them.
 static void RollBackHoistedMaps(int ran) {
 	for (const auto& ground: t_batch_gpu.ground)
 		if (ground.index >= ran) MapGpuRange(ground.start, ground.size);
@@ -1412,7 +1411,7 @@ static GuestPlacements& g_guest_placements = *new GuestPlacements(g_guest_placem
 
 // KYTY_BUFFER_PIECES (bufferPieces.cpp): the placements of 16 MiB and more, among them the game's large areas. Its page allocator
 // reserves one in one call (sceKernelReserveVirtualRange) and maps it at once with whatever runs of pages are free: whole in the first
-// world, in hundreds of mappings later (Demon's Souls, PlatformPageAllocator::RequestVirtualPages, eboot 0x80d9a0; KytyPS5 v3 S418).
+// world, in hundreds of mappings later (Demon's Souls, PlatformPageAllocator::RequestVirtualPages, eboot 0x80d9a0).
 // Always kept (some 0.03 us a call): whether the switch is on is decided on another thread, and it can be set live. Read by the game's
 // own threads only (GuestArea), who take each mapping's area along to the GPU thread: that one never waits for its lock.
 // What that allocator gets back whole it keeps mapped, joins with free ground beside it, another reservation's too, and hands out again
@@ -5220,7 +5219,7 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 	static auto& batch_switch = LiveSwitch::Find("batch_map_syncs", -1); // (-1: 1 with the weave, 2 under KYTY_SPECULATE=4, 0 otherwise)
 	const int64_t batch_mode  = BatchMapSyncs(batch_switch);
 	struct BatchScope {
-		int ran = INT32_MAX; // (the entry the call stopped at: batch_map_syncs 2's UNMAP entries after it never ran)
+		int ran = INT32_MAX; // (the entry the call stopped at: those from it on never ran, and get back what the GPU's table held of them)
 		~BatchScope() {
 			if (!t_batch_gpu.active) return;
 			const auto laid = t_batch_gpu.maps.size();

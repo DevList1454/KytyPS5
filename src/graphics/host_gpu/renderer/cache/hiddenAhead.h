@@ -11,7 +11,7 @@
 // - what the player would see from here by the game's own rule for size, asked again each second as they walk;
 // - buffers: the ranges that share a 16 KiB page as one run (the buffer cache gives such a page one buffer);
 // - each run's pages watched before they are read (src/local/ahead-table.h), its bytes copied over the card's copy engine in
-//   batches of at most 256 KB. The graphics queue does nothing for it.
+//   batches of some 256 KB. The graphics queue does nothing for it.
 // - then the textures: those of one layer in a block-compressed format and the 64 KB standard tiling (104 of that hall's 106),
 //   their tiling undone here, a 64 KB block at a time (src/local/ahead-untile.h: the copy engine has no shaders). Only the
 //   levels the game has streamed in, whose bytes come first in its memory; each further one as it comes in, while the
@@ -58,7 +58,7 @@
 // Which video memory. An image is made at its full size, though the game has loaded its small levels alone: the 500 round that hall
 // take 1.7 GB for 230 MB of bytes, the nearest 270 of them, with nearly all it needs, 0.95. So the nearest first, and at most 2 GiB
 // that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 1 GiB
-// under the line where the caches' collectors begin to take things, whose work is the GPU thread's: a hall's frame alone can ask for half
+// (1.5 where small things have blocks of their own, below) under the line where the caches' collectors begin to take things, whose work is the GPU thread's: a hall's frame alone can ask for half
 // of that. A 16 GB card leaves about 4 GiB under the line there in play. Within 768 MiB of it the farthest go again, before a collector
 // starts; past it all goes, the images first, 24 protections a frame (those of two at most).
 // What finds a place in the room between the things in the card's small blocks takes nothing of the card (KYTY_HOLES_FIRST, vma.cpp):

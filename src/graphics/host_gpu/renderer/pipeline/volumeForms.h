@@ -4,12 +4,12 @@
 // KYTY_FLAT_VOLUMES (cache/flatVolumes.cpp), its part in the shader prefetch. Play recorded a compute program met with a small flat
 // texture where it declares a volume by its form for a flat one. It is shown a volume there now, so what it asks for is the form for
 // one, which the recording has later or not at all: of the 2,155 such records of the release's play 1,540 have it before them, 303
-// after, 312 nowhere (KytyPS5 v3 S409). The prefetch would make those too late, and the GPU thread meet them: so the recording is
+// after, 312 nowhere. The prefetch would make those too late, and the GPU thread meet them: so the recording is
 // read as if play had asked for that form just before the flat one. The flat one stays: a larger texture bound there still needs it.
 //
 // KYTY_PREFETCH_FLAT_LATER (prefetch_flat_later, 1 with the weave; with KYTY_PREFETCH_PIECES): but behind all others, the guesses too,
-// since play asks for it no more: of the 199 programs two new players had recorded flat at m02_01's hall, the next one met every one with its
-// volume form and none flat. 1,868 of the release's, an eighth of the preparation's work (KytyPS5 v3 S412). Three kinds keep their place:
+// since play asks for it no more, but with its volume form: 1,868 of the release's, an eighth of the preparation's work. Three kinds keep
+// their place:
 // - The rule shows only a program that reads the volume by samples at level zero one: 7 forms of 7 programs that load texels are asked for
 //   still. No record says so, the program's translation does: the worker that makes it (its volume form comes first) makes such a
 //   program's flat forms at once (pipelineCache.cpp, MakeFlatAtOnce).

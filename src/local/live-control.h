@@ -146,7 +146,7 @@ inline void Flip() {
 		                                     C::PipelineUnaskedStore, C::PipelineUnaskedTwin, C::VideoMemoryWaitUs,
 		                                     C::WeaveHoldWaitUs, C::LockWaitUs, C::FreedBlockUs, C::SpareBlockUsed, C::SpareBlockMissed,
 		                                     C::PieceMemories, C::PieceMemoryUs, C::PieceRefused, C::PieceJoins,
-		                                     // (The draws the weave's workers made or left to this thread: KytyPS5 v3 S416. The holes are
+		                                     // (The draws the weave's workers made or left to this thread. The holes are
 		                                     // counted as a worker ends a parcel: of this frame's parcels, or of the next one's.)
 		                                     C::WeaveParcels, C::WeaveParcelsOpened, C::WeaveParcelsEmpty, C::WeaveParcelsRefusedLate,
 		                                     C::WeaveParcelsDistrusted, C::WeaveParcelsBehind,
@@ -360,8 +360,8 @@ inline void Profile(uint64_t id, double seconds, const char* path, bool process,
 
 inline void Measure(uint64_t id, double seconds, const char* label) {
 	// What is slow to read comes first at the window's start and last at its end, and what a frame moves next to the clock:
-	// the first look for a thread's name goes through every thread of the PC (30 to 100 ms), and with the flips read before
-	// it a first window counted the frames of that look too, 3 to 12 of them at 120 fps (KytyPS5 v3 S413, S414).
+	// the first look for a thread's name goes through every thread of the PC (30 to 100 ms): read after
+	// the flips, it would count its own frames into the first window, 3 to 12 of them at 120 fps.
 	(void)NamedThreadsCpuSeconds("Kyty.Ahead"), (void)NamedThreadsCpuSeconds("Kyty.Record"); // (both looked up before either is read)
 	const double ahead0  = NamedThreadsCpuSeconds("Kyty.Ahead");
 	const double record0 = NamedThreadsCpuSeconds("Kyty.Record");

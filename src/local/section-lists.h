@@ -1,6 +1,6 @@
 #ifndef EMULATOR_SRC_LOCAL_SECTION_LISTS_H_
 #define EMULATOR_SRC_LOCAL_SECTION_LISTS_H_
-// The game's own lists of scenery it holds in memory without showing it (KYTY_HIDDEN_AHEAD, src/local/ahead.h), read without
+// The game's own lists of scenery it holds in memory without showing it (KYTY_HIDDEN_AHEAD, cache/hiddenAhead.h), read without
 // changing anything and without a fault.
 //
 // Demon's Souls (01.007.000) divides a world into sections, each a few packages of scenery. A package comes into memory long

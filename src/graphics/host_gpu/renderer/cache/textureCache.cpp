@@ -1948,12 +1948,12 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 //
 // Why. A card's driver has no image that is both, so each turn copies one into the other. Of a surface taken so every frame the one not in
 // use waits here for a flip and is taken back. But the depth of the light probes (384x384, 360 layers, 135 MiB) turns only when they are lit
-// anew, each time scenery appears: by then its second image had gone to the image pool, among the textures nobody uses any more, which push it
-// out after 5 to 20 s in play. So the driver was asked for 135 MiB again, 3 to 5 ms of the GPU thread's in the very frame that shows something
-// new, and given them back later, 1.6 ms. While a level loads they turn every few flips: then two of them lay on the card, the one let go
-// still with the GPU (KytyPS5 v3 S438, S439).
+// anew, each time scenery appears: by then its second image would have gone to the image pool, among the textures nobody uses any more, which
+// push it out after 5 to 20 s in play. So the driver would be asked for 135 MiB again, 3 to 5 ms of the GPU thread's in the very frame that shows
+// something new, and given them back later, 1.6 ms. While a level loads they turn every few flips: then two of them would lie on the card, the one
+// let go still with the GPU.
 // - Kept is one that was let go here before and asked for again in the same shape: a surface that turned once and never again keeps nothing.
-// - As long as the other one stands. If that goes, with its memory or for another image there, this one goes as before.
+// - As long as the other one stands. If that goes, with its memory or for another image there, this one goes too.
 // - Its bytes are taken off what the image pool may hold (HoldPairs: from the next image that dies on), half of that at the most: it lay there
 //   after each turn anyway. Where that is full, those that haven't turned since the game loaded its world make room.
 // - Not while video memory has run out, nor for some seconds after: a buffer or a target the card has no memory for empties the image pool, and
@@ -3760,7 +3760,7 @@ bool TextureCache::DirtyForView(const Image& image, const ImageDesc& desc) {
 
 // KYTY_LEVELS_CURRENT (live levels_current, a weave base switch): a view's levels found clean are remembered with the image, until any of its
 // bytes gets dirty. A texture still streamed in stays dirty below the levels its views read, for as long as the game hasn't loaded them:
-// each use of it asked DirtyForView again, and the weave took it for one to refresh. 0: as before. 2, the verify value: DirtyForView asked
+// without this each use of it asks DirtyForView again, and the weave takes it for one to refresh (0: so). 2, the verify value: DirtyForView asked
 // each time all the same, and compared (levels_current_mismatch must read 0); but for the weave's workers, who can't read the dirty ranges.
 bool TextureCache::WrittenForView(const Image& image, const ImageDesc& desc) {
 	const auto mode  = s_levels_current->load(std::memory_order_relaxed);
@@ -6730,14 +6730,13 @@ void TextureCache::RetireStaleImages(uint64_t tick) {
 // KYTY_OLD_WORLD_FIRST (old_world_first, 2 with the weave, 0 without; `set` live; only where small things have blocks of their own, KYTY_SMALL_BLOCKS):
 // near the line where the caches clear, the textures of the world the game left go as it loads the next one, not 20 s after their last use.
 //
-// Why. A load takes 3 to 10 s, so the new world's textures were made while all of the old one's were still there, 1.6 to 2.5 GB of them, which
-// went 12 to 26 s after the new one was on screen. For that while the card held two worlds, and the blocks fetched for it stay (KytyPS5 v3
-// S435, S436).
+// Why. A load takes 3 to 10 s, so by their age alone all of the old world's textures, 1.6 to 2.5 GB, are still there while the new one's are made,
+// and go 12 to 26 s after it is on screen. For that while the card holds two worlds, and the blocks fetched for it stay.
 // - The game says when: it reads the map's list of what to load (SceneTags::Enter), 1 to 2.5 s before the first of the new textures.
 // - With 2 (1: not so) another level of the same world too, one in, one out: a player who takes an archstone from one to the next loads it over
-//   the first, and the two largest of Boletaria held 10.3 GB together, 8.6 one after the other (S440). Its textures go as the new one's are made, byte
+//   the first, and the two largest of Boletaria take 10.3 GB together, 8.6 one after the other. Its textures go as the new one's are made, byte
 //   for byte, those unused for the longest first; so the same level again (a death, a way back to its start), for which little is made, loses little.
-//   Of what is there as such a load begins the next level needs between one in twelve and one in five too (S444).
+//   Of what is there as such a load begins the next level needs between one in twelve and one in five too.
 // - What the character, the panel and the like need was made in a world before the one left, or it would have gone with that. So only what
 //   was made in the one left goes (within a world: what was made before this load). The first time that takes some both need: made again from
 //   the game's memory, as after 20 s, counted (old_world_again), and from then on left alone, for as long as loads still meet it (ForgetShared).

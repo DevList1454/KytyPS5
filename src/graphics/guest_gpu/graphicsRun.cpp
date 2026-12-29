@@ -3717,9 +3717,9 @@ uint32_t CommandProcessor::TryNativeIndirectAutoDraw(std::span<const uint32_t> p
 
 // The arguments of an indirect draw or dispatch, or a draw count (`address`: the game's, synchronized by the caller).
 // KYTY_ARGS_BACKING (live args_backing): where the GPU wrote elsewhere on their page a plain read faults, and that fault
-// waits for every readback under way and brings 512 KiB back: 0.4-4.5 ms for 16 or 20 bytes the GPU never wrote (KytyPS5
-// v3 S366). Read from the backing then, as every word a shader's tables are evaluated with is, where no GPU work wrote
-// them; the plain read where some did. 0: always the plain read, as before.
+// waits for every readback under way and brings 512 KiB back: 0.4-4.5 ms for 16 or 20 bytes the GPU never wrote.
+// Read from the backing then, as every word a shader's tables are evaluated with is, where no GPU work wrote
+// them; the plain read where some did. 0: always the plain read.
 static void ReadIndirectArgs(void* args, uint64_t address, uint64_t size) {
 	static auto& backing = LiveSwitch::FindBase("args_backing");
 	if (backing.load(std::memory_order_relaxed) != 0) {

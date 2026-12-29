@@ -856,7 +856,7 @@ private:
 	std::chrono::steady_clock::time_point m_load_began {}; // ... when the last of them began
 	// (What an image is marked with as it is registered: the world, and the load within it.)
 	[[nodiscard]] uint32_t WorldMark() const { return static_cast<uint32_t>(m_scene_generation << 16u | (m_scene_load & 0xffffu)); }
-	// RetireOldWorld's: the load of another world under way (`over`: none), when it began, the flip at which to look next; what it let go,
+	// RetireOldWorld's: the load of another world, or of another level of this one, under way (`over`: none), when it began, the flip at which to look next; what it let go,
 	// by address, until a while after; and the textures both worlds were seen to need. (An address alone isn't a texture: the game puts
 	// another there.)
 	struct TextureShape {

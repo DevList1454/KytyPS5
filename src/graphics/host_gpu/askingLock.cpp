@@ -59,7 +59,7 @@ void TrackingSpinLock::GiveWay(uint32_t& spins) const noexcept {
 // KYTY_PAGE_PATIENCE (page_patience, 200 with the weave, 0 without: at once; live): for so many microseconds of one wait the waiter
 // goes on asking, then it gives its processor away. It nearly always has the memory region's lock in its hand here, and a write
 // fault the table of mapped memory too, which others and the GPU thread wait for: given away, the processor came back 1.3 ms
-// later in a recording (KytyPS5 v3 S408, S414). A holder mostly needs some microseconds for its protections; one that has many to
+// later in a recording. A holder mostly needs some microseconds for its protections; one that has many to
 // give, waits for the address space or has lost its processor itself, longer. (Asked for some four times a second there.)
 void AskForPageRegion(const std::atomic_flag& lock, uint32_t spins) noexcept {
 	static auto&                   patience = LiveSwitch::FindBase("page_patience");

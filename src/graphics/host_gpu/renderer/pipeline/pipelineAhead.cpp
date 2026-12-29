@@ -27,7 +27,7 @@ uint64_t DigestWords(std::span<const uint32_t> words) {
 // list's shaders, BuildRectListShaders): the stage, the wave size, the descriptor bindings, the components fetched of each
 // vertex attribute, the parameters exported and read. The hash and the table flag are for its log lines. Creation reading
 // more of it one day needs it here and in SameProgram.
-// All of it in words, one after another: the record keeps 20,000 of them (some 40 words each, where a CompiledInfo and its
+// All of it in words, one after another: the record keeps one for each recorded vertex and pixel translation (some 40 words each, where a CompiledInfo and its
 // vectors take 1.2 KB), and two are compared as they lie.
 bool IsParameter(const ShaderRecompiler::IR::StageInput& input) {
 	return input.kind == ShaderRecompiler::IR::StageInputKind::Parameter;
@@ -80,7 +80,7 @@ bool SameProgram(const uint32_t* kept, const CompiledInfo& drawn) {
 }
 
 // A form's stored module, for a helper: made of its place the first time (one of two made at once is left over: an entry of
-// 88 bytes). Null: its SPIR-V doesn't read back.
+// the store's list). Null: its SPIR-V doesn't read back.
 vk::ShaderModule ModuleOf(Form& form) {
 	if (const auto made = form.module.load(std::memory_order_acquire); made != VK_NULL_HANDLE) return vk::ShaderModule(made);
 	if (form.damaged.load(std::memory_order_relaxed)) return nullptr;

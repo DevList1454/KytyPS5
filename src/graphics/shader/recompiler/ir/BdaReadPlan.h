@@ -37,8 +37,7 @@ struct BdaReadPlan {
 [[nodiscard]] bool EvaluateBdaReadPlan(const BdaReadPlan& plan, const ResourceSnapshot& snapshot,
                                        std::vector<GuestRange>& output);
 // The same, and, where `output` merged ranges that touch, the ranges of the spans that begin none of `output`'s added to
-// `starts`: a second pointer within 4 GiB above the first is inside its range (hot-constants.h bans the pages every
-// pointer begins at).
+// `starts` (hot-constants.h asks for the pages every pointer begins at).
 [[nodiscard]] bool EvaluateBdaReadPlan(const BdaReadPlan& plan, const ResourceSnapshot& snapshot,
                                        std::vector<GuestRange>& output, std::vector<GuestRange>& starts);
 } // namespace Libs::Graphics::ShaderRecompiler::IR

@@ -56,11 +56,11 @@ inline constexpr std::string_view HandOutEnd = "48 8b 05 ?? ?? ?? ?? 48 8b 00 48
                                                "41 5c 41 5d 41 5e 41 5f 5d c3";
 inline constexpr std::string_view HandOutFill = "48 89 44 24 10 88 50 70 48 89 58 58 48 89 48 60 c6 40 71 01";
 inline constexpr size_t HandOutEndAt = 0x285, HandOutSite = 0x29d, HandOutFillAt = 0x3e2, MovedAnswer = 5; // (mov rax, [rsp + 0x10])
-// A block descriptor: size at +0x50, mapped bytes at +0x58, address at +0x60; its allocator list node at +0x20 (the node's
-// owner, the descriptor, at +0x20; the next node at +0x30; the list's head at +0x38).
+// A block descriptor: the size asked for at +0x58 (WholeAt), what of it is mapped at +0x50, its address at +0x60; its allocator list
+// node at +0x20 (the node's owner, the descriptor, at +0x20; the next node at +0x30; the list's head at +0x38).
 inline constexpr uint32_t SizeAt = 0x50, MappedAt = 0x58, AddressAt = 0x60, NodeAt = 0x20, NextAt = 0x30, ListAt = 0x38;
-// (By the hand-out's code it is the other way round: +0x58 is the size asked for, +0x50 what of it is mapped. The same where a block is
-// mapped whole, the only case the two above are used for; the block's size, mapped or not, is this one.)
+// (SizeAt and MappedAt are named the other way round. They are only held against each other, for a block mapped whole, where the two are
+// the same; the block's size, mapped or not, is this one.)
 inline constexpr uint32_t WholeAt = 0x58;
 // The statistics object's pools, PoolStride apart: the free list's head node at +0x28 (no owner; the first node at +0x38),
 // the free blocks at +0x48, the free blocks' mapped 64 KiB pages at +0x70.

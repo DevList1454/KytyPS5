@@ -6,10 +6,10 @@
 // The driver keeps the machine code of every pipeline in blocks of video memory, each as large as all before it: at 65 MiB of code it
 // takes one of 64 MiB, at 129 one of 128. Windows gives the processor its view of a block page by page, 1.5 us each: 25 ms for the
 // first, 53-69 for the second, under a lock of the driver that every thread which makes a pipeline waits for. A new player coming into
-// a hall of Demon's Souls met the first in the frame after it, 25 ms of 80 (KytyPS5 v3 S408). The driver keeps its blocks when what
+// a hall of Demon's Souls meets the first in the frame after it, 25 ms of 80. The driver keeps its blocks when what
 // is in them goes. So pipelines nobody runs fill them, as the emulator starts and again each time the game loads a world (then
 // nothing comes of it while there is room for them, and else the next block), all alive at once, then freed. Stored pipelines and
-// graphics ones lie in the same blocks (S409).
+// graphics ones lie in the same blocks.
 //
 // The fillers are compiled once a PC and driver, 2 s of one thread, with the flag that hands out their binaries: a pipeline compiled so
 // leaves no copy in the driver's own cache, which kept 1 MiB of each of the others. Their binaries are kept packed (some 2 KiB each),

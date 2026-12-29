@@ -1,6 +1,6 @@
 #ifndef EMULATOR_SRC_LOCAL_AHEAD_TABLE_H_
 #define EMULATOR_SRC_LOCAL_AHEAD_TABLE_H_
-// What a helper has copied out of the game's memory ahead of its first use (KYTY_HIDDEN_AHEAD, ahead.h), by address, with a
+// What a helper has copied out of the game's memory ahead of its first use (KYTY_HIDDEN_AHEAD, cache/hiddenAhead.h), by address, with a
 // watch of its own on the pages copied.
 //
 // A piece is a range of guest memory and what was made of it. Its pages are watched before they are read, so that any write
@@ -15,7 +15,8 @@
 // - A write that faults: WriteFault, before the others are asked. A page nobody but this table watches would else stay
 //   write-protected, and the write would fault on it for ever.
 // - A write through the emulator's second view of the memory, which no protection stops: Written, after the bytes are there. (A
-//   copy taken before them then finds its page marked; one taken after has them.)
+//   copy taken before them then finds its page marked; one taken after has them.) And before them too where another thread may take
+//   the piece over meanwhile, or where the pages are made writable for a write to come.
 // - Memory unmapped: Unmapped, once the pages no longer count as mapped (Watch asks that of pages of a piece the table has). Under
 //   pages copied, the piece is over: other memory comes there. Elsewhere in it, nothing is lost: the game reserves a texture's
 //   whole range and gives each larger level its memory as it streams it in, and the emulator clears those addresses first.
@@ -220,7 +221,7 @@ private:
 	struct Free {
 		void operator()(void* memory) const { std::free(memory); }
 	};
-	// (8 MiB of address space, zeroed by the system as its pages are touched: some 2 KiB for each GiB of the game's memory.)
+	// (8 MiB of address space, zeroed by the system as its pages are touched: some 8 KiB for each GiB of the game's memory.)
 	std::unique_ptr<std::atomic<uint64_t>[], Free> m_granules;
 	std::unique_ptr<std::map<uint64_t, uint32_t>>  m_shared; // granules two pieces lie in, and how many
 };

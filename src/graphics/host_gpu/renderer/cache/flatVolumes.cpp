@@ -9,12 +9,12 @@
 // Why the picture is the same. Which programs: those that read the place by samples at level zero alone (LevelZeroVolumes), 1,286 of
 // the 1,293 known to have met a flat texture there; for the others nothing changes. A volume's sample at level zero picks its texels
 // by the first two coordinates as a 2D texture's does, and between the two slices round the third. Here both are the one slice,
-// unless the sampler has a border on the third axis: then the texture stays flat (ShowFlatVolumes). KytyPS5 v3 S409 compared
-// every known pair of versions on an RX 9070 XT, bit for bit.
+// unless the sampler has a border on the third axis: then the texture stays flat (ShowFlatVolumes). Every known
+// pair of versions was compared on an AMD card, bit for bit.
 //
 // The volume is a copy beside the texture's own image, which every other use of it keeps: both made from the game's bytes and told of
 // each write to them, as two images of guest textures over one memory are (NoteGuestAlias), and freed as those are when the memory
-// becomes a target or storage. Only of 2 to 16 texels a side: what stands in for something else is as small as this, a larger
+// becomes a target or storage. Only of 16 texels a side at the most, and more than one in all: what stands in for something else is as small as this, a larger
 // texture is bound for its own sake, for good, so that its version is worth making and its copy would cost memory.
 //
 // Asked on the GPU thread, once a lookup of a program that has such a place and a 2D texture in it: a dispatch whose set of images the

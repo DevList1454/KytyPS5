@@ -3,16 +3,16 @@
 
 // KYTY_PIPELINE_AHEAD (live pipeline_ahead): the pipelines the release's recorded play holds of hidden scenery's shaders
 // (KYTY_HIDDEN_AHEAD names them, cache/hiddenAhead.h), made of the static store by its helper (shaderAhead.h) before their draws. A
-// new player's session has made none: the frame in which a hall of Demon's Souls comes into view fetched 91 one by one at their
-// first draws, 20 ms, all of them recorded and stored (KytyPS5 v3 S391). The record, which the shader prefetch reads for its
+// new player's session has made none: the frame in which a hall of Demon's Souls comes into view would fetch 91 one by one at their
+// first draws, 20 ms, all of them recorded and stored. The record, which the shader prefetch reads for its
 // programs, names for each pair of shaders which translations play drew it with and in which state: 3.5 for a pair on average, of
 // which up to four are fetched, those first whose state most of the session's last 400 pipelines had.
 //
 // A pair the warmup made a pipeline of gets none (NoteMade): a returning player's own recording has what they draw with it, and none
-// of 510 fetched beside it in a walk was used (KytyPS5 v3 S393).
+// of 510 fetched beside it in a walk was used.
 //
 // The game's cache holds a pipeline for each pair of shader ids, so it wants several of one content: two shaders often have
-// one translation, and so do two forms of one (42 of that frame's 99, S392). One is fetched for each recorded pipeline, not
+// one translation, and so do two forms of one (42 of that frame's 99). One is fetched for each recorded pipeline, not
 // for each content, and any of a content serves any draw of it (Recorded::Take).
 //
 // A draw takes one only where every input a pipeline is made of is the same (Drawn, Recorded::Take): the state, the target
@@ -84,7 +84,7 @@ struct PairKey {
 	bool     operator==(const PairKey&) const = default;
 };
 
-// The pipeline a draw or dispatch needs, by all it is made of. Points into the caller's own.
+// The pipeline a draw needs, by all it is made of. Points into the caller's own.
 struct Drawn {
 	uint64_t                                  digest = 0; // its content: all below but the programs (0: a module's hash is not known)
 	PairKey                                   pair;
@@ -181,7 +181,7 @@ private:
 		bool                         its_own = true; // made of this recipe's forms, not another's of its content (Take)
 	};
 	using HeldMap = std::unordered_multimap<uint64_t, HeldPipeline>;
-	static constexpr uint32_t PerPair     = 4;    // pipelines fetched for a pair (KytyPS5 v3 S391: 94-96 % of what is drawn)
+	static constexpr uint32_t PerPair     = 4;    // pipelines fetched for a pair (94-96 % of what is drawn)
 	static constexpr uint32_t History     = 400;  // the last pipelines drawn whose states count
 	// What is held unused (NVIDIA's driver takes ~220 KB of RAM each, scene-tags.h). The nearest scenery is named first; the last
 	// quarter is for the first two of a pair. (All that a hall and what lies round it names: 330 pairs the session hadn't met.)

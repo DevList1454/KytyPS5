@@ -223,7 +223,7 @@ public:
 		// last bound in (local/scene-tags.h: noted once per scene).
 		uint64_t         recipe      = 0;
 		mutable uint64_t scene_noted = 0;
-		// (KYTY_PIPELINE_AHEAD) One of the release's recorded pipelines was used up for it (PipelineAhead::Recorded).
+		// (KYTY_PIPELINE_AHEAD) The record of the release's pipelines was told of it already (PipelineAhead::Recorded): the warmup doesn't tell it again.
 		bool ahead_noted = false;
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 		// Immutable encoding plan; queued packets keep their own shared ownership.

@@ -51,8 +51,8 @@ inline Registry g_registry;
 
 // KYTY_FAULT_NOTE_LOG (live fault_note_log): a buffer made or destroyed is appended here, 40 bytes, and goes into the
 // registry's map later: past FoldAt notes on the buffer reclaimer's thread (`wake`; where there is none, by the thread
-// that notes), and before a report reads the map. Each note went into the map at once: up to 65,536 entries, ~1 us, 0.9 ms
-// of the frame in which a hall's 873 buffers are made (KytyPS5 v3 S391). 0: at once, as before, what waits first.
+// that notes), and before a report reads the map. At once each costs ~1 us in a map of up to 65,536 entries, 0.9 ms
+// of the frame in which a hall's 873 buffers are made. 0: at once, what waits first.
 // `mutex` is held for an append or a swap, never with the map's work; taken inside the registry's (FoldNotes), never the
 // other way round.
 struct NoteLog {

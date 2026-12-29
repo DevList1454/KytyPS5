@@ -225,20 +225,20 @@ static uint64_t DeadImageBytes(); // (the image pool's: LogBlocks)
 //
 // Why. The driver gets a block back only when nothing lies in it. While a level loads, its buffers and textures are made between those of
 // the level before, which go some 20 s later: then every block holds a few that stay. In 27 minutes through five worlds on a 16 GB card
-// no block of the first minute ever went back, one of them for the sake of 0.3 MiB; at the end 4.5 GB of the 14.2 in use were room
-// between things (KytyPS5 v3 S433). All that watches the video memory in use goes by whole blocks: past the caches' critical level the
+// no block of the first minute ever goes back, one of them for the sake of 0.3 MiB; at the end 4.5 GB of the 14.2 in use are room
+// between things. All that watches the video memory in use goes by whole blocks: past the caches' critical level the
 // large areas get no memory of their own any more (KYTY_BUFFER_PIECES), so that each time one grows it is made anew, which takes more
 // blocks and keeps the card there.
 // - What goes in: things of 16 MiB and less, some 99 in 100: the game's buffers, the tiler's scratch buffers, and images that shaders
 //   only sample. A block of 64 MiB is empty sooner, and what is larger no longer has them between itself and the next: it fits again
 //   where another large one was. What the GPU draws into stays where it was: few come and go.
 // - Of the buffers those of 2 MiB and less alone. A texture there is of 5.4 MiB at most but for one in a hundred, and so is the room one
-//   leaves: a buffer of 13 MiB fitted into 14 of 104 blocks that had 2.4 GB of room between them, and a block was fetched for it (v3
-//   S435, S436). There were 70 of those, 424 MiB, beside 2,300 smaller ones. KYTY_SMALL_BLOCKS=2: up to 16 MiB, as the textures.
+//   leaves: a buffer of 13 MiB fits into 14 of 104 blocks that have 2.4 GB of room between them, and a block is fetched for it.
+//   KYTY_SMALL_BLOCKS=2: up to 16 MiB, as the textures.
 // - Not where blocks are 64 MiB already (a card under 13 GiB), nor where the game's buffers have a pool of their own (on a card short of video
 //   memory, or with KYTY_BUFFER_DEFRAG=1): that one marks them its own way.
 // - A block of 64 MiB is fetched from AMD's Windows driver in 2.3 ms, one of 256 in 6.0. How many there are costs a submission nothing
-//   there (16 to 128 of them, S434).
+//   there (16 to 128 of them).
 // VMA doesn't look whether a thing may lie in the memory type of a pool it is named. The specification does: the types are the same for
 // all buffers of the same usages, a buffer of fewer usages has at least these; and the same for all colour images of optimal tiling,
 // whatever their format, size and other usages, but for a few flags (IsSmallImage). So the pool is made if one of each kind has the same.
@@ -269,7 +269,7 @@ void GraphicContext::MakeSmallPool() {
 	if (small_pool != nullptr) small_pool_type = of_buffers, SpareBlock::SmallPoolThere();
 	if (LiveSwitch::AtStart("small_blocks") == 2) small_buffer = SmallThing;
 	std::printf("Small blocks: %s (KYTY_SMALL_BLOCKS=0 turns them off)\n",
-	            small_pool == nullptr        ? "no pool, this driver wants buffers and textures in different memory"
+	            small_pool == nullptr        ? "no pool: this driver wants buffers and textures in different memory, or gave none"
 	            : small_buffer == SmallThing ? "things of video memory of 16 MiB and less in blocks of 64 MiB"
 	                                         : "textures of 16 MiB and less, buffers of 2, in blocks of 64 MiB");
 }
@@ -307,13 +307,12 @@ bool GraphicContext::LeaveSmallPool(VmaAllocationCreateInfo& info) const {
 // KYTY_HOLES_FIRST (holes_first, 1 with the weave, 0 without; `set` live; only beside the pool above): a hole is room.
 //
 // What is asked whether the card has room for it (a memory for one of the game's large areas, KYTY_BUFFER_PIECES; a hidden texture,
-// KYTY_HIDDEN_AHEAD) was measured against the video memory in use, by whole blocks, and as if it took a new one. But the blocks have room
-// between things, 2 to 4 GB of it on a 16 GB card after some worlds, and what goes there takes nothing of the card. An area refused is
-// made anew at each growth instead, in memory of its own: 693 times in the ten minutes after a card had passed the line, 255 MiB a second
-// at the end, which kept it past the line for good (KytyPS5 v3 S433, S434).
-// So the allocator is asked first, for a place in a block it has: no block is fetched under its lock. No place: the rule as before.
-// And up to that line, whatever else waits: hidden scenery stood still beside a gigabyte of such room from 256 MiB under it on (S435). What
-// is drawn needs some of it, or fetches blocks in its stead: HiddenAhead::RoomKept. With 2 as before that: by the figure, and filled to the brim.
+// KYTY_HIDDEN_AHEAD) would else be held against the video memory in use, by whole blocks, and as if it took a new one. But the blocks have
+// room between things, 2 to 4 GB of it on a 16 GB card after some worlds, and what goes there takes nothing of the card. An area refused is
+// made anew at each growth instead, in memory of its own, which can keep a card that has passed the line past it for good.
+// So the allocator is asked first, for a place in a block it has: no block is fetched under its lock. No place: the card's figure decides.
+// And up to that line, whatever else waits: what is drawn needs some of that room, or fetches blocks in its stead (HiddenAhead::RoomKept).
+// 2: hidden scenery by the card's figure alone, and the holes filled to the brim.
 bool GraphicContext::HolesFirst() const {
 	static const auto& on = LiveSwitch::FindBase("holes_first");
 	return small_pool != nullptr && on.load(std::memory_order_relaxed) != 0;
@@ -1112,7 +1111,7 @@ static bool LooksLike(const VmaBlockMetadata& data, const std::vector<VmaAllocat
 }
 
 // The allocator offers the first of a pool's blocks with room, and lets only its last one go when that is empty. Both are right once the fullest come
-// first, but it sorts by one swap a call: after a level's textures have gone, hundreds of pairs can be out of order (S434). Its whole
+// first, but it sorts by one swap a call: after a level's textures have gone, hundreds of pairs can be out of order. Its whole
 // sort, a defragmentation's, is private: an explicit instantiation may name it.
 static void SortNow(VmaBlockVector& blocks);
 template <void (VmaBlockVector::*Sort)()>

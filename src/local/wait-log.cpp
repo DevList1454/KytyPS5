@@ -162,7 +162,7 @@ std::string Said(const Place& place, bool places_only = false) {
 // emulator's own module (their return addresses: at work, the instruction itself is another at each look), the most frequent first.
 class LongFrame {
 public:
-	static constexpr double From = 20.0, Every = 2.0; // ms (a look a millisecond made such a frame 3.6 % longer at the desk)
+	static constexpr double From = 20.0, Every = 2.0; // ms (a look a millisecond makes such a frame 3.6 % longer)
 
 	LongFrame() { (void)LocalPlatform::ModuleOf(reinterpret_cast<const void*>(&UnixMs), &m_exe, nullptr, 0); }
 	void Add(const Stack& stack) {
