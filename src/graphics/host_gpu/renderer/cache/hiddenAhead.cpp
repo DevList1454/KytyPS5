@@ -2130,6 +2130,15 @@ BufferId BufferCache::NewBuffer(uint64_t vaddr, uint64_t size) {
 	return CreateBuffer(vaddr, size);
 }
 
+// Whether the game's memory there is mapped, and shown there alone. (While the game maps beside it, the emulator has it out of the table of
+// mappings for some milliseconds: a no is asked again once that is over. What the caches would make in its stead reads that memory, and waits for
+// the same.)
+static bool ShownOnce(uint64_t address, uint64_t size) {
+	if (LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(address, size)) return true;
+	LibKernel::Memory::AwaitMappingChanges(address, size);
+	return LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(address, size);
+}
+
 // Whether a run made ahead can't be a buffer of this cache now, though none is over it.
 bool BufferCache::AheadWaits(uint64_t begin, uint64_t end) {
 	return !LightAheadTaken(begin, end) && LightAheadCheck(begin, end - begin, m_gc_tick) != LightAhead::Refusal::Count;
@@ -2148,7 +2157,7 @@ BufferId BufferCache::AheadTake(HiddenAhead& ahead, uint64_t vaddr, uint64_t siz
 	if (answer == Answer::Taken) {
 		auto& run = static_cast<HiddenAhead::Run&>(*piece);
 		// (As KYTY_LIGHT_AHEAD asks of a buffer it is about to make, now that this one is to be registered.)
-		if (LightAheadTaken(run.begin, run.end) ||
+		if (LightAheadTaken(run.begin, run.end) || ((LightAheadCheck(run.begin, run.Size(), m_gc_tick) != LightAhead::Refusal::Count) && !ShownOnce(run.begin, run.Size())) ||
 		    LightAheadCheck(run.begin, run.Size(), m_gc_tick) != LightAhead::Refusal::Count) {
 			table.CancelTake(run);
 			answer = Answer::Refused;
@@ -2250,7 +2259,7 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 		// (Nor where its memory is shown at another address by now, as LightAheadCheck asks of a buffer: a write there since the copy met no
 		// watch.)
 		if (!HiddenAhead::SameTexture(made.info, info) || m_buffer_cache.HasGpuDirtyBytes(begin, info.data.size) ||
-		    (whole != begin && !LibKernel::Memory::IsUniqueGuestBackingRangeAcrossMappings(begin, whole - begin))) {
+		    (whole != begin && !ShownOnce(begin, whole - begin))) {
 			table.CancelTake(made);
 			answer = Answer::Refused;
 		} else {
