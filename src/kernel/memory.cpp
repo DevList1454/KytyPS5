@@ -5150,6 +5150,11 @@ int KYTY_SYSV_ABI KernelMtypeprotect(const void* addr, size_t len, int type, int
 	return KernelMprotect(addr, len, prot);
 }
 
+// (batch_map_syncs for a call. A function of its own: KernelBatchMap2 keeps the shape by which the compiler's profile knows it.)
+static int64_t BatchMapSyncs(const std::atomic<int64_t>& value) {
+	return value.load(std::memory_order_relaxed) < 0 && Weave::Enabled() ? 1 : ModeFourDefault(value, 2);
+}
+
 int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
                                   int* num_entries_out, int flags) {
 	PRINT_NAME();
@@ -5179,7 +5184,7 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 	// entry, their GPU-side unmaps now in one command; their GPU-side maps gathered (MapGpuRange) and made in one at
 	// the end, however the call ends.
 	static auto& batch_switch = LiveSwitch::Find("batch_map_syncs", -1); // (-1: 1 with the weave, 2 under KYTY_SPECULATE=4, 0 otherwise)
-	const int64_t batch_mode  = batch_switch.load(std::memory_order_relaxed) < 0 && Weave::Enabled() ? 1 : ModeFourDefault(batch_switch, 2);
+	const int64_t batch_mode  = BatchMapSyncs(batch_switch);
 	struct BatchScope {
 		int ran = INT32_MAX; // (the entry the call stopped at: batch_map_syncs 2's UNMAP entries after it never ran)
 		~BatchScope() {
