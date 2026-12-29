@@ -19,6 +19,7 @@
 
 #include "ahead-copy.h"
 #include "device-fault.h"
+#include "gpu-thread-work.h"
 #include "light-ahead.h"
 #include "live-control.h" // (the flips' times)
 #include "live-counters.h"
@@ -2030,6 +2031,7 @@ bool HiddenAhead::AtLimit(uint64_t flips) {
 }
 
 void HiddenAhead::TakeHeld() {
+	GpuThreadWork::Scope work(GpuThreadWork::Uploads); // (the performance panel's "Memory": nothing the game asked for)
 	const auto start = Clock::now();
 	while (TakeOne())
 		if (Clock::now() - start >= HeldSlice) break;
