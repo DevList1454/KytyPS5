@@ -66,7 +66,7 @@ constexpr size_t   AskNames = 2;      // ... at a time: the pipeline cache's loc
 constexpr auto     TurnTime  = 7us;   // (at rest: what a thread whose processor it took waits, but for the last reads' own time)
 constexpr auto     SureAfter = 500ms; // the second reading of a package's lists
 constexpr auto     UnreadFor = 500ms; // (a world's lists that can't be read: so long what was made for it stays)
-constexpr uint32_t PartlessLooks = 5; // (the same for a package's)
+constexpr uint32_t PartlessLooks = 5; // (the same for a package's, and for a texture's object)
 constexpr uint32_t UnreadChoices = 8; // (and so many choices ask for shaders that can't be read)
 constexpr auto     LostEvery = 5000ms; // (what was taken over unused, and let go by its cache)
 constexpr auto     HoldShown = 20s;                    // what was made for a package, once it is shown
@@ -917,6 +917,12 @@ void HiddenAhead::FollowLevels() {
 		texture->shared = 0;
 		SectionLists::Texture read;
 		const bool            there = m_reader->ReadTexture(texture->object, read);
+		// (Its object not to be read just now, as the lists that name it for a moment: looked at again.)
+		if (!there && texture->unread++ < PartlessLooks) {
+			++at;
+			continue;
+		}
+		if (there) texture->unread = 0;
 		if (there && read.descriptor == texture->descriptor) {
 			++at;
 			continue;

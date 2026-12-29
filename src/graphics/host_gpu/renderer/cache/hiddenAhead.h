@@ -139,6 +139,7 @@ public:
 		float                   distance = 0.0f;               // (the nearest package's that names it, at the last choice)
 		std::vector<uint32_t>   owners;
 		std::atomic<uint64_t>   slot {0}; // (taken: its image's in the texture cache, as SlotOf has it)
+		uint32_t                unread = 0; // looks in a row that couldn't read its object
 		uint64_t                shared = 0; // (a further level's memory is shown elsewhere too: how often mappings had changed then)
 		[[nodiscard]] uint64_t LevelEnd(uint32_t level) const { return surface.mips[level].offset + surface.mips[level].size; }
 		// The levels that are on the card whole: the first bytes of it.
