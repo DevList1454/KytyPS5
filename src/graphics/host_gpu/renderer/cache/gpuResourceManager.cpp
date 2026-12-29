@@ -300,8 +300,10 @@ void GpuResourceManager::MapMemoryBatch(const std::vector<std::pair<uint64_t, ui
 			MapOnGpuThread(ranges[i].first, ranges[i].second);
 		}
 	};
+	const auto start = __rdtsc();
 	if (m_gpu) m_gpu->SendCommandSync(map);
 	else map();
+	LiveCounters::Add(LiveCounters::GpuMapKt, (__rdtsc() - start) >> 10u); // (as a range's by itself: kernel/memory.cpp, MapGpuRange)
 }
 
 // batch_map_syncs: a guest batch's ranges unmapped on the GPU thread in one command (each as UnmapMemory does, not
@@ -318,8 +320,10 @@ void GpuResourceManager::UnmapMemoryBatch(const std::vector<std::pair<uint64_t, 
 			AheadUnmapped(vaddr, size, releasing);
 		}
 	};
+	const auto start = __rdtsc();
 	if (m_gpu == nullptr) unmap();
 	else m_gpu->SendCommandSync(unmap);
+	LiveCounters::Add(LiveCounters::GpuUnmapKt, (__rdtsc() - start) >> 10u);
 }
 
 void GpuResourceManager::UnmapMemory(uint64_t vaddr, uint64_t size, bool releasing) {
