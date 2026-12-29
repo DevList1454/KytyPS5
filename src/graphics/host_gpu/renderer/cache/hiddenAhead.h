@@ -41,7 +41,8 @@
 // Value 3, for a test of the frame rate: what is made is let go and made again without end.
 //
 // Which processor time. The helper runs off the GPU thread's core, and only while the weave's workers have no parcel to make
-// (Weave::WorkLeft), which it asks between two pieces of a batch and as it reads. At the priority of the game's threads: nearly all
+// (Weave::WorkLeft), which it asks between two pieces of a batch and as it reads. (A look at
+// the lists goes on beside them all the same, 40 us in five milliseconds.) At the priority of the game's threads: nearly all
 // it does holds something others wait for, a lock, or (as it copies a thing's bytes) the slot of a reader of the memory's second view,
 // which keeps every writer of it waiting, the GPU thread's too. Below it, on a PC whose processors are busy, it would be put aside holding
 // that for some 15 ms. The lists it reads in a way nobody waits for (ReadLists). So at rest, when it looks at them and does nothing else, it
