@@ -698,6 +698,7 @@ size_t TextureCache::ReclaimImageMemory(uint64_t bytes, bool all) {
 		return false;
 	});
 	std::erase_if(victims, [&](ImageId id) { return !DetachImage(id); });
+	freed += KeptPairs();
 	TakePairs(victims); // (KYTY_KEEP_PAIRS)
 	size_t   held       = 0;
 	uint64_t held_bytes = 0;
@@ -1952,9 +1953,11 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 // still with the GPU (KytyPS5 v3 S438, S439).
 // - Kept is one that was let go here before and asked for again in the same shape: a surface that turned once and never again keeps nothing.
 // - As long as the other one stands. If that goes, with its memory or for another image there, this one goes as before.
-// - Its bytes come out of what the image pool may hold (HoldPairs), half of that at the most: it lay there after each turn anyway.
-// - Not while video memory has run out, nor for some seconds after.
-// Taken back, it is what an image made anew is (Image::PrepareReuse): all of its bytes are copied into it.
+// - Its bytes are taken off what the image pool may hold (HoldPairs: from the next image that dies on), half of that at the most: it lay there
+//   after each turn anyway. Where that is full, those that haven't turned since the game loaded its world make room.
+// - Not while video memory has run out, nor for some seconds after, nor over the line where the collector runs: a buffer or a target the card
+//   has no memory for empties the image pool, and can't reach one kept here.
+// Taken back, it is what an image made anew is (Image::PrepareReuse), and gets the other one's bytes as that would.
 ImageId TextureCache::MakePairImage(const ImageInfo& info) {
 	if (const auto pair = m_pairs.find({info.data.address, info.pixel_format}); pair != m_pairs.end() && pair->second.shape == ShapeOf(info))
 		pair->second.back = true;
@@ -1976,9 +1979,14 @@ bool TextureCache::KeepsPair(uint64_t address, const ParkedImage& parked, uint64
 	auto& pair = m_pairs[key];
 	if (!(pair.shape == shape)) pair = {shape};
 	if (const auto trims = m_graphics.ImagePoolTrims(); std::exchange(m_pool_trims, trims) != trims) m_pairs_off = tick;
-	const bool out = m_pairs_off != 0 && m_pairs_off > m_tick_clock.Before(tick, StaleTime);
+	const bool out = (m_pairs_off != 0 && m_pairs_off > m_tick_clock.Before(tick, StaleTime)) ||
+	                 m_total_used_memory >= m_collects_above.load(std::memory_order_relaxed);
+	if (!pair.back || out) return false;
 	// (One kept already has its place: another takes none from it.)
-	return pair.back && !out && (parked.kept || m_pair_bytes + image->AccountedSize() <= m_graphics.ImagePoolLimit() / 2);
+	if (parked.kept || m_pair_bytes + image->AccountedSize() <= m_graphics.ImagePoolLimit() / 2) return true;
+	for (auto& [at, held]: m_parked)
+		if (held.kept && held.tick < m_scene_tick) held.other = {}; // (it goes with the next flip, and this one finds room at its next turn)
+	return false;
 }
 
 uint64_t TextureCache::KeptPairs() const {
