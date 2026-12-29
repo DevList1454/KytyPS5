@@ -79,7 +79,6 @@ constexpr auto     AskLater = 500ms;                       // (what couldn't be 
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
 constexpr auto     HoleEvery = 1000ms;                     // (after no room was found between the things in the card's blocks)
 constexpr uint64_t RoomStep = uint64_t {64} << 20u;        // (more than the room kept there must be in the small blocks to take of it: KeepRoom)
-constexpr uint64_t UndrawnNear = uint64_t {1024} << 20u;   // (while room is kept, for UndrawnImages)
 constexpr auto     LeaveEvery = 21s;                       // (what the texture cache has already goes there by its age, 20 s: until then the room isn't asked for again)
 
 // The driver's own functions: the recording layer's stand in the default dispatcher.
@@ -465,11 +464,24 @@ bool HiddenAhead::RoomInHoles(uint64_t size, Clock::time_point now) {
 	return m_usage < Line() && (kept == 0 || SmallRoom(now) >= kept + RoomStep + size);
 }
 
+// KYTY_HIDDEN_NEAR (hidden_near, MiB; 2048 with the weave; `set` live): so many of the images nobody has drawn are held at the most while room
+// is kept; 1024: half of what is held elsewhere, as it was.
+//
+// The images round the player want what they want whatever the card holds: round one hall 1.6 GB. With 1 GiB the farthest of them waited, and
+// gave way to nearer ones one a second as the player walked on, while the small blocks had 0.8 to 1.1 GiB of room of which 0.3 was to be left
+// (RoomKept): 36 were not there when the hall came into view, 6 where all were held (KytyPS5 v3 S438, S439). What is to be left for what is
+// drawn is said by that rule, by the card's own figure.
+static uint64_t UndrawnNear() {
+	static const auto& most = LiveSwitch::FindBase("hidden_near");
+	const auto         mib  = most.load(std::memory_order_relaxed);
+	return std::min(UndrawnImages, (mib > 0 ? static_cast<uint64_t>(mib) : uint64_t {1024}) << 20u);
+}
+
 // (The nearer the mark the fewer, down to UndrawnNear there: at one step the memory given back at the mark would be taken again under it.)
 uint64_t HiddenAhead::UndrawnMost() const {
 	if (!m_graphics.HolesAlways()) return UndrawnImages;
 	const uint64_t line = Line(), mark = line - std::min(line, GraphicContext::NearLine);
-	return std::min(UndrawnImages, UndrawnNear + (mark - std::min(mark, m_usage)));
+	return std::min(UndrawnImages, UndrawnNear() + (mark - std::min(mark, m_usage)));
 }
 
 // (An image in memory of its own, where that is left under the line: none while room is kept, or the blocks it fetches are what that is to save.)
@@ -482,8 +494,8 @@ void HiddenAhead::KeepRoom(Clock::time_point now) {
 	m_next_keep = now + UsageEvery;
 	const uint64_t kept = RoomKept();
 	if (kept == 0) return;
-	if (const uint64_t undrawn = Undrawn(); undrawn > UndrawnNear + RoomStep) {
-		GiveFarthest(undrawn - UndrawnNear, true, now);
+	if (const uint64_t undrawn = Undrawn(), most = UndrawnNear(); undrawn > most + RoomStep) {
+		GiveFarthest(undrawn - most, true, now);
 		return;
 	}
 	const uint64_t room = SmallRoom(now), wanted = kept + (m_waiting_textures.empty() && m_waiting.empty() ? 0 : 2 * RoomStep);

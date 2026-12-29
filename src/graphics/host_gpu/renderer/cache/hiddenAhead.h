@@ -64,7 +64,7 @@
 // textures of 16 MiB and less are made there first, up to the line; past it what has memory of its own goes, not they. Where the
 // nearest finds none, a smaller one may. But that room is what the textures drawn next need, or each fetches a block for good: from 1.5 GiB
 // under the line on the more of it is left the closer the line is (RoomKept): the dead textures kept for reuse go for that, then what is
-// farthest away; no image gets memory of its own any more, and 1 GiB of them that nobody has drawn is the most.
+// farthest away; no image gets memory of its own any more.
 // A buffer, small beside them, needs 256 MiB under the line (512 once it was short); without those one of 2 MiB and less goes into such
 // room too, and the textures don't wait for the others. Where a T# isn't held whole (12 GB cards and less) buffers alone are made, as long as they fit under the same line.
 #include "ahead-table.h"
