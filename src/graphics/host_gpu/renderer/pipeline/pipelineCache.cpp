@@ -6862,7 +6862,7 @@ void PipelineCache::KeepScene(uint32_t scene) {
 // once every recorded one was made), and the scene tags are saved every SaveSeconds, until m_warmup_stop.
 void PipelineCache::SceneLoop(uint64_t compute_video) {
 	constexpr int64_t SaveSeconds = 15;
-	uint64_t          seen        = m_scene_seen;
+	uint64_t          seen        = ProgramCache::WorldPlansOn() ? m_scene_seen : SceneTags::Generation();
 	auto              saved       = std::chrono::steady_clock::now();
 	while (!m_warmup_stop.load(std::memory_order_relaxed)) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
