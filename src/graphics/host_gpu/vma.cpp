@@ -309,9 +309,23 @@ bool GraphicContext::LeaveSmallPool(VmaAllocationCreateInfo& info) const {
 // made anew at each growth instead, in memory of its own: 693 times in the ten minutes after a card had passed the line, 255 MiB a second
 // at the end, which kept it past the line for good (KytyPS5 v3 S433, S434).
 // So the allocator is asked first, for a place in a block it has: no block is fetched under its lock. No place: the rule as before.
+// And up to that line, whatever else waits: hidden scenery stood still beside a gigabyte of such room from 256 MiB under it on (S435). What
+// is drawn needs some of it, or fetches blocks in its stead: HiddenAhead::RoomKept. With 2 as before that: by the figure, and filled to the brim.
 bool GraphicContext::HolesFirst() const {
 	static const auto& on = LiveSwitch::FindBase("holes_first");
 	return small_pool != nullptr && on.load(std::memory_order_relaxed) != 0;
+}
+
+bool GraphicContext::HolesAlways() const {
+	static const auto& on = LiveSwitch::FindBase("holes_first");
+	return small_pool != nullptr && on.load(std::memory_order_relaxed) == 1;
+}
+
+uint64_t GraphicContext::SmallRoom() const {
+	if (small_pool == nullptr) return 0;
+	VmaStatistics statistics {};
+	vmaGetPoolStatistics(allocator, small_pool, &statistics);
+	return statistics.blockBytes - std::min(statistics.blockBytes, statistics.allocationBytes);
 }
 
 void GraphicContext::AskHole(VmaAllocationCreateInfo& info, uint64_t bytes) const {
@@ -960,6 +974,32 @@ void GraphicContext::FreeAheadImages() {
 		g_ahead_images_any.store(false, std::memory_order_release);
 	}
 	for (const auto& [image, allocation]: images) vmaDestroyImage(allocator, image, allocation);
+}
+
+// (KYTY_HOLES_FIRST, HiddenAhead::KeepRoom.) Not what the GPU draws into: the game makes the same few of those again every frame. Their
+// vmaDestroyImage is the caller's time; the pool's lock is held for one walk over it.
+uint64_t GraphicContext::DropDeadTextures(uint64_t bytes) const {
+	std::array<PooledImage, 32> gone;
+	size_t                      count = 0;
+	uint64_t                    sum   = 0;
+	{
+		const std::scoped_lock lock(g_image_pool_mutex);
+		size_t                 kept = 0;
+		for (size_t at = 0; at < g_image_pool.size(); ++at) {
+			const auto& dead = g_image_pool[at];
+			if (sum < bytes && count < gone.size() && dead.bytes <= SmallThing &&
+			    IsTextureUsage(static_cast<vk::ImageUsageFlags>(static_cast<VkImageUsageFlags>(dead.key.back())))) {
+				sum += dead.bytes;
+				gone[count++] = dead;
+			} else if (kept++ != at) {
+				g_image_pool[kept - 1] = dead;
+			}
+		}
+		g_image_pool.resize(kept);
+		g_image_pool_bytes -= sum;
+	}
+	for (size_t i = 0; i < count; ++i) FreePooledImage(allocator, gone[i].image, gone[i].allocation);
+	return sum;
 }
 
 void GraphicContext::DeleteImage(VulkanImage& image) {

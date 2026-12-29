@@ -78,6 +78,9 @@ constexpr uint64_t PoolBlock = uint64_t {64} << 20u;       // (the helper's memo
 constexpr auto     AskLater = 500ms;                       // (what couldn't be made is asked for again)
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
 constexpr auto     HoleEvery = 1000ms;                     // (after no room was found between the things in the card's blocks)
+constexpr uint64_t RoomStep = uint64_t {64} << 20u;        // (more than the room kept there must be in the small blocks to take of it: KeepRoom)
+constexpr uint64_t UndrawnNear = uint64_t {1024} << 20u;   // (while room is kept, for UndrawnImages)
+constexpr auto     LeaveEvery = 21s;                       // (what the texture cache has already goes there by its age, 20 s: until then the room isn't asked for again)
 
 // The driver's own functions: the recording layer's stand in the default dispatcher.
 const vk::detail::DispatchLoaderDynamic& Vk() {
@@ -273,13 +276,17 @@ void HiddenAhead::Main() {
 		if (any) Usage();
 		const uint64_t line     = any ? Line() : UINT64_MAX;
 		const bool     critical = m_usage >= line;
-		if (critical) {
+		if (critical && m_graphics.HolesAlways()) {
+			// (What lies in a hole gives the card nothing back: it stays. Nothing more is made until the figure is under the line again.)
+			if (now >= m_next_give) m_next_give = now + GiveEvery, GiveBackOwn();
+		} else if (critical) {
 			ForgetAll();
 			m_next_look = now + 10s;
 		} else if (m_usage > line - std::min(line, ImagesGiven) && now >= m_next_give) {
 			m_next_give = now + GiveEvery;
-			GiveBack(m_usage + ImagesLeft - line, -std::numeric_limits<float>::infinity(), true);
+			GiveBack(m_usage + OwnLeft() - line, -std::numeric_limits<float>::infinity(), true);
 		}
+		if (any) KeepRoom(now);
 		if (now >= m_next_look) {
 			Look(now);
 			m_next_look = now + LookEvery;
@@ -400,7 +407,7 @@ void HiddenAhead::Rank() {
 	// (The nearest that waits for the room others hold gets it from those farther by a quarter and five metres: walking to and fro
 	// on the spot moves nothing.)
 	const auto next = std::ranges::find_if(m_waiting_textures, [](const auto& texture) { return !texture->begun; });
-	if (next != m_waiting_textures.end() && Undrawn() + (*next)->Size() > UndrawnImages)
+	if (next != m_waiting_textures.end() && Undrawn() + (*next)->Size() > UndrawnMost())
 		GiveBack((*next)->Size(), (*next)->distance + std::abs((*next)->distance) * 0.25f + 5.0f, false);
 }
 
@@ -434,6 +441,81 @@ void HiddenAhead::GiveBack(uint64_t bytes, float beyond, bool caches) {
 		}
 		m_images.GiveUp(*texture, Why::Displaced); // (LetGo frees it, at the frames' pace)
 		given += texture->Size();
+	}
+}
+
+// (KYTY_HOLES_FIRST) The room between the things in the small blocks that is left for what is drawn: a texture shown next, that found none,
+// would fetch a block for good. As much as the card's figure is past the mark 1.5 GiB under the line: nothing while there is plenty, the
+// more the closer it comes.
+uint64_t HiddenAhead::RoomKept() const {
+	const uint64_t line = Line(), mark = line - std::min(line, GraphicContext::NearLine);
+	return m_graphics.HolesAlways() && m_usage > mark ? std::min(m_usage - mark, GraphicContext::NearLine) : 0;
+}
+
+uint64_t HiddenAhead::SmallRoom(Clock::time_point now) {
+	if (now >= m_next_room) m_next_room = now + UsageEvery, m_small_room = m_graphics.SmallRoom();
+	return m_small_room;
+}
+
+bool HiddenAhead::RoomInHoles(uint64_t size, Clock::time_point now) {
+	if (!m_graphics.HolesAlways()) return true;
+	const uint64_t kept = RoomKept();
+	return m_usage < Line() && (kept == 0 || SmallRoom(now) >= kept + RoomStep + size);
+}
+
+uint64_t HiddenAhead::UndrawnMost() const { return RoomKept() != 0 ? UndrawnNear : UndrawnImages; }
+
+// (An image in memory of its own, where that is left under the line: none while room is kept, or the blocks it fetches are what that is to save.)
+uint64_t HiddenAhead::OwnLeft() const { return m_graphics.HolesAlways() ? GraphicContext::NearLine : ImagesLeft; }
+
+// Who makes room: first the dead textures the image pool keeps for reuse (as long as others wait for a place too), then the farthest nobody
+// has drawn.
+void HiddenAhead::KeepRoom(Clock::time_point now) {
+	if (now < m_next_keep || m_images.AnyGone()) return; // (what went before is freed first)
+	m_next_keep = now + UsageEvery;
+	const uint64_t kept = RoomKept();
+	if (kept == 0) return;
+	if (const uint64_t undrawn = Undrawn(); undrawn > UndrawnNear + RoomStep) {
+		GiveFarthest(undrawn - UndrawnNear, true, now);
+		return;
+	}
+	const uint64_t room = SmallRoom(now), wanted = kept + (m_waiting_textures.empty() ? 0 : 2 * RoomStep);
+	if (room < wanted && m_graphics.DropDeadTextures(wanted - room) != 0) m_next_room = now; // (asked again the next time)
+	else if (room < kept) GiveFarthest(kept - room, false, now);
+}
+
+// So many bytes of the images nobody has drawn, the farthest first: those in holes, or (`any`) those with memory of their own and then
+// these. One taken over in a wait (TakeHeld) is the texture cache's: no longer kept from going stale there, it goes by its age.
+void HiddenAhead::GiveFarthest(uint64_t bytes, bool any, Clock::time_point now) {
+	std::vector<std::pair<float, Texture*>> own, holes;
+	for (const auto& [begin, texture]: m_textures)
+		if (texture->begun && (!texture->taken.load(std::memory_order_relaxed) || texture->early.load(std::memory_order_relaxed)))
+			(texture->in_hole ? holes : own).emplace_back(texture->distance, texture.get());
+	uint64_t given = 0;
+	bool     left  = false;
+	for (auto* const some: {&own, &holes}) {
+		if (some == &own && !any) continue;
+		std::ranges::sort(*some, std::ranges::greater {});
+		for (const auto& [distance, texture]: *some) {
+			if (given >= bytes) break;
+			if (texture->taken.load(std::memory_order_acquire)) {
+				if (now < m_next_leave) continue;
+				texture->early.store(false, std::memory_order_relaxed);
+				texture->keep.store(false, std::memory_order_relaxed);
+				left = true;
+			} else m_images.GiveUp(*texture, Why::Displaced); // (LetGo frees it, at the frames' pace)
+			given += texture->Size();
+		}
+	}
+	if (left) m_next_leave = now + LeaveEvery;
+}
+
+void HiddenAhead::GiveBackOwn() {
+	GiveBack(std::numeric_limits<uint64_t>::max(), -std::numeric_limits<float>::infinity(), true);
+	for (const auto& [begin, run]: m_runs) {
+		if (run->in_hole || run->buffer == VK_NULL_HANDLE) continue;
+		if (run->taken.load(std::memory_order_acquire)) run->keep.store(false, std::memory_order_relaxed);
+		else m_buffers.GiveUp(*run, Why::Displaced);
 	}
 }
 
@@ -970,9 +1052,9 @@ bool HiddenAhead::StillFull() {
 	if (nearest == nullptr) return false;
 	constexpr uint64_t Apart = uint64_t {16} << 20u;
 	const uint64_t     line  = Line();
-	if (hole && Undrawn() + nearest->Size() <= UndrawnImages && m_usage < line) return false;
-	return Undrawn() + nearest->Size() > UndrawnImages || m_usage >= line ||
-	       line - m_usage < nearest->Size() + ImagesLeft - RoomLeft + RoomAgain + Apart;
+	if (hole && Undrawn() + nearest->Size() <= UndrawnMost() && m_usage < line) return false;
+	return Undrawn() + nearest->Size() > UndrawnMost() || m_usage >= line ||
+	       line - m_usage < nearest->Size() + OwnLeft() - RoomLeft + RoomAgain + Apart;
 }
 
 // (Before something is made: the figure of this moment. Where nothing is shown, as a level loads, no flip brings one.)
@@ -1035,12 +1117,9 @@ bool HiddenAhead::OpenLane() {
 	return true;
 }
 
-// A run's buffer, as the buffer cache makes one (Buffer::Buffer), in the pool of its own.
-bool HiddenAhead::Begin(Run& run) {
-	if (!Alone(run.begin, run.Size())) { // (before a buffer is made for it: a run is made whole, or not at all)
-		m_buffers.GiveUp(run, Mapped(run.begin, run.Size()) ? Why::Shared : Why::NotThere);
-		return false;
-	}
+// A run's buffer, as the buffer cache makes one (Buffer::Buffer), in the pool of its own; or (KYTY_HOLES_FIRST) in room the card's small
+// blocks have: as BeginInHole, no block fetched, bound here.
+bool HiddenAhead::MakeBuffer(Run& run, bool in_hole) {
 	VkBufferCreateInfo info {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 	info.size  = run.Size();
 	info.usage = static_cast<VkBufferUsageFlags>(AllFlags | vk::BufferUsageFlagBits::eShaderDeviceAddress);
@@ -1049,10 +1128,52 @@ bool HiddenAhead::Begin(Run& run) {
 	info.queueFamilyIndexCount = 2;
 	info.pQueueFamilyIndices   = families;
 	VmaAllocationCreateInfo allocation {};
-	allocation.pool  = m_graphics.ahead_buffer_pool;
-	allocation.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
-	if (vmaCreateBuffer(m_graphics.allocator, &info, &allocation, &run.buffer, &run.allocation, nullptr) != VK_SUCCESS) {
-		run.buffer = VK_NULL_HANDLE;
+	VmaAllocationInfo       place {};
+	if (in_hole) {
+		m_graphics.AskHole(allocation, run.Size());
+		allocation.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
+	} else {
+		allocation.pool  = m_graphics.ahead_buffer_pool;
+		allocation.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+	}
+	if (vmaCreateBuffer(m_graphics.allocator, &info, &allocation, &run.buffer, &run.allocation, &place) != VK_SUCCESS) {
+		run.buffer     = VK_NULL_HANDLE;
+		run.allocation = nullptr;
+		return false;
+	}
+	if (in_hole && Vk().vkBindBufferMemory(m_graphics.device, run.buffer, place.deviceMemory, place.offset) != VK_SUCCESS) {
+		Unmake(run);
+		return false;
+	}
+	run.in_hole = in_hole;
+	return true;
+}
+
+void HiddenAhead::Unmake(Run& run) {
+	if (run.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(m_graphics.allocator, run.buffer, run.allocation);
+	run.buffer     = VK_NULL_HANDLE;
+	run.allocation = nullptr;
+}
+
+// (The nearest first. One larger than what lies in the small blocks waits for room of the helper's own.)
+bool HiddenAhead::SmallRunFirst(Clock::time_point now) {
+	if (!m_graphics.HolesAlways() || now < m_next_run_hole) return false;
+	const auto fits = std::ranges::find_if(m_waiting, [&](const auto& run) { return run->Size() <= m_graphics.small_buffer; });
+	if (fits == m_waiting.end() || !RoomInHoles((*fits)->Size(), now)) return false;
+	if (fits != m_waiting.begin()) {
+		auto run = std::move(*fits);
+		m_waiting.erase(fits);
+		m_waiting.push_front(std::move(run));
+	}
+	return true;
+}
+
+bool HiddenAhead::Begin(Run& run) {
+	if (!Alone(run.begin, run.Size())) { // (a run is made whole, or not at all)
+		m_buffers.GiveUp(run, Mapped(run.begin, run.Size()) ? Why::Shared : Why::NotThere);
+		return false;
+	}
+	if (run.buffer == VK_NULL_HANDLE && !MakeBuffer(run, false)) {
 		m_buffers.GiveUp(run, Why::NoMemory);
 		return false;
 	}
@@ -1090,8 +1211,8 @@ void HiddenAhead::Made(Texture& texture, const vk::ImageCreateInfo& create, VkIm
 	made.state = {.access_mask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, .layout = vk::ImageLayout::eGeneral};
 }
 
-bool HiddenAhead::WorthAHole(uint64_t size, Clock::time_point now) const {
-	return size <= GraphicContext::SmallThing && (now >= m_next_hole || size < m_no_hole);
+bool HiddenAhead::WorthAHole(uint64_t size, Clock::time_point now) {
+	return size <= GraphicContext::SmallThing && (now >= m_next_hole || size < m_no_hole) && RoomInHoles(size, now);
 }
 
 // (KYTY_HOLES_FIRST) Begin's image in room the card's small blocks have already, among the caches' own things: no block is fetched, so
@@ -1121,6 +1242,7 @@ bool HiddenAhead::BeginInHole(Texture& texture, Clock::time_point now) {
 	}
 	Made(texture, create, image, memory);
 	texture.in_hole = true;
+	m_small_room -= std::min(m_small_room, texture.Size());
 	LiveCounters::Add(LiveCounters::HiddenAheadInHoles);
 	return true;
 }
@@ -1170,26 +1292,33 @@ uint64_t HiddenAhead::Texture::Whole() const {
 	return whole;
 }
 
+// (By the last flip's figure.) Nothing that waits can have a place: no run by the line or in a hole, no texture either.
+bool HiddenAhead::Stuck() {
+	const auto textures = [this] { return m_waiting_textures.empty() || (m_full && StillFull()); };
+	if (!m_short) return m_waiting.empty() && m_full && StillFull();
+	return !m_graphics.HolesAlways() || ((m_waiting.empty() || !SmallRunFirst(Clock::now())) && textures());
+}
+
 // One batch: the next runs' bytes into the staging memory, each piece's pages watched first, then the next textures', then over the
 // copy engine.
 bool HiddenAhead::Make(Clock::time_point now) {
 	if (m_waiting.empty() && m_waiting_textures.empty()) return false;
 	// (Without room as of the last flip's figure: that is asked again of nobody, however long it stays so. Usage.)
-	if (Flipping() && (m_short || (m_waiting.empty() && m_full && StillFull()))) {
+	if (Flipping() && Stuck()) {
 		m_paced = false;
 		return false;
 	}
-	if (!Room(BatchBytes, now) || !OpenLane()) return false;
+	if ((!Room(BatchBytes, now) && !m_graphics.HolesAlways()) || !OpenLane()) return false;
 	m_turns          = false; // (from here on it works)
 	const auto start = Clock::now();
-	m_paced = m_full = false;
+	m_paced = m_full = m_runs_wait = false;
 	m_staged = m_batch = 0;
 	m_slices.clear();
 	m_image_slices.clear();
 	m_new_images.clear();
 	m_filled.clear();
 	StageRuns(now);
-	if (m_waiting.empty()) StageTextures(now);
+	if (m_waiting.empty() || m_runs_wait) StageTextures(now);
 	if (m_stop.load(std::memory_order_acquire)) return false;
 	if (m_batch == 0) {
 		// (A texture was to be filled further, and its memory had gone: Ready again with what it has.)
@@ -1235,7 +1364,18 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 		auto run = m_waiting.front();
 		run->changes = LibKernel::Memory::BackingOffsetChanges();
 		if (run->copied == 0 && run->buffer == VK_NULL_HANDLE) {
-			if (!Room(run->Size(), now)) break;
+			const bool room = Room(run->Size(), now);
+			if (!room) {
+				m_runs_wait = true;
+				if (!SmallRunFirst(now)) {
+					Unspent();
+					break;
+				}
+				if (m_waiting.front() != run) { // (looked at as any that comes to the front)
+					Unspent();
+					continue;
+				}
+			}
 			if (m_resources.GetBufferCache().AheadCovered(run->begin, run->end)) { // (its first use came first)
 				Unask({run->begin, run->end});
 				m_told.skipped++;
@@ -1244,7 +1384,13 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 				Unspent();
 				continue;
 			}
+			if (!room && !MakeBuffer(*run, true)) { // (it keeps its place in the queue)
+				m_next_run_hole = now + HoleEvery;
+				Unspent();
+				break;
+			}
 			if (!m_buffers.Add(run)) { // (what lies there still is on its way out)
+				Unmake(*run);
 				Unask({run->begin, run->end});
 				m_refused = true;
 				Tell(false, Why::InTheWay);
@@ -1258,7 +1404,8 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 				Unspent();
 				continue;
 			}
-			m_usage += run->Size();
+			if (run->in_hole) m_small_room -= std::min(m_small_room, run->Size());
+			else m_usage += run->Size();
 		}
 		const uint64_t size = std::min({run->Size() - run->copied, BatchBytes - m_batch, Ahead::WatchBytes});
 		const uint64_t from = run->begin + run->copied;
@@ -1283,7 +1430,7 @@ void HiddenAhead::StageRuns(Clock::time_point now) {
 // Those that are over leave the queue. (Taken between two batches: the rest is the texture cache's, and its image isn't looked at
 // here any more.)
 std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point now, bool& room) {
-	uint64_t   undrawn = UINT64_MAX; // (asked once, where it is needed)
+	uint64_t   undrawn = UINT64_MAX, most = 0; // (asked once, where they are needed)
 	const bool holes   = m_graphics.HolesFirst();
 	bool       asked = false, capped = false;
 	room = true;
@@ -1299,18 +1446,19 @@ std::shared_ptr<HiddenAhead::Texture> HiddenAhead::NextTexture(Clock::time_point
 		if (texture->begun) return texture;
 		if (undrawn == UINT64_MAX) {
 			undrawn  = Undrawn();
-			m_capped = undrawn + texture->Size() > UndrawnImages;
+			most     = UndrawnMost();
+			m_capped = undrawn + texture->Size() > most;
 		}
 		if (holes) { // (room by the line is the nearest's alone; a hole it doesn't fit is taken from it by none)
-			const bool fits = undrawn + texture->Size() <= UndrawnImages;
+			const bool fits = undrawn + texture->Size() <= most;
 			const bool next = !std::exchange(asked, true);
 			capped |= next && !fits;
-			room = next && fits && RoomUnderLine(texture->Size() + ImagesLeft, now);
+			room = next && fits && RoomUnderLine(texture->Size() + OwnLeft(), now);
 			if (room || (fits && !capped && WorthAHole(texture->Size(), now))) return texture;
 			++at;
 			continue;
 		}
-		room = room && undrawn + texture->Size() <= UndrawnImages && Room(texture->Size() + ImagesLeft - RoomLeft, now); // (none farther goes before it)
+		room = room && undrawn + texture->Size() <= most && Room(texture->Size() + ImagesLeft - RoomLeft, now); // (none farther goes before it)
 		if (room) return texture;
 		++at;
 	}
@@ -1559,7 +1707,7 @@ const char* HiddenAhead::WhyWaits() const {
 	if (m_short) return " (video memory short)";
 	if (!m_full) return "";
 	if (m_capped) return " (as many images as are held at most)";
-	return m_graphics.HolesFirst() ? " (textures: under 1 GiB left to the caches' line, no hole for the next)" : " (textures: under 1 GiB left to the caches' line)";
+	return m_graphics.HolesFirst() ? " (textures: too little left to the caches' line, no hole for the next, or no more than what is drawn may need)" : " (textures: under 1 GiB left to the caches' line)";
 }
 
 // Nothing made for 2 s after something was: one line. And one every 30 s at most where nothing could be made.

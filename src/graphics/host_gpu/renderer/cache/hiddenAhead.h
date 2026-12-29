@@ -59,10 +59,14 @@
 // that nobody has drawn: once that is full a nearer one takes the place of the farthest. And only while what is in use stays 1 GiB
 // under the line where the caches' collectors begin to take things, whose work is the GPU thread's: a hall's frame alone can ask for half
 // of that. A 16 GB card leaves about 4 GiB under the line there in play. Within 768 MiB of it the farthest go again, before a collector
-// starts; past it all goes, the images first, 24 protections a frame (those of two at most). What finds a place in the room between
-// the things in the card's small blocks takes nothing of the card: textures of 16 MiB and less are made there first, up to the 256 MiB under
-// the line a buffer needs, and don't go again for the 768 (KYTY_HOLES_FIRST, vma.cpp). Where the nearest finds none, a smaller one may. A buffer, small beside them, needs 256 MiB (512 once it was short). Where a T# isn't held whole (12 GB cards and less) buffers
-// alone are made, as long as they fit under the same line.
+// starts; past it all goes, the images first, 24 protections a frame (those of two at most).
+// What finds a place in the room between the things in the card's small blocks takes nothing of the card (KYTY_HOLES_FIRST, vma.cpp):
+// textures of 16 MiB and less are made there first, up to the line, and stay past it, where only what has memory of its own goes. Where the
+// nearest finds none, a smaller one may. But that room is what the textures drawn next need, or each fetches a block for good: from 1.5 GiB
+// under the line on the more of it is left the closer the line is (RoomKept): the dead textures kept for reuse go for that, then what is
+// farthest away; no image gets memory of its own any more, and 1 GiB of them that nobody has drawn is the most.
+// A buffer, small beside them, needs 256 MiB under the line (512 once it was short); without those one of 2 MiB and less goes into such
+// room too, and the textures don't wait for the others. Where a T# isn't held whole (12 GB cards and less) buffers alone are made, as long as they fit under the same line.
 #include "ahead-table.h"
 #include "common/slotVector.h"
 #include "section-lists.h"
@@ -114,6 +118,7 @@ public:
 		uint64_t              copied     = 0; // its bytes on the card so far
 		uint64_t              changes    = 0; // how often mappings had changed before its memory was last asked after
 		std::vector<uint32_t> owners;         // the packages that name it (their serials)
+		bool                  in_hole = false; // (as a texture's: letting it go gives the card nothing back)
 	};
 
 	// A texture's image over the whole of its memory, filled from the smallest levels on (their bytes come first). Between two
@@ -274,12 +279,24 @@ private:
 	void               GiveBack(uint64_t bytes, float beyond, bool caches); // the farthest images nobody has drawn, farther than that
 	[[nodiscard]] uint64_t Undrawn();                               // the bytes of images made and not drawn yet
 	[[nodiscard]] uint64_t Line() const;                            // the video memory in use from which a collector works
-	[[nodiscard]] bool Begin(Run& run);             // its buffer; false: none for now
+	[[nodiscard]] bool Begin(Run& run);             // its buffer, if it has none; false: none for now
+	[[nodiscard]] bool MakeBuffer(Run& run, bool in_hole); // ... in memory of the helper's own, or in room the card's blocks have
+	void               Unmake(Run& run);
+	[[nodiscard]] bool SmallRunFirst(Clock::time_point now); // (no room by the card's figure) one that a hole may take comes to the front
 	[[nodiscard]] bool Begin(Texture& texture);     // its image
 	[[nodiscard]] bool BeginInHole(Texture& texture, Clock::time_point now); // ... in room the card's blocks have; false: none found
 	static void        Made(Texture& texture, const vk::ImageCreateInfo& create, VkImage image, VmaAllocation memory);
 	[[nodiscard]] bool Within(const vk::ImageCreateInfo& create, uint64_t size) const; // the limits of such images
-	[[nodiscard]] bool WorthAHole(uint64_t size, Clock::time_point now) const; // whether to look for one so large now
+	[[nodiscard]] bool WorthAHole(uint64_t size, Clock::time_point now); // whether to look for one so large now
+	[[nodiscard]] bool RoomInHoles(uint64_t size, Clock::time_point now); // ... whether that leaves enough for what is drawn
+	[[nodiscard]] uint64_t RoomKept() const;                             // that much
+	[[nodiscard]] uint64_t SmallRoom(Clock::time_point now);             // the room in the small blocks, as of a moment ago
+	void               KeepRoom(Clock::time_point now);                  // dead textures dropped, and the farthest images given back, for that
+	void               GiveFarthest(uint64_t bytes, bool any, Clock::time_point now);
+	[[nodiscard]] uint64_t UndrawnMost() const;                          // the bytes of images made and not drawn, at most
+	[[nodiscard]] uint64_t OwnLeft() const;                              // what an image with memory of its own leaves under the line
+	void               GiveBackOwn();                                    // (past the line) all that has memory of its own
+	[[nodiscard]] bool Stuck();                                          // nothing that waits can have a place now
 	void               LetGo(bool all); // (`all`: at once, not at the frames' pace)
 	[[nodiscard]] bool Pace(); // a protection may be made, or ended, now
 	void               Unspent(); // ... and wasn't: its share is another's
@@ -374,6 +391,9 @@ private:
 	Clock::time_point                         m_next_give {};
 	Clock::time_point                         m_next_hole {}; // until then none is looked for as large as this, or larger: none was found
 	uint64_t                                  m_no_hole = 0;
+	Clock::time_point                         m_next_run_hole {}, m_next_room {}, m_next_keep {}, m_next_leave {}; // (the same for a buffer; when the small blocks' room is asked again, KeepRoom looks, one the cache has may be given)
+	uint64_t                                  m_small_room = 0;
+	bool                                      m_runs_wait = false; // for room, as of the last batch: the textures don't wait for them
 	uint64_t                                  m_usage = 0, m_usage_flip = 0; // (and the flip it was read after: Usage)
 	bool                                      m_short = false;
 	struct {
