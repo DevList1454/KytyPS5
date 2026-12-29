@@ -534,6 +534,11 @@ void ReleaseBufferFrees() {
 	Reclaimer().Release();
 }
 
+void ReclaimMemory(const GraphicContext& graphics, VmaAllocation allocation) {
+	if (kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) != 0) Reclaimer().Push(graphics.allocator, VK_NULL_HANDLE, allocation);
+	else vmaFreeMemory(graphics.allocator, allocation);
+}
+
 vk::DeviceAddress Buffer::BufferDeviceAddress() const noexcept {
 	EXIT_IF(m_device_address == 0);
 	return m_device_address;

@@ -289,11 +289,16 @@ struct GraphicContext {
 	[[nodiscard]] bool            FindSparseBlock(uint64_t most, const std::vector<VkDeviceMemory>& but, SparseBlock& found) const;
 	// A game buffer made in a hole of the small things' blocks, but not of that block, nor of one that holds less than it did. False: there is none.
 	[[nodiscard]] bool            CreateBufferElsewhere(uint64_t size, uint64_t address, const SparseBlock& from, VkBuffer& buffer, VmaAllocation& memory) const;
-	// So many at the most of the dead textures that lie in it go: how many did. (Their vmaDestroyImage is the caller's time.)
+	// So many at the most of the dead textures that lie in it go, their memory by the buffers' reclaimer: how many did.
 	uint32_t                      DropDeadTexturesIn(VkDeviceMemory memory, uint32_t most) const;
 	[[nodiscard]] VkDeviceMemory  MemoryOf(VmaAllocation allocation) const;
-	// The helper's own two pools, those in which nothing lies, given back with the empty block each keeps (the helper's thread; it makes them again).
-	void                          ReturnAheadPools();
+	// The empty block the allocator keeps of the small things' goes, by the reclaimer too: if there is one, or (no look) the one that what the
+	// reclaimer has still to free leaves.
+	void                          SweepEmptyBlock(bool look = true) const;
+	// The helper's own two pools (1: the images', 2: the buffers', which it makes again as it needs them): those that are there and in which nothing
+	// lies, and given back with the empty block each keeps. (The helper's thread.)
+	[[nodiscard]] uint32_t        EmptyAheadPools() const;
+	void                          ReturnAheadPools(uint32_t which);
 	void                          SetAheadBufferPool(VmaPool pool); // (one just made)
 	// The buffers the hidden scenery's helper makes (KYTY_HIDDEN_AHEAD): a pool of its own, whose lock no other thread's
 	// allocations take.

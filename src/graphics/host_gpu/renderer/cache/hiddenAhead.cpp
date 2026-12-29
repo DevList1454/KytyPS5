@@ -79,7 +79,8 @@ constexpr auto     AskLater = 500ms;                       // (what couldn't be 
 constexpr auto     GiveEvery = 1000ms;                     // (given back near the line: what went before is freed by then)
 constexpr auto     HoleEvery = 1000ms;                     // (after no room was found between the things in the card's blocks)
 constexpr uint64_t RoomStep = uint64_t {64} << 20u;        // (more than the room kept there must be in the small blocks to take of it: KeepRoom)
-constexpr auto     ReturnEvery = 1000ms;                    // (its own pools without a thing in them, near the line)
+constexpr auto     ReturnEvery = 1000ms;                    // (its own pools without a thing in them, near the line: a look)
+constexpr uint32_t ReturnAfter = 10;                       // (... so many looks in a row)
 constexpr auto     LeaveEvery = 21s;                       // (what the texture cache has already goes there by its age, 20 s: until then the room isn't asked for again)
 
 // The driver's own functions: the recording layer's stand in the default dispatcher.
@@ -1241,14 +1242,24 @@ bool HiddenAhead::MakeRunPool() {
 	return true;
 }
 
-// (KYTY_EMPTY_BLOCKS) Near the line nothing gets memory of the helper's own any more, and the allocator keeps an empty block of each pool as long as
-// there is the pool: 128 MiB. Those in which nothing lies are given back whole, and made again when they are needed.
+// (KYTY_EMPTY_BLOCKS) The allocator keeps an empty block of each of the helper's own pools as long as there is the pool: 128 MiB. Near the line, where
+// images get none of that memory any more and buffers hardly any, a pool in which nothing has lain for ten seconds is given back whole, and made
+// again when it is needed. (Sooner, the buffers' would go and come with every few of them.)
 void HiddenAhead::ReturnPools(Clock::time_point now) {
 	static const auto& on = LiveSwitch::FindBase("empty_blocks");
 	if (now < m_next_return) return;
 	m_next_return = now + ReturnEvery;
-	if (on.load(std::memory_order_relaxed) == 0 || !m_graphics.HolesAlways() || m_resources.GetTextureCache().UsedAtFlip() + GraphicContext::NearLine <= Line()) return;
-	m_graphics.ReturnAheadPools();
+	if (on.load(std::memory_order_relaxed) == 0 || !m_graphics.HolesAlways() || m_resources.GetTextureCache().UsedAtFlip() + GraphicContext::NearLine <= Line()) {
+		m_empty_looks.fill(0);
+		return;
+	}
+	const auto empty = m_graphics.EmptyAheadPools();
+	uint32_t   which = 0;
+	for (uint32_t pool = 0; pool < m_empty_looks.size(); ++pool) {
+		m_empty_looks[pool] = (empty >> pool & 1u) != 0 ? m_empty_looks[pool] + 1 : 0;
+		if (m_empty_looks[pool] >= ReturnAfter) which |= 1u << pool, m_empty_looks[pool] = 0;
+	}
+	if (which != 0) m_graphics.ReturnAheadPools(which);
 }
 
 // A run's buffer, as the buffer cache makes one (Buffer::Buffer), in the pool of its own; or (KYTY_HOLES_FIRST) in room the card's small

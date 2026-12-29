@@ -608,16 +608,23 @@ std::pair<uint64_t, uint64_t> BufferCache::PieceEdges(uint64_t vaddr, uint64_t s
 // scenery helper's; so the card stood past its line, where the caches clear what is still wanted (KytyPS5 v3 S440, S441).
 // - Which: no living texture, nothing of the emulator's own, and no more than 4 MiB of buffers in it. The one with the least first.
 // - How: the dead textures go, kept for reuse only. Then a new buffer in a hole of another block that holds more, never a new block; the bytes copied
-//   on the card; the old one out, the new one in, as Defragment does on small cards. The allocator hands the block back as the last old one is
-//   freed, by the reclaimer's thread. (It keeps one empty block of a pool, as ever.)
+//   on the card; the old one out, the new one in, as Defragment does on small cards. All their memory is freed by the reclaimer's thread, which
+//   so pays the driver's 2.5 ms for the block; the one empty block the allocator keeps goes there too (SweepEmptyBlock).
 // - When: from 1 GiB under the line on. One look a second, two things a flip: some 50 us each.
-// - Not a buffer a game thread waits for, one with room behind its end, or one made ahead that nobody has used: its block is left alone for a while.
-bool BufferCache::MoveSmallBuffer(uint64_t address, const GraphicContext::SparseBlock& from) {
+// - Not a buffer with room behind its end, nor one made ahead that nobody has used: its block is left alone for a while. One a game thread waits
+//   for bytes of waits for the next flip.
+const Buffer* BufferCache::SmallBufferIn(uint64_t address, VkDeviceMemory memory) const {
 	const auto        id     = OwnerOf(address);
-	const auto* const source = id ? m_slot_buffers.try_get(id) : nullptr;
-	if (source == nullptr || source->is_deleted || source->CpuAddress() != address || m_graphics.MemoryOf(source->Allocation()) != from.memory) return true; // (gone since)
-	const auto size = source->Size();
-	if (source->used_tick == 0 || source->Room() != 0 || source->past.load(std::memory_order_relaxed) != 0 || ReadbackOver(address, size)) return false;
+	const auto* const buffer = id ? m_slot_buffers.try_get(id) : nullptr;
+	return buffer != nullptr && !buffer->is_deleted && buffer->CpuAddress() == address && m_graphics.MemoryOf(buffer->Allocation()) == memory ? buffer : nullptr;
+}
+
+bool BufferCache::MayMove(const Buffer& buffer) {
+	return buffer.used_tick != 0 && buffer.Room() == 0 && buffer.past.load(std::memory_order_relaxed) == 0;
+}
+
+bool BufferCache::MoveSmallBuffer(BufferId id, const GraphicContext::SparseBlock& from) {
+	const auto    address = m_slot_buffers[id].CpuAddress(), size = m_slot_buffers[id].Size();
 	VkBuffer      native = VK_NULL_HANDLE;
 	VmaAllocation memory = nullptr;
 	if (!m_graphics.CreateBufferElsewhere(size, address, from, native, memory)) return false;
@@ -645,12 +652,16 @@ bool BufferCache::MoveSmallBuffer(uint64_t address, const GraphicContext::Sparse
 	return true;
 }
 
+void BufferCache::LeaveBlock(std::chrono::steady_clock::duration time) {
+	m_emptied.refused.emplace_back(std::exchange(m_emptied.block.memory, VK_NULL_HANDLE), std::chrono::steady_clock::now() + time);
+}
+
 void BufferCache::EmptyBlocks() {
 	using namespace std::chrono_literals;
 	constexpr uint64_t Under = uint64_t {1024} << 20u, Holds = uint64_t {4} << 20u;
-	constexpr uint32_t AtOnce = 2;
-	constexpr auto     Every = 1s, Freed = 5s, Later = 30s;
-	auto&              work  = m_emptied;
+	constexpr uint32_t AtOnce = 2, Waits = 240;
+	constexpr auto     Every = 1000ms, Swept = 150ms, Soon = 5000ms, Later = 30000ms;
+	auto&              work = m_emptied;
 	if (work.block.memory == VK_NULL_HANDLE) {
 		static const auto& on = LiveSwitch::FindBase("empty_blocks");
 		if (on.load(std::memory_order_relaxed) == 0 || m_graphics.small_pool == nullptr || m_resources == nullptr) return;
@@ -659,11 +670,15 @@ void BufferCache::EmptyBlocks() {
 		const auto now = std::chrono::steady_clock::now();
 		if (now < work.next) return;
 		work.next = now + Every;
+		m_graphics.SweepEmptyBlock();
 		std::erase_if(work.refused, [&](const auto& refused) { return refused.second <= now; });
 		std::vector<VkDeviceMemory> but;
 		for (const auto& [memory, until]: work.refused) but.push_back(memory);
 		if (!m_graphics.FindSparseBlock(Holds, but, work.block)) return;
-		work.at = 0, work.moved = work.dead = 0, work.alone = false;
+		work.at = 0, work.moved = work.dead = work.waits = 0, work.alone = false;
+		// (All of them must be able to go, before anything does: one the helper has just made, or whose old buffer the card isn't done with, soon.)
+		for (const auto address: work.block.buffers)
+			if (const auto* const buffer = SmallBufferIn(address, work.block.memory); buffer == nullptr || !MayMove(*buffer)) return LeaveBlock(Soon);
 	}
 	// (On the command buffer being recorded, outside a speculation: MoveSpilledBufferBack.)
 	if (!m_scheduler.Active() || m_scheduler.Current().IsInvalid() || Spec::Current() != nullptr) return;
@@ -675,18 +690,23 @@ void BufferCache::EmptyBlocks() {
 		return;
 	}
 	for (uint32_t n = 0; n < AtOnce && work.at < work.block.buffers.size(); ++n) {
-		if (MoveSmallBuffer(work.block.buffers[work.at], work.block)) {
+		const auto        address = work.block.buffers[work.at];
+		const auto* const buffer  = SmallBufferIn(address, work.block.memory);
+		if (buffer == nullptr) { // (gone since)
 			work.at++;
 			continue;
 		}
-		work.refused.emplace_back(std::exchange(work.block.memory, VK_NULL_HANDLE), std::chrono::steady_clock::now() + Later);
-		return;
+		// (A game thread waits for bytes of it: what changes the registration there would wait for that thread. The next flip.)
+		if (GuestReadbackOver(address, buffer->Size())) return ++work.waits < Waits ? void() : LeaveBlock(Later);
+		if (!MayMove(*buffer) || !MoveSmallBuffer(OwnerOf(address), work.block)) return LeaveBlock(Later);
+		work.at++;
 	}
 	if (work.at < work.block.buffers.size()) return;
-	// (Not looked at again before what was let go is freed; one that held only what this cache doesn't have, a run the helper just made, later.)
-	const bool any = work.moved + work.dead != 0;
-	work.refused.emplace_back(std::exchange(work.block.memory, VK_NULL_HANDLE), std::chrono::steady_clock::now() + (any ? Freed : Later));
-	if (!any) return;
+	LeaveBlock(Soon); // (not looked at again before what was let go is freed)
+	// (Behind its last buffer in the reclaimer's queue, before the GPU thread can free a thing in the pool: SweepEmptyBlock.)
+	m_scheduler.DeferOperation([this] { m_graphics.SweepEmptyBlock(/*look=*/false); });
+	work.next = std::chrono::steady_clock::now() + Swept;
+	if (work.moved + work.dead == 0) return;
 	LiveCounters::Add(LiveCounters::EmptiedBlocks);
 	LiveCounters::Add(LiveCounters::EmptiedDead, work.dead);
 	if (static uint32_t lines = 0; lines++ < 400) { // (the GPU thread's)

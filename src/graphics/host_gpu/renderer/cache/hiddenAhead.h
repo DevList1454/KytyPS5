@@ -309,6 +309,7 @@ private:
 	[[nodiscard]] bool MakeRunPool();
 	void               ReturnPools(Clock::time_point now);
 	Clock::time_point  m_next_return {};
+	std::array<uint32_t, 2> m_empty_looks {}; // (looks in a row at which nothing lay in the images' pool, and the buffers')
 	void               Submit();
 	void               Finish();                      // the commands ended, submitted and waited for
 	void               Verify();                      // (value 2) this batch read back

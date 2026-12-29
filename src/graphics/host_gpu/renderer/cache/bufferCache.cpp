@@ -6425,11 +6425,4 @@ void BufferCache::TableVerifyCompare(uint64_t address, uint64_t size, bool worke
 	}
 }
 
-// (Whether a game thread waits for bytes of that range, or its pages: what changes the registration there would wait for it.)
-bool BufferCache::ReadbackOver(uint64_t vaddr, uint64_t size) const {
-	for (const auto& request: m_guest_readbacks)
-		if (request && request->Holds(vaddr, size)) return true;
-	return false;
-}
-
 } // namespace Libs::Graphics

@@ -1165,7 +1165,8 @@ bool GraphicContext::CreateBufferElsewhere(uint64_t size, uint64_t address, cons
 	VmaAllocationInfo place {};
 	if (vmaCreateBuffer(allocator, &info, &allocation, &buffer, &memory, &place) != VK_SUCCESS) return false;
 	if (place.deviceMemory != from.memory && HeldBeside(small_pool, place.deviceMemory, place.size) >= std::max<uint64_t>(from.bytes, 1)) return true;
-	vmaDestroyBuffer(allocator, buffer, memory);
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyBuffer(static_cast<VkDevice>(device), buffer, nullptr);
+	ReclaimMemory(*this, memory); // (an empty block would go with it)
 	return false;
 }
 
@@ -1186,8 +1187,35 @@ uint32_t GraphicContext::DropDeadTexturesIn(VkDeviceMemory memory, uint32_t most
 		}
 		g_image_pool.resize(kept);
 	}
-	for (uint32_t i = 0; i < count; ++i) FreePooledImage(allocator, gone[i].image, gone[i].allocation);
+	// (None of the helper's own among them: those lie in its pools.)
+	for (uint32_t i = 0; i < count; ++i) {
+		VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(device), gone[i].image, nullptr);
+		ReclaimMemory(*this, gone[i].allocation);
+	}
 	return count;
+}
+
+// (The allocator lets that block go with the next thing freed in the pool, whoever frees it: the GPU thread, with a dead texture, would wait for the
+// driver. So a page is taken in another block and given to the reclaimer to free.)
+void GraphicContext::SweepEmptyBlock(bool look) const {
+	if (small_pool == nullptr) return;
+	if (look) {
+		auto& blocks = small_pool->m_BlockVector;
+		if (!blocks.GetMutex().TryLockRead()) return;
+		size_t empty = 0;
+		for (size_t i = 0; i < blocks.GetBlockCount(); ++i) empty += blocks.GetBlock(i)->m_pMetadata->IsEmpty() ? 1u : 0u;
+		const bool others = empty < blocks.GetBlockCount();
+		blocks.GetMutex().UnlockRead();
+		if (empty == 0 || !others) return;
+	}
+	constexpr uint64_t Page = uint64_t {16} << 10u;
+	VkMemoryRequirements needs {};
+	needs.size = needs.alignment = Page;
+	needs.memoryTypeBits         = 1u << small_pool_type;
+	VmaAllocationCreateInfo info {};
+	AskHole(info, Page);
+	VmaAllocation page = nullptr;
+	if (vmaAllocateMemory(allocator, &needs, &info, &page, nullptr) == VK_SUCCESS) ReclaimMemory(*this, page);
 }
 
 extern "C" {
@@ -1200,18 +1228,26 @@ void GraphicContext::SetAheadBufferPool(VmaPool pool) {
 	ahead_buffer_pool = pool;
 }
 
+uint32_t GraphicContext::EmptyAheadPools() const {
+	VmaStatistics statistics {};
+	uint32_t      empty = 0;
+	if (ahead_image_pool != nullptr) vmaGetPoolStatistics(allocator, ahead_image_pool, &statistics), empty |= statistics.allocationCount == 0 ? 1u : 0u;
+	if (ahead_buffer_pool != nullptr) vmaGetPoolStatistics(allocator, ahead_buffer_pool, &statistics), empty |= statistics.allocationCount == 0 ? 2u : 0u;
+	return empty;
+}
+
 // The allocator keeps one empty block of a pool as long as there is the pool. What was made in them is freed by the helper's own thread (images:
 // FreeAheadImages, under the mutex, whoever calls it) or by the buffers' reclaimer, which is held meanwhile: nobody is inside.
-void GraphicContext::ReturnAheadPools() {
+void GraphicContext::ReturnAheadPools(uint32_t which) {
 	const std::scoped_lock lock(g_ahead_pools_mutex);
 	if (g_ahead_images_any.load(std::memory_order_acquire)) return;
 	VmaStatistics statistics {};
-	if (ahead_image_pool != nullptr) {
+	if ((which & 1u) != 0 && ahead_image_pool != nullptr) {
 		vmaGetPoolStatistics(allocator, ahead_image_pool, &statistics);
 		if (statistics.allocationCount == 0) vmaDestroyPool(allocator, std::exchange(ahead_image_pool, nullptr));
 	}
 	// (Another who holds the reclaimer compacts the game buffers' own pool. Without a reclaimer a buffer is freed by whoever lets it go.)
-	if (ahead_buffer_pool == nullptr || game_buffer_pool != nullptr || kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) == 0) return;
+	if ((which & 2u) == 0 || ahead_buffer_pool == nullptr || game_buffer_pool != nullptr || kyty_local_buffer_reclaim_mode.load(std::memory_order_relaxed) == 0) return;
 	vmaGetPoolStatistics(allocator, ahead_buffer_pool, &statistics);
 	if (statistics.allocationCount != 0 || !HoldBufferFrees()) return;
 	vmaDestroyPool(allocator, std::exchange(ahead_buffer_pool, nullptr));
