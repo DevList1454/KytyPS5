@@ -116,7 +116,7 @@ first time it leads through three steps: choose the game folder or `.zar`, preco
 
 Beside each setting stands what it does; a blue dot marks one that differs from its default, and "changed settings" at
 the bottom lists them all, each with "Reset". Options tagged "Experimental" are still being tried out; most have the
-issue that collects how they go under "More". A controller works too (Xbox, DualSense or DualShock 4), as do the arrow keys.
+issue that collects how they go under "More". The arrow keys move through the window too.
 The launcher remembers the settings (`launcher-settings.json`) and needs nothing installed (.NET
 Framework 4.7.2, part of Windows 10 and 11). Windows may ask before its first start ("More info", "Run anyway"):
 it is not signed. The earlier PowerShell window (`launcher.ps1`) still works.

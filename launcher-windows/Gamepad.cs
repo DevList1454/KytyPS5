@@ -10,6 +10,10 @@ using Microsoft.Win32.SafeHandles;
 
 namespace KytyLauncher {
 
+// LAUNCHER_CONTROLLER (KytyLauncher.csproj; not set in a release): the launcher read by a controller. Left out for now:
+// Microsoft's machine-learning check on VirusTotal took all four builds with it for a trojan, and one of two without. The
+// tests set it.
+#if LAUNCHER_CONTROLLER
 // A controller's buttons as the window's directions and actions: Xbox controllers (and those Steam or a driver shows as
 // one) through XInput, Sony's DualSense and DualShock 4 by their own reports (SonyPad), over USB or Bluetooth. Read on
 // threads of its own, and only while the launcher is in front.
@@ -316,5 +320,19 @@ sealed class SonyPad {
 	[DllImport("kernel32.dll", SetLastError = true)]
 	static extern bool WriteFile(SafeFileHandle file, byte[] data, int length, out int written, IntPtr overlapped);
 }
+#else
+// (No controller is read.)
+sealed class Gamepad {
+	public volatile bool Active;
+	readonly Action<string, string> pressed;
+
+	public Gamepad(Action<string, string> pressed) {
+		this.pressed = pressed;
+	}
+
+	public void Start() {
+	}
+}
+#endif
 
 }

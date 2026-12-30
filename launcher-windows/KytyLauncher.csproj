@@ -31,6 +31,8 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <!-- tests/Test-LauncherWindow.ps1 builds the window's own tests in; no release does. -->
     <DefineConstants Condition=" '$(LauncherTests)' == 'true' ">LAUNCHER_TESTS</DefineConstants>
+    <!-- (/p:LauncherController=true: a controller moves through the window, Gamepad.cs.) -->
+    <DefineConstants Condition=" '$(LauncherController)' == 'true' ">$(DefineConstants);LAUNCHER_CONTROLLER</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
