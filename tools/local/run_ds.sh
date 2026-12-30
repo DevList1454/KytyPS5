@@ -8,8 +8,22 @@ elif [ -d "$_kyty_here/../_Build" ]; then cd "$_kyty_here/.." || exit 1
 else cd "$_kyty_here" || exit 1; fi
 # The emulator's switches default to the release settings (src/local/performance-switches.h); one set before this
 # script reaches it unchanged (KYTY_TABLE_DISPATCH=0 ./run_ds.sh: an A/B or a workaround, as in issue #51).
-# GPU render thread pinned off CPU 0 (interrupt-heavy); physical cores 1-7.
-export KYTY_RENDER_CPUS=${KYTY_RENDER_CPUS:-"1,2,3,4,5,6,7"}
+# The GPU render thread's CPUs. While the weave runs the list stays unset, and the emulator places its threads itself: the
+# render thread alone on a core and, with 12 CPUs or more, the upload worker alone on a CPU (docs/WEAVE.md). With a list it
+# keeps neither.
+# Where the weave doesn't run (KYTY_WEAVE=0, mode 4, or fewer than the 10 CPUs it needs on the performance cores): off
+# CPU 0 (interrupt-heavy); physical cores 1-7.
+if [ -z "${KYTY_RENDER_CPUS:-}" ]; then
+  cpus=$(nproc)
+  if [ -r /sys/devices/cpu_core/cpus ]; then # (an Intel hybrid part: its P-cores' CPUs, as in "0-11")
+    count=0
+    for part in $(tr ',' ' ' < /sys/devices/cpu_core/cpus); do count=$((count + ${part#*-} - ${part%-*} + 1)); done
+    [ "$count" -ge "$cpus" ] || cpus=$count
+  fi
+  if [ "${KYTY_WEAVE:-1}" = 0 ] || [ "${KYTY_SPECULATE:-0}" != 0 ] || [ "$cpus" -lt 10 ]; then
+    export KYTY_RENDER_CPUS="1,2,3,4,5,6,7"
+  fi
+fi
 # KYTY_BIN, else the first there of _Build/linux-nt, _Build/linux (build-linux.sh) and a packaged copy's executable
 # next to the script.
 BIN="${KYTY_BIN:-}"
