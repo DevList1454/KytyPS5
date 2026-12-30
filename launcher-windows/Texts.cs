@@ -185,7 +185,7 @@ static partial class Strings {
 		"antilag.m", "AMD’s driver times the game’s frames. On Windows it needs a current AMD driver.", "由 AMD 驱动安排游戏帧的时机。Windows 上需要较新的 AMD 驱动。", "Драйвер AMD дополнительно рассчитывает время кадров игры. На Windows нужен актуальный драйвер AMD.",
 
 		// ---- Graphics
-		"sec.quality", "Quality", "画质", "Качество",
+		"sec.performance", "Performance", "性能", "Производительность",
 		"sec.upscaling", "Resolution and upscaling", "分辨率与超分", "Разрешение и апскейл",
 		"sec.framegen", "Frame generation", "帧生成", "Генерация кадров",
 		"quality", "Quality preset", "画质预设", "Пресет графики",

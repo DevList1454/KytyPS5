@@ -258,7 +258,7 @@ sealed class Catalog {
 		var pickGpu = context.Gpus.Count > 1 || S.Str("gpu").Length != 0;
 		page.MoreName = () => T(rtx ? pickGpu ? "more.graphicsRtxGpu" : "more.graphicsRtx" : pickGpu ? "more.graphicsGpu" : "more.graphics");
 
-		var quality = Add("quality", "sec.quality", Kind.Choice, "quality");
+		var quality = Add("quality", "sec.performance", Kind.Choice, "quality");
 		quality.Options = () => new[] { "standard", "low", "lowest" }.Select(v => new Option(T("quality." + v), v)).ToList();
 		quality.Get = () => {
 			var value = S.Str("quality").ToLowerInvariant();

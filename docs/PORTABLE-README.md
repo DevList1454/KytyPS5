@@ -102,9 +102,9 @@ first time it leads through three steps: choose the game folder or `.zar`, preco
 - **Play:** the Play button; checks of the game, graphics card, memory, precompiled shaders and DLSS or FSR.
 - **Display:** window or fullscreen, resolution, aspect ratio, HDR, frame rate limit (30, 60 or 120), VSync, low
   latency, performance overlay; under "Show more" the options for G-SYNC and FreeSync screens and AMD Anti-Lag.
-- **Graphics:** quality preset, upscaler, the folder of NVIDIA's or AMD's files, render resolution with each height's
-  upscaler mode, sharpening, frame generation; under "Show more" the output resolution, the DLSS model and the graphics
-  card on a PC with more than one.
+- **Graphics:** quality preset, textures kept on a card of 12 GB or less, upscaler, the folder of NVIDIA's or AMD's
+  files, render resolution with each height's upscaler mode, sharpening, frame generation; under "Show more" the output
+  resolution, the DLSS model and the graphics card on a PC with more than one.
 - **Audio:** what the sound goes to, the controller's speaker. **Controls:** vibration, haptics, keyboard and mouse.
 - **Game:** language, skip intro movies, cheats.
 - **Emulation:** precompile (optionally on the efficiency cores only, so the PC stays responsive), parallel translation
