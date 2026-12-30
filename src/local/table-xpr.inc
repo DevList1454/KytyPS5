@@ -4935,6 +4935,52 @@ void RenderExecutor::TablePack(TablePair& pair, const std::array<TableFlatStage,
 	}
 }
 
+// KYTY_TABLE_STORE_FORMATS (live table_store_formats), off by default. A pair's entry for a draw state is begun by the first
+// draw that asks and finished by the first one that asks once its pipeline is compiled. When that draw's vertex data come in
+// another format than the first one's, its programs aren't the pair's, and TableStore left the entry as it was: with that draw
+// at the head of every frame, all of the state's draws took the normal path for good. So did those of a state whose very first
+// draw had the other format: refused for good. 1: the pair learns to read such a buffer in any format instead (portable,
+// respecialize: the next draw's TableReset has the pair made again), by the step mode 4 takes for the second case
+// (KYTY_TABLE_LEARN_PORTABLE). Set back to 0, what a pair has learned stays.
+static int64_t TableStoreFormats() {
+	static auto& value = LiveSwitch::Find("table_store_formats", 0);
+	return value.load(std::memory_order_relaxed);
+}
+static int64_t TableStoreLearns() { return TableLearnPortable() != 0 ? 1 : TableStoreFormats(); }
+
+// The buffers (bit i: info.buffers[i]) whose format is all that `got`, a program of one stage, differs in from `want`, the
+// pair's: formatted ones the code only loads from, which it can decode as their V# says at run time (RuntimeBufferFormat).
+// 0: the same program, or one that differs in anything else. (By what the programs themselves hold: a pixel program's export
+// mapping isn't in it. Two that differ in that too have the pair made again once for the formats, and differ still.)
+static uint32_t TableFormatOnlyMask(const ShaderRecompiler::IR::CompiledShaderInfo& want,
+                                    const ShaderRecompiler::IR::CompiledShaderInfo& got) {
+	if (!want.table_mode || !got.table_mode || want.stage != got.stage || want.shader_hash != got.shader_hash ||
+	    want.wave_size != got.wave_size || want.user_data_base != got.user_data_base ||
+	    want.user_data_count != got.user_data_count || want.scratch_dwords != got.scratch_dwords ||
+	    want.param_export_mask != got.param_export_mask || want.bindings != got.bindings ||
+	    want.table_plan != got.table_plan || want.bda_read_plan != got.bda_read_plan ||
+	    want.info.buffers.size() != got.info.buffers.size() || want.info.buffers.size() > 32)
+		return 0;
+	uint32_t mask = 0;
+	auto     info = got.info;
+	for (size_t i = 0; i < info.buffers.size(); ++i) {
+		const auto& mine = want.info.buffers[i];
+		if (info.buffers[i] == mine || !ShaderRecompiler::IR::RuntimeBufferFormat(mine)) continue;
+		info.buffers[i].descriptor_format  = mine.descriptor_format;
+		info.buffers[i].descriptor_swizzle = mine.descriptor_swizzle;
+		mask |= 1u << i;
+	}
+	return info == want.info ? mask : 0;
+}
+// TableStore's: mode 4 asks the cache as before; the cache's answer takes a pass over every program under its lock.
+static uint32_t TableStoreFormatMask(const PipelineCache& pipelines, const ShaderRecompiler::IR::CompiledShaderInfo* want,
+                                     const ShaderRecompiler::IR::CompiledShaderInfo* got) {
+	if (TableLearnPortable() != 0) return pipelines.TableFormatOnlyBuffers(want, got);
+	const auto mask = want != nullptr && got != nullptr ? TableFormatOnlyMask(*want, *got) : 0;
+	if (mask != 0) LiveCounters::Add(LiveCounters::TableStoreTaught);
+	return mask;
+}
+
 // After a prepared draw (`storable`: a draw without vertex buffers) of a pair the table path asked to
 // store: the pair's table mode programs (with this draw's specializations), the pipeline for this draw state,
 // compiled by a worker, and the draw state.
@@ -5006,12 +5052,13 @@ void RenderExecutor::TableStore(CommandBuffer& buffer, const DrawRenderState& st
 		// (KYTY_TABLE_LEARN_PORTABLE: a state whose programs differ only in runtime-format buffers' V# format, as the
 		// resolver's refusals did (Demon's Souls' view save: 4 states, 173 draws a frame as holes in mode 4), learns those
 		// buffers as portable and the pair compiles again, instead of the state refused for good.)
-		if (TableLearnPortable() != 0) {
+		// (KYTY_TABLE_STORE_FORMATS: outside mode 4 too, and for a state whose entry waits for its pipeline.)
+		if (TableStoreLearns() != 0) {
 			std::array<uint32_t, 2> masks {};
 			bool                    other = false;
 			for (uint32_t st = 0; st < 2 && !other; ++st) {
 				if (pair->programs[st] == programs[st]) continue;
-				const auto mask = pipelines.TableFormatOnlyBuffers(pair->programs[st], programs[st]);
+				const auto mask = TableStoreFormatMask(pipelines, pair->programs[st], programs[st]);
 				if (mask == UINT32_MAX || mask == 0) {
 					other = true;
 					break;

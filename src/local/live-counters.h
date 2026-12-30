@@ -749,6 +749,7 @@ enum Id : uint32_t {
 	IdleAgain,           // ... of them made again by the GPU thread before those would have been over
 	IdleAgainBytes,      // ... their bytes
 	IdleAhead,           // ... taken over again from the hidden scenery's helper before that
+	TableStoreTaught,    // KYTY_TABLE_STORE_FORMATS: programs that differed from their pair's in vertex formats alone, taught at a store
 	Count
 };
 
@@ -794,7 +795,7 @@ inline constexpr const char* Names[Count] = {
     "pairs_back", "world_plans_asked", "world_plans_used",
     "emptied_blocks", "emptied_moves", "emptied_move_bytes", "emptied_dead", "emptied_with",
     "moved_textures", "moved_texture_bytes", "moved_texture_ns", "emptied_look_ns",
-    "large_hole_textures", "large_hole_bytes", "idle_textures", "idle_bytes", "idle_again", "idle_again_bytes", "idle_ahead"};
+    "large_hole_textures", "large_hole_bytes", "idle_textures", "idle_bytes", "idle_again", "idle_again_bytes", "idle_ahead", "table_store_taught",};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked

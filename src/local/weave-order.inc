@@ -312,6 +312,7 @@ bool CommandProcessor::WeaveStart() {
 	WeaveSwitchLine("KYTY_WEAVE_TURN_LISTS", "weave_turn_lists",
 	                "=2 a marked part's layouts walk the worker's events (with KYTY_WEAVE_TURN_CUTS bit 4), =4 the events "
 	                "compared with the marks and today's loop run");
+	(void)LiveSwitch::Find("table_store_formats", 0); // (KYTY_TABLE_STORE_FORMATS: there for a `set` from the start)
 	WeaveSwitchLine("KYTY_WEAVE_CONTRACT", "weave_contract",
 	                "=1 a strand's layouts placed at the turn only where its draws bring a new image range (no target or "
 	                "transit needs), =2 those marks verified against today's placements, =3 the verify with planted moves");
