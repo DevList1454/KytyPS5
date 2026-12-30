@@ -1297,7 +1297,7 @@ void WindowContext::UpdateTitle(uint32_t presented, const char* generator) {
 	title_at = now;
 	const auto* device_name = graphic_ctx.GetPhysicalDeviceProperties().deviceName.data();
 	auto text = fmt::format(
-	    "[{} | {}] {}{}{}{}{}{}[{}] [{}], frame: {}, fps: {:.0f}", KYTY_BUILD_LABEL, build_type,
+	    "[KytyPS5-DSW {} | {}] {}{}{}{}{}{}[{}] [{}], frame: {}, fps: {:.0f}", PerfPanel::Version(), build_type,
 	    (has_title ? title : ""), (has_title ? ", " : ""), (has_title_id ? title_id : ""),
 	    (has_title_id ? ", " : ""), (has_app_ver ? app_ver : ""), (has_app_ver ? " " : ""),
 	    device_name, processor_name, frame_num, current_fps);
