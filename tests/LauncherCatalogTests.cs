@@ -195,7 +195,7 @@ static partial class LauncherCatalogTests {
 				EveryOption(pc);
 				EveryOption(pc, "upscaler", "fsr", "ratio", "21:9", "fullscreen", true, "output", "1080p", "fps30", true, "fps120", true, "mode4", true);
 				EveryOption(pc, "upscaler", "dlss", "framegen", 4, "fsr", true, "output", "1440p", "render_dlss", 480, "resolution", "1920x1200", "render", 1234, "gpu", "Old card", "dlss_preset", "J");
-				EveryOption(pc, "upscaler", "off", "weave", false, "pad_speaker", false, "pad_speaker_volume", 35, "language", 77, "quality", "LOW", "extra_args", "-Set KYTY_SKIP_INTRO=1,KYTY_WEAVE=0");
+				EveryOption(pc, "upscaler", "off", "weave", false, "pad_speaker", false, "pad_speaker_volume", 35, "language", 77, "quality", "LOW", "detail_reflections", "off", "detail_sunshadows", "250", "extra_args", "-Set KYTY_SKIP_INTRO=1,KYTY_WEAVE=0");
 			}
 
 			// The merged rows show what Play sends.

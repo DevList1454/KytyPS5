@@ -354,6 +354,7 @@
     <Style x:Key="Segment" TargetType="RadioButton">
         <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
         <Setter Property="FontSize" Value="18" />
+        <Setter Property="Padding" Value="13,5,13,6" />
         <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -361,7 +362,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" Background="Transparent" CornerRadius="{TemplateBinding local:Ui.Corners}" Padding="13,5,13,6">
+                    <Border x:Name="Bd" Background="Transparent" CornerRadius="{TemplateBinding local:Ui.Corners}" Padding="{TemplateBinding Padding}">
                         <Grid>
                             <!-- (The bold text's room is kept, so that choosing moves nothing.) -->
                             <TextBlock Text="{TemplateBinding Content}" FontWeight="SemiBold" Visibility="Hidden" />

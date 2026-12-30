@@ -49,6 +49,12 @@ sealed class Settings {
 		// put away.)
 		new object[] {"fsr_version", ""}, new object[] {"hide_fsr4_setup", false},
 		new object[] {"hide_dlss_setup", false},
+		// (Graphics page: each detail's own value, "" as the preset has it: Details.cs.)
+		new object[] {"detail_textures", ""}, new object[] {"detail_sunshadows", ""}, new object[] {"detail_lampshadows", ""},
+		new object[] {"detail_ambientshadows", ""}, new object[] {"detail_distance", ""}, new object[] {"detail_decals", ""},
+		new object[] {"detail_particles", ""}, new object[] {"detail_reflections", ""},
+		new object[] {"detail_bloom", ""}, new object[] {"detail_depthoffield", ""}, new object[] {"detail_motionblur", ""},
+		new object[] {"detail_filmgrain", ""},
 	};
 
 	readonly string path;

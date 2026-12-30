@@ -42,6 +42,8 @@ sealed class Item {
 	public Action<object> Set;
 	public Func<List<Option>> Options;
 	public Func<string> Blocked = () => null; // why it is greyed out, null: it is not
+	public Func<object, string> Warning = value => null; // what the player is asked before a value is taken, null: nothing
+	public bool Even;                         // its control as wide as every other such row's (the Graphics page)
 	public Func<string> Name, Short, Speed, Memory, Long;
 	public int Min, Max, Step;
 	public Func<int, string> Unit = v => v.ToString(CultureInfo.InvariantCulture);
@@ -258,22 +260,29 @@ sealed class Catalog {
 		var pickGpu = context.Gpus.Count > 1 || S.Str("gpu").Length != 0;
 		page.MoreName = () => T(rtx ? pickGpu ? "more.graphicsRtxGpu" : "more.graphicsRtx" : pickGpu ? "more.graphicsGpu" : "more.graphics");
 
-		var quality = Add("quality", "sec.performance", Kind.Choice, "quality");
-		quality.Options = () => new[] { "standard", "low", "lowest" }.Select(v => new Option(T("quality." + v), v)).ToList();
-		quality.Get = () => {
-			var value = S.Str("quality").ToLowerInvariant();
-			return value == "low" || value == "lowest" ? value : "standard";
-		};
-		quality.Set = value => S.Set("quality", (string)value);
-		quality.Default = () => "standard";
+		// (Choosing a preset sets every detail back to it; "Custom" shows that one is apart, and can't be chosen itself.)
+		var quality = Add("quality", "sec.preset", Kind.List, new[] { "quality" }.Concat(Details.All.Select(d => d.Key)).ToArray());
+		quality.Options = () => Details.Presets.Select(v => new Option(T("quality." + v), v))
+			.Concat(new[] { new Option(T("quality.custom"), "custom", Details.Custom(S) ? null : T("quality.customWhy")) }).ToList();
+		quality.Get = () => Details.Shown(S, context.SmallCard);
+		quality.Set = value => { if ((string)value != "custom") Details.Choose(S, (string)value, context.SmallCard); };
+		quality.Default = () => Details.Default(context.SmallCard);
+		quality.Warning = value => (string)value == "ultra" ? FullTextures() : null;
 		quality.Speed = () => T("quality.v");
 		// A card of 12 GB or less gets its new textures in the PC's memory once half of its own is in use; on, they stay on
 		// the card while there is room (KYTY_TEXTURE_HOST_MODE=pd, vma.cpp CreateImage). A larger card has that rule only while
 		// frame generation, an upscaler or other programs leave it less than 12 GB.
-		var cardTextures = AddSwitch("cardtextures", quality.Section, "card_textures", false);
+		foreach (var detail in Details.All.Where(d => d.Section == Details.Textures.Section)) AddDetail(detail);
+		var cardTextures = Add("cardtextures", Details.Textures.Section, Kind.Choice, "card_textures");
+		cardTextures.Options = () => new List<Option> { new Option(T("on"), true), new Option(T("off"), false) };
+		cardTextures.Get = () => S.Bool("card_textures");
+		cardTextures.Set = value => S.Set("card_textures", (bool)value);
+		cardTextures.Default = () => false;
 		cardTextures.Experimental = true;
 		cardTextures.Speed = () => T("cardtextures.v");
 		cardTextures.Memory = () => T("cardtextures.mem");
+
+		foreach (var detail in Details.All.Where(d => d.Section != Details.Textures.Section)) AddDetail(detail);
 
 		// "fsr" in the file is AMD's runtime where the emulator finds it (FSR 4 on the Radeon cards AMD lists), else the FSR
 		// 3 built in, as before this row told them apart. FSR 3 chosen here is kept in fsr_version, which only then sends
@@ -349,8 +358,7 @@ sealed class Catalog {
 		// (issue #227).
 		var levels = new[] { "0", "0.3", "0.6", "0.9" };
 		var sharpen = Add("sharpen", "sec.upscaling", Kind.Choice, "dlss_sharpness", "fsr_sharpness");
-		sharpen.Options = () => new List<Option> { new Option(T("off"), "0"), new Option(T("sharpen.low"), "0.3"), new Option(T("sharpen.medium"), "0.6"),
-			new Option(T("sharpen.high"), "0.9") };
+		sharpen.Options = () => new List<Option> { new Option(T("off"), "0"), new Option("30%", "0.3"), new Option("60%", "0.6"), new Option("90%", "0.9") };
 		sharpen.Default = () => commands.Dlss ? "0" : "0.6";
 		sharpen.Get = () => {
 			var value = S.Str(commands.Dlss ? "dlss_sharpness" : "fsr_sharpness");
@@ -430,6 +438,29 @@ sealed class Catalog {
 			gpu.Set = value => S.Set("gpu", (string)value);
 			gpu.Default = () => "";
 		}
+		foreach (var item in page.Items.Where(i => i.Kind == Kind.Choice || i.Kind == Kind.List)) item.Even = true;
+	}
+
+	// Asked before the large textures come whole on a card of 12 GB or less (not where they are already).
+	string FullTextures() {
+		return context.SmallCard && Details.Shown(Details.Textures.Get(S), true) != "0" ? F("textures.full", Math.Round(context.Card.Memory / 1073741824.0)) : null;
+	}
+
+	// A detail's row: its default is the preset's value, so that only what the player set apart counts as changed.
+	void AddDetail(Detail detail) {
+		var item = Add(detail.Id, detail.Section, Kind.Choice, new[] { "quality" }.Concat(Details.All.Select(d => d.Key)).ToArray());
+		if (detail == Details.Textures) {
+			item.Options = () => new List<Option> { new Option("2048", "0"), new Option("1024", "1"), new Option("512", "2") };
+			item.Memory = () => T("textures.mem");
+			item.Warning = value => (string)value == "0" ? FullTextures() : null;
+		} else {
+			item.Options = () => detail.Values.Select((v, i) => new Option(detail.Labels != null ? T(detail.Labels[i]) : detail.Unit != null ? F(detail.Unit, v) : v, v)).ToList();
+		}
+		item.Get = () => Details.Shown(detail.Get(S), context.SmallCard);
+		item.Set = value => Details.Set(S, detail, (string)value, context.SmallCard);
+		item.Default = () => Details.Shown(detail.Preset(Details.Quality(S)), context.SmallCard);
+		// (Those a test showed to be faster.)
+		if (Strings.Has(detail.Id + ".v")) item.Speed = () => T(detail.Id + ".v");
 	}
 
 	static List<RowButton> Folder(bool found, string act) {

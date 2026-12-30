@@ -1,5 +1,6 @@
 #include "commands.h"
 
+#include "details.h"
 #include "keyboard_layout.h"
 #include "keyboard_prompts.h"
 
@@ -296,22 +297,10 @@ Launch Commands::Play(const GameInfo& game, bool direct) const {
 	const int render = dlss || FsrUpscaler() ? S().Int("render_dlss") : S().Int("render");
 	if (render > 0) Put(set, "KYTY_RENDER_HEIGHT", std::to_string(render));
 	if (wide) Put(set, "KYTY_RENDER_ASPECT", ratio);
-	// Graphics presets (run-windows.ps1 -Quality, -TextureReduce): Demon's Souls' engine settings
+	// The graphics preset and what is set apart from it (details.h): Demon's Souls' engine settings
 	// that cut what a frame draws, and textures without their largest levels.
-	auto quality = S().Str("quality");
-	for (auto& c: quality)
-		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	std::string convars;
-	if (quality == "low" || quality == "lowest") {
-		Put(set, "KYTY_TEXTURE_REDUCE", quality == "lowest" ? "2" : "1");
-		if (game.DemonsSouls()) {
-			convars = quality == "low"
-			              ? "r_forceViewportHeightForPixelSizeCalc=720;sunShadowMaxDistance=125"
-			              : "r_forceViewportHeightForPixelSizeCalc=480;sunShadowMaxDistance=60;"
-			                "r_enableAmbientShadowing=false;r_enableSpotShadows=false;"
-			                "r_projectedDecalEnable=false";
-		}
-	}
+	if (const auto textures = Details::Textures(S()); !textures.empty()) Put(set, "KYTY_TEXTURE_REDUCE", textures);
+	std::string convars = game.DemonsSouls() ? Details::Variables(S()) : std::string();
 	// Upscaler "Off" (run-windows.ps1 -Antialiasing off, issue #220): Demon's Souls' TAA off and
 	// the camera jitter TAA needs with it; the game's own upscaling stays.
 	if (S().Str("upscaler") == "off" && game.DemonsSouls()) {

@@ -27,6 +27,7 @@ static class Outside {
 	public static bool Watched;
 	public static readonly List<string> Noted = new List<string>();
 	public static string Folder;  // the folder "chosen" in the next dialog
+	public static bool? Answer;   // to the next questions, noted and not put; null: they are put
 	static string file;           // (KYTY_LAUNCHER_NOTES: --play's notes, for Test-LauncherWindow.ps1)
 
 	public static void FromEnvironment() {
@@ -157,7 +158,7 @@ static class LauncherWindowTests {
 		var root = (FrameworkElement)window.FindName("Root");
 		var bar = (FrameworkElement)window.FindName("Bar");
 		var all = new List<FrameworkElement>();
-		Collect(root, all);
+		Collect(window.TestFront(), all);
 		var page = new Rect(0, 0, root.ActualWidth, root.ActualHeight);
 		var drawn = new List<Drawn>();
 		foreach (var element in all) {
@@ -336,6 +337,8 @@ static class LauncherWindowTests {
 		foreach (var pc in new[] { "amd", "rtx" }) {
 			var window = Window(pc, "en");
 			foreach (var problem in window.TestResets()) Problem("ways: " + pc + ": " + problem);
+			foreach (var problem in window.TestWarning(() => Pass(50), pc == "rtx")) Problem("ways: " + pc + ": " + problem);
+			if (pc == "rtx") foreach (var problem in window.TestQuestion(() => Pass(50))) Problem("ways: " + pc + ": " + problem);
 			views++;
 		}
 		Strings.Language = UiLanguage.English;
@@ -356,7 +359,9 @@ static class LauncherWindowTests {
 				window.Height = size.Height;
 				window.UpdateLayout();
 				var seen = 0;
-				foreach (var problem in window.InFront(window.TestButtons).Concat(window.TestDialogs()).Concat(window.InFront(window.TestMouse)).Concat(window.InFront(() => window.TestDirections(out seen)))) Problem(pc + " " + size.Width + "x" + size.Height + ": " + problem);
+				Outside.Watched = false;
+				Outside.Answer = false; // (from here a question is noted, not put, and answered with a no)
+				foreach (var problem in window.InFront(window.TestButtons).Concat(window.TestDialogs()).Concat(window.InFront(window.TestMouse)).Concat(window.InFront(() => { Outside.Watched = true; return window.TestDirections(out seen); }))) Problem(pc + " " + size.Width + "x" + size.Height + ": " + problem);
 				views += seen;
 			}
 			window.Close();
@@ -401,6 +406,12 @@ partial class MainWindow {
 			}
 		noteOpen = false;
 		SetPad("");
+		if (context.SmallCard) {
+			Go("graphics");
+			Ask(catalog.Find("quality").Warning("ultra"), T("warning.accept"), "value.quality", () => { });
+			yield return "question";
+			Answer(false);
+		}
 		var kept = S.Copy();
 		foreach (var item in catalog.Items.Where(i => i.Default != null && i.Id != "uilang").ToList()) {
 			if (item.Kind == Kind.Switch) item.Set(!(bool)item.Default());
@@ -539,6 +550,99 @@ partial class MainWindow {
 	internal void TestChoose(string pageId, string id, object value) {
 		Go(pageId);
 		Choose(catalog.Find(id), value);
+	}
+
+	// The question before the large textures come whole, on a card of 12 GB (rtx) and on none larger: asked once for each way to
+	// them, nothing taken without a yes, and not asked where they are whole already or are made smaller.
+	internal List<string> TestWarning(Action pass, bool small) {
+		var wrong = new List<string>();
+		Outside.Watched = true;
+		LayOut(new Size(1280, 800));
+		// (What is saved, the row, the value chosen, and whether it is asked.)
+		foreach (var line in new[] { "quality=standard quality ultra asks", "quality=low quality ultra asks", "quality=standard textures 0 asks", "quality=medium textures 0 asks",
+			"quality=medium;detail_textures=0 quality ultra no", "quality=ultra textures 1 no", "quality=ultra quality low no", "quality=low quality high no", "quality=low textures 1 no" }) {
+			var part = line.Split(' ');
+			foreach (var answer in new[] { false, true }) {
+				foreach (var key in new[] { "quality" }.Concat(Details.All.Select(d => d.Key))) S.Set(key, key == "quality" ? "standard" : "");
+				foreach (var pair in part[0].Split(';')) S.Set(pair.Split('=')[0], pair.Split('=')[1]);
+				var asks = small && part[3] == "asks";
+				var item = catalog.Find(part[1]);
+				if (Equals(item.Get(), part[2])) continue; // (a large card's default)
+				var before = S.Copy();
+				Outside.Noted.Clear();
+				Outside.Answer = answer;
+				TestChoose("graphics", part[1], part[2]);
+				if (asks && !S.Copy().All(pair => Equals(pair.Value, before[pair.Key]))) wrong.Add(line + " is taken before the answer");
+				pass();
+				if (Outside.Noted.Count != (asks ? 1 : 0) || asks && !Outside.Noted[0].Contains("12 GB")) wrong.Add(line + " asks " + Outside.Noted.Count + ": " + string.Join(" + ", Outside.Noted));
+				if (Equals(item.Get(), part[2]) != (answer || !asks)) wrong.Add(line + ", answered " + answer + ", shows " + item.Get());
+				if (asks && !answer && !S.Copy().All(pair => Equals(pair.Value, before[pair.Key]))) wrong.Add(line + " with a no changes something");
+			}
+		}
+		foreach (var key in new[] { "quality" }.Concat(Details.All.Select(d => d.Key))) S.Set(key, key == "quality" ? "standard" : "");
+		Outside.Watched = false;
+		Outside.Answer = null;
+		return wrong;
+	}
+
+	// The panel itself, by the keys, a controller's buttons and the mouse: nothing behind it is reached while it is open, and
+	// only a yes takes the value.
+	internal List<string> TestQuestion(Action pass) {
+		var wrong = new List<string>();
+		Action<bool, string> check = (right, what) => { if (!right) wrong.Add("the question: " + what); };
+		// (Keys told to the window itself: it need not be in front.)
+		var source = new System.Windows.Interop.HwndSource(0, 0, 0, 0, 0, "keys", new IntPtr(-3));
+		Action<Key> key = k => OnKey(this, new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, k) { RoutedEvent = PreviewKeyDownEvent });
+		Action<string> pad = Press;
+		Action<Button> click = button => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+		Outside.Watched = true; // (Play would be noted)
+		Outside.Answer = null;
+		LayOut(new Size(1280, 800));
+		var ways = new Dictionary<string, KeyValuePair<Action, bool>> {
+			{ "Enter", new KeyValuePair<Action, bool>(() => key(Key.Enter), false) },
+			{ "Space", new KeyValuePair<Action, bool>(() => key(Key.Space), false) },
+			{ "Escape", new KeyValuePair<Action, bool>(() => key(Key.Escape), false) },
+			{ "left, Escape", new KeyValuePair<Action, bool>(() => { key(Key.Left); key(Key.Escape); }, false) },
+			{ "left, Enter", new KeyValuePair<Action, bool>(() => { key(Key.Left); key(Key.Enter); }, true) },
+			{ "left, right, Enter", new KeyValuePair<Action, bool>(() => { key(Key.Left); key(Key.Right); key(Key.Enter); }, false) },
+			{ "Tab, Space", new KeyValuePair<Action, bool>(() => { key(Key.Tab); key(Key.Space); }, true) },
+			{ "Tab, Tab, Enter", new KeyValuePair<Action, bool>(() => { key(Key.Tab); key(Key.Tab); key(Key.Enter); }, false) },
+			{ "A", new KeyValuePair<Action, bool>(() => pad("ok"), false) },
+			{ "B", new KeyValuePair<Action, bool>(() => pad("back"), false) },
+			{ "left, A", new KeyValuePair<Action, bool>(() => { pad("left"); pad("ok"); }, true) },
+			{ "every other button, then A", new KeyValuePair<Action, bool>(() => { foreach (var press in new[] { "next", "previous", "play", "more", "reset", "down" }) pad(press); pad("ok"); }, false) },
+			{ "every other key, then Escape", new KeyValuePair<Action, bool>(() => { foreach (var k in new[] { Key.PageDown, Key.PageUp, Key.Delete, Key.Home, Key.F, Key.Down }) key(k); key(Key.Escape); }, false) },
+			{ "a click on the yes", new KeyValuePair<Action, bool>(() => click(accept), true) },
+			{ "a click on Cancel", new KeyValuePair<Action, bool>(() => click(cancel), false) },
+			{ "a click beside it", new KeyValuePair<Action, bool>(() => Question.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = MouseLeftButtonDownEvent }), false) },
+		};
+		foreach (var way in ways)
+			foreach (var row in new[] { "quality ultra", "textures 0" }) {
+				Details.Choose(S, "high", true);
+				Outside.Noted.Clear();
+				var part = row.Split(' ');
+				var item = catalog.Find(part[0]);
+				TestChoose("graphics", part[0], part[1]);
+				pass();
+				check(asking != null && Question.Visibility == Visibility.Visible && !yes, row + " does not open it with Cancel chosen");
+				if (asking == null) continue;
+				check(!(Root.InputHitTest(new Point(60, 200)) is DependencyObject behind && Within(behind, Nav)), "the menu behind it takes the mouse");
+				check(Equals(item.Get(), part[0] == "quality" ? "high" : "1"), row + " is taken before the answer");
+				way.Value.Key();
+				check(asking == null && Question.Visibility == Visibility.Collapsed && Question.Children.Count == 0, way.Key + " leaves it open");
+				check(Equals(item.Get(), part[1]) == way.Value.Value, way.Key + ": " + row + " is " + item.Get());
+				check(page == "graphics" && Outside.Noted.Count == 0, way.Key + " reaches what is behind it: " + page + " " + string.Join(" + ", Outside.Noted));
+			}
+		// (As the other tests expect it.)
+		Details.Choose(S, "standard", true);
+		source.Dispose();
+		Outside.Watched = false;
+		return wrong;
+	}
+
+	// What the layout is looked at in: the question while one is open, over the page.
+	internal FrameworkElement TestFront() {
+		return asking != null ? Question : Root;
 	}
 
 	// Resets and what "Undo" brings back, the row led to from the Play page, a greyed list, the links in a note.
@@ -728,7 +832,20 @@ partial class MainWindow {
 				for (int i = 1; i < steps.Count; i++) { PadPress("ps", sideways ? "right" : "ok"); way.Add(one.Get()); }
 				check(way.SequenceEqual(steps.Skip(1)), one.Id + ": right gives " + string.Join(" ", way));
 				way.Clear();
-				for (int i = 1; i < steps.Count; i++) { PadPress("ps", sideways ? "left" : "ok"); way.Add(one.Get()); }
+				for (int i = 1; i < steps.Count; i++) {
+					// (Asked first on a card of 12 GB: the focus on Cancel, one to the left the yes, and back on the row after it.)
+					var asks = one.Warning(steps[steps.Count - 1 - i]) != null;
+					PadPress("ps", sideways ? "left" : "ok");
+					if (asks) {
+						Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+						check(asking != null && Keyboard.FocusedElement == cancel && Equals(one.Get(), steps[steps.Count - i]), one.Id + ": the question does not take the focus");
+						PadPress("ps", "left");
+						check(Keyboard.FocusedElement == accept, one.Id + ": left does not lead to the yes");
+						PadPress("ps", "ok");
+						check(asking == null && RowOf(rows, Keyboard.FocusedElement as DependencyObject)?.Item == one, one.Id + ": the focus is not back on the row after the answer");
+					}
+					way.Add(one.Get());
+				}
 				check(way.SequenceEqual(Enumerable.Reverse(steps).Skip(1)), one.Id + ": left gives " + string.Join(" ", way));
 				if (one.Kind == Kind.Switch) {
 					PadPress("ps", "ok");

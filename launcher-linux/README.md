@@ -37,9 +37,10 @@ can ask y/N and for the sudo password.
 | | Game output 1080p (or Automatic for a 16:9 window up to 1080 lines) | `KYTY_HD_OUTPUT=1` |
 | | Game output 1440p (with DLSS or FSR 3) | `KYTY_OUTPUT_HEIGHT=1440` |
 | | DLSS model | `KYTY_DLSS_PRESET` |
-| | Sharpening Off / Low / Medium / High: DLSS (Off by default) | `KYTY_DLSS_SHARPNESS=0.3` / `0.6` / `0.9` (Off: none) |
-| | Sharpening Off / Low / Medium / High: FSR 3 (Medium by default) | `KYTY_FSR_SHARPNESS=0` / `0.3` / `0.9` (Medium: none) |
-| | Graphics preset Low / Lowest (Lowest: no decals too) | `KYTY_GAME_CONVARS` (Demon's Souls), `KYTY_TEXTURE_REDUCE=1` / `2` |
+| | Sharpening Off / 30% / 60% / 90%: DLSS (Off by default) | `KYTY_DLSS_SHARPNESS=0.3` / `0.6` / `0.9` (Off: none) |
+| | Sharpening Off / 30% / 60% / 90%: FSR 3 (60% by default) | `KYTY_FSR_SHARPNESS=0` / `0.3` / `0.9` (60%: none) |
+| | Graphics preset Ultra / High / Medium / Low / Lowest | `KYTY_TEXTURE_REDUCE=0` / `1` / `1` / `2` / `2`; from Medium on `KYTY_GAME_CONVARS` (Demon's Souls). None chosen: nothing set, Ultra, or High on a card of 12 GB or less |
+| | Details set apart from the preset: textures, sun, lamp and ambient shadows, distant detail, decals, particles, reflections, bloom, depth of field, motion blur, film grain | the same two (`details.h`) |
 | | DLSS frame generation 2x-6x | `KYTY_FRAMEGEN=1`-`5` |
 | | DLSS runtime | runs `get-dlss-linux.sh <the emulator's folder>` |
 | | AMD FSR 3 frame generation | `KYTY_FRAMEGEN=1`, `KYTY_FRAMEGEN_BACKEND=fsr` |

@@ -10,7 +10,7 @@ if (!$compiler) { throw 'Visual Studio C# compiler not found.' }
 $out = Join-Path $root '_Build/launcher-catalog-tests'
 New-Item -ItemType Directory -Force $out | Out-Null
 $exe = Join-Path $out 'LauncherCatalogTests.exe'
-$sources = @('Catalog.cs', 'Gamepad.cs', 'Texts.cs', 'Weave.cs', 'SkipIntro.cs', 'ReserveCore.cs', 'Mode4.cs', 'Settings.cs', 'Strings.cs', 'Commands.cs', 'Platform.cs', 'Game.cs',
+$sources = @('Catalog.cs', 'Gamepad.cs', 'Texts.cs', 'Weave.cs', 'SkipIntro.cs', 'ReserveCore.cs', 'Mode4.cs', 'Settings.cs', 'Strings.cs', 'Commands.cs', 'Details.cs', 'Platform.cs', 'Game.cs',
 	'KeyboardPrompts.cs', 'KeyboardLayout.cs', 'PromptTexture.cs', 'PageMarks.cs', 'AssemblyInfo.cs') | ForEach-Object { Join-Path $root "launcher-windows/$_" }
 # (The launcher's manifest: without it Windows names itself an older one, and the core reservation is not offered.)
 # (LAUNCHER_CONTROLLER: a release leaves Gamepad.cs's reading of controllers out; it is tested all the same.)

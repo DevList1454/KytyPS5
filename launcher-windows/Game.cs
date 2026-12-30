@@ -18,6 +18,8 @@ sealed class GameInfo {
 	public string Picture;   // sce_sys\pic0.png or pic1.png of the dump (the game's own art, read from the user's files)
 	public string Icon;      // sce_sys\icon0.png
 	public bool Found { get { return TitleId.Length != 0; } }
+	// (The titles run-windows.ps1 gives Demon's Souls' settings.)
+	public bool DemonsSouls { get { return TitleId == "PPSA01340" || TitleId == "PPSA01341" || TitleId == "PPSA01342"; } }
 	public bool Startable;   // what run-windows.ps1 starts (its Test-Game): a folder with eboot.bin, or a .zar
 	// (A game whose title cannot be read - no param.json, or no precompile program to look into the .zar - plays all the same.)
 	public bool Playable { get { return Found || Startable; } }

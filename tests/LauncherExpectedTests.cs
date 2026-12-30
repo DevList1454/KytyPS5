@@ -15,13 +15,13 @@ namespace KytyLauncher {
 static partial class LauncherCatalogTests {
 	// PC: its settings, page by page; those greyed out before anything is chosen in (brackets).
 	static readonly string[] Shown = {
-		"amd: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect antilag / quality cardtextures upscaler fsrdir render (sharpen) framegen output / audiooutput speaker"
+		"amd: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect antilag / quality textures distance cardtextures sunshadows lampshadows ambientshadows particles reflections decals bloom depthoffield motionblur filmgrain upscaler fsrdir render (sharpen) framegen output / audiooutput speaker"
 			+ " / vibration length haptics keyboard keys / language skipintro cheats / precompile translation (reserve) safegpu / redzone keepresident hints extra / uilang reopen files version",
-		"amd,fsr4,twogpus,ecores: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect antilag / quality cardtextures upscaler fsrdir render (sharpen) framegen output gpu / audiooutput speaker"
+		"amd,fsr4,twogpus,ecores: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect antilag / quality textures distance cardtextures sunshadows lampshadows ambientshadows particles reflections decals bloom depthoffield motionblur filmgrain upscaler fsrdir render (sharpen) framegen output gpu / audiooutput speaker"
 			+ " / vibration length haptics keyboard keys / language skipintro cheats / precompile ecores translation (reserve) safegpu / redzone keepresident hints extra / uilang reopen files version",
-		"rtx,streamline: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect / quality cardtextures upscaler streamline fsrdir render (sharpen) framegen output (dlssmodel) / audiooutput speaker"
+		"rtx,streamline: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect / quality textures distance cardtextures sunshadows lampshadows ambientshadows particles reflections decals bloom depthoffield motionblur filmgrain upscaler streamline fsrdir render (sharpen) framegen output (dlssmodel) / audiooutput speaker"
 			+ " / vibration length haptics keyboard keys / language skipintro cheats / precompile translation (reserve) safegpu / redzone keepresident hints extra / uilang reopen files version",
-		"gtx,fewcores: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect / quality cardtextures upscaler fsrdir render (sharpen) framegen output / audiooutput speaker"
+		"gtx,fewcores: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect / quality textures distance cardtextures sunshadows lampshadows ambientshadows particles reflections decals bloom depthoffield motionblur filmgrain upscaler fsrdir render (sharpen) framegen output / audiooutput speaker"
 			+ " / vibration length haptics keyboard keys / language skipintro cheats / precompile (translation) (reserve) safegpu / redzone keepresident hints extra / uilang reopen files version",
 	};
 
@@ -45,8 +45,57 @@ static partial class LauncherCatalogTests {
 		"amd | | vrrflips | true | On | vrr_flips=true | KYTY_VRR=1",
 		"amd | | presentdirect | true | On | present_direct=true | KYTY_PRESENT_DIRECT=1",
 		"amd | | antilag | true | On | antilag=true | KYTY_ANTI_LAG=1",
-		"amd | | quality | low | Low | quality=low | -Quality low -TextureReduce 1",
-		"amd | | quality | lowest | Lowest | quality=lowest | -Quality lowest -TextureReduce 2",
+		// (None chosen, "standard": Ultra, and High on a card of 12 GB, both as the emulator does by itself, with nothing sent.)
+		"amd | | quality | high | High | quality=high | -TextureReduce 1",
+		"amd | quality=low | quality | high | High | quality=high | !KYTY_GAME_CONVARS",
+		"amd | quality=high | quality | ultra | Ultra | quality=standard | !-TextureReduce",
+		"rtx,streamline | | quality | ultra | Ultra | quality=ultra | -TextureReduce 0",
+		"rtx,streamline | quality=low | quality | ultra | Ultra | quality=ultra | !KYTY_GAME_CONVARS",
+		"rtx,streamline | quality=ultra | quality | high | High | quality=standard | !-TextureReduce",
+		"rtx,streamline | quality=low | quality | high | High | quality=standard | !KYTY_GAME_CONVARS",
+		"amd | | quality | medium | Medium | quality=medium | -TextureReduce 1",
+		"amd | | quality | medium | Medium | quality=medium | KYTY_GAME_CONVARS=sunShadowMaxDistance=125;particleResolution=1",
+		"amd | | quality | low | Low | quality=low | -TextureReduce 2",
+		"amd | | quality | low | Low | quality=low | KYTY_GAME_CONVARS=r_forceViewportHeightForPixelSizeCalc=720;sunShadowMaxDistance=60;r_enableSpotShadows=false;r_enableAmbientShadowing=false;particleResolution=1;r_projectedDecalEnable=false",
+		"amd | | quality | lowest | Lowest | quality=lowest | -TextureReduce 2",
+		"amd | | quality | lowest | Lowest | quality=lowest | KYTY_GAME_CONVARS=r_forceViewportHeightForPixelSizeCalc=480;sunShadowMaxDistance=60;r_enableSpotShadows=false;r_enableAmbientShadowing=false;particleResolution=1;r_projectedDecalEnable=false",
+		"amd | quality=lowest | quality | ultra | Ultra | quality=standard | !KYTY_GAME_CONVARS",
+		"amd | quality=lowest | quality | ultra | Ultra | quality=standard | !-TextureReduce",
+		// (A preset chosen again takes back what was set apart; what the preset has anyway is not saved.)
+		"amd | detail_reflections=off;detail_sunshadows=60 | quality | medium | Medium | quality=medium;detail_reflections=;detail_sunshadows= | KYTY_GAME_CONVARS=sunShadowMaxDistance=125;particleResolution=1",
+		"amd | detail_reflections=off | reflections | on | On | detail_reflections=;quality=standard | !KYTY_GAME_CONVARS",
+		"amd | quality=medium;detail_sunshadows=60 | sunshadows | 125 | 125 m | detail_sunshadows=;quality=medium | KYTY_GAME_CONVARS=sunShadowMaxDistance=125;particleResolution=1",
+		// (A detail that makes it another preset is that preset.)
+		"amd | | textures | 1 | 1024 | detail_textures=;quality=high | -TextureReduce 1",
+		"amd | quality=high | textures | 0 | 2048 | detail_textures=;quality=standard | !-TextureReduce",
+		"amd | quality=low | distance | 480 | 480 | detail_distance=;quality=lowest | KYTY_GAME_CONVARS=r_forceViewportHeightForPixelSizeCalc=480;sunShadowMaxDistance=60;r_enableSpotShadows=false;r_enableAmbientShadowing=false;particleResolution=1;r_projectedDecalEnable=false",
+		"amd | quality=medium;detail_sunshadows=250 | particles | on | High | detail_particles=;detail_sunshadows=;quality=high | !KYTY_GAME_CONVARS",
+		"amd | | textures | 2 | 512 | detail_textures=2 | -TextureReduce 2",
+		"amd | detail_textures=2 | textures | 0 | 2048 | detail_textures=;quality=standard | !-TextureReduce",
+		"amd | quality=lowest | textures | 0 | 2048 | detail_textures=0;quality=lowest | -TextureReduce 0",
+		// (A card of 12 GB: 1024 without a choice, and nothing is sent for it.)
+		"rtx,streamline | | textures | 0 | 2048 | detail_textures=;quality=ultra | -TextureReduce 0",
+		"rtx,streamline | detail_textures=0 | textures | 1 | 1024 | detail_textures=;quality=standard | !-TextureReduce",
+		"rtx,streamline | quality=ultra | textures | 1 | 1024 | detail_textures=;quality=standard | !-TextureReduce",
+		"amd | | distance | 720 | 720 | detail_distance=720 | KYTY_GAME_CONVARS=r_forceViewportHeightForPixelSizeCalc=720",
+		"amd | | distance | 480 | 480 | detail_distance=480 | KYTY_GAME_CONVARS=r_forceViewportHeightForPixelSizeCalc=480",
+		"amd | | sunshadows | 125 | 125 m | detail_sunshadows=125 | KYTY_GAME_CONVARS=sunShadowMaxDistance=125",
+		"amd | | sunshadows | 60 | 60 m | detail_sunshadows=60 | KYTY_GAME_CONVARS=sunShadowMaxDistance=60",
+		"amd | | lampshadows | off | Off | detail_lampshadows=off | KYTY_GAME_CONVARS=r_enableSpotShadows=false",
+		"amd | | ambientshadows | off | Off | detail_ambientshadows=off | KYTY_GAME_CONVARS=r_enableAmbientShadowing=false",
+		"amd | | particles | off | Low | detail_particles=off | KYTY_GAME_CONVARS=particleResolution=1",
+		"amd | detail_particles=off | particles | on | High | detail_particles= | !KYTY_GAME_CONVARS",
+		"amd | | reflections | off | Off | detail_reflections=off | KYTY_GAME_CONVARS=r_ssrMethod=0",
+		"amd | | decals | off | Off | detail_decals=off | KYTY_GAME_CONVARS=r_projectedDecalEnable=false",
+		"amd | | bloom | off | Off | detail_bloom=off | KYTY_GAME_CONVARS=r_bloomEnable=false",
+		"amd | | depthoffield | off | Off | detail_depthoffield=off | KYTY_GAME_CONVARS=r_dofEnable=false",
+		"amd | | motionblur | off | Off | detail_motionblur=off | KYTY_GAME_CONVARS=r_motionBlurEnable=false",
+		"amd | | filmgrain | off | Off | detail_filmgrain=off | KYTY_GAME_CONVARS=filmGrain_enable=false",
+		// (The lowest preset with its lamp shadows back, and Medium with its particles.)
+		"amd | quality=medium | particles | on | High | detail_particles=on;quality=medium | KYTY_GAME_CONVARS=sunShadowMaxDistance=125",
+		"amd | quality=lowest | lampshadows | on | On | detail_lampshadows=on | KYTY_GAME_CONVARS=r_forceViewportHeightForPixelSizeCalc=480;sunShadowMaxDistance=60;r_enableAmbientShadowing=false;particleResolution=1;r_projectedDecalEnable=false",
+		// (No anti-aliasing beside a detail: -Set takes the place of what -Antialiasing off names, so both are named.)
+		"amd | upscaler=off | reflections | off | Off | detail_reflections=off | KYTY_GAME_CONVARS=r_ssrMethod=0;r_aaMethod=0;r_aaEnableTemporalProjectMatrixJitter=false",
 		"amd | | cardtextures | true | On | card_textures=true | KYTY_TEXTURE_HOST_MODE=pd",
 		"amd | card_textures=true | cardtextures | false | Off | card_textures=false | !KYTY_TEXTURE_HOST_MODE",
 		"amd | | upscaler | fsr3 | FSR 3 | upscaler=fsr | -Upscaler fsr",
@@ -60,10 +109,10 @@ static partial class LauncherCatalogTests {
 		"amd | | render | 1080 | 1080 | render=1080;render_dlss=1080 | -RenderHeight 1080",
 		"amd | upscaler=fsr | render | 1440 | 1440 (Quality) | render=1440;render_dlss=1440 | -RenderHeight 1440",
 		"amd | upscaler=fsr | sharpen | 0 | Off | fsr_sharpness=0 | KYTY_FSR_SHARPNESS=0",
-		"amd | upscaler=fsr | sharpen | 0.3 | Low | fsr_sharpness=0.3 | KYTY_FSR_SHARPNESS=0.3",
-		"amd | upscaler=fsr | sharpen | 0.9 | High | fsr_sharpness=0.9;dlss_sharpness= | KYTY_FSR_SHARPNESS=0.9",
-		"amd | upscaler=fsr;fsr_sharpness=0.9 | sharpen | 0.6 | Medium | fsr_sharpness= | !KYTY_FSR_SHARPNESS",
-		"rtx,streamline | upscaler=dlss | sharpen | 0.3 | Low | dlss_sharpness=0.3;fsr_sharpness= | KYTY_DLSS_SHARPNESS=0.3",
+		"amd | upscaler=fsr | sharpen | 0.3 | 30% | fsr_sharpness=0.3 | KYTY_FSR_SHARPNESS=0.3",
+		"amd | upscaler=fsr | sharpen | 0.9 | 90% | fsr_sharpness=0.9;dlss_sharpness= | KYTY_FSR_SHARPNESS=0.9",
+		"amd | upscaler=fsr;fsr_sharpness=0.9 | sharpen | 0.6 | 60% | fsr_sharpness= | !KYTY_FSR_SHARPNESS",
+		"rtx,streamline | upscaler=dlss | sharpen | 0.3 | 30% | dlss_sharpness=0.3;fsr_sharpness= | KYTY_DLSS_SHARPNESS=0.3",
 		"amd,fsr4 | | framegen | 1 | FSR 2× | fsr=true;framegen=0 | -Fsr",
 		"rtx,streamline | | framegen | 2 | DLSS 2× | fsr=false;framegen=2 | -FrameGen 1",
 		"rtx,streamline | | framegen | 4 | DLSS 4× (RTX 50) | fsr=false;framegen=4 | -FrameGen 3",
@@ -152,6 +201,54 @@ static partial class LauncherCatalogTests {
 			Check(untested.Count == 0, "no expected effect is written down for " + string.Join(", ", untested));
 		}
 
+		// The details: a player's own KYTY_GAME_CONVARS in the extra options takes their place, as it does the preset's; a value
+		// no launcher wrote counts as none; and another game gets the textures but none of Demon's Souls' settings.
+		var mine2 = new Commands(PcWith("amd", "detail_reflections=off;extra_args=-Set KYTY_GAME_CONVARS=r_fps=1")).PlayCommand(null, true);
+		Check(mine2.Contains("KYTY_GAME_CONVARS=r_fps=1") && !mine2.Contains("r_ssrMethod"), "the extra options' settings lost: " + mine2);
+		var odd = PcWith("amd", "detail_reflections=maybe;detail_sunshadows=500;detail_textures=-1");
+		Check(!Details.Custom(odd.Settings) && new Commands(odd).PlayCommand(null, true) == new Commands(Pc("amd")).PlayCommand(null, true), "a value no launcher wrote is sent");
+		var apart = new Commands(PcWith("amd", "detail_reflections=off;detail_textures=2"));
+		foreach (var title in new[] { "PPSA01340", "PPSA01341", "PPSA01342", "PPSA99999" })
+			Check(apart.PlayCommand(new GameInfo { TitleId = title }, true).Contains("r_ssrMethod") == (title != "PPSA99999") && apart.PlayCommand(new GameInfo { TitleId = title }, true).Contains(" -TextureReduce 2"), "the details of " + title);
+		Check(Sends(PcWith("amd", "quality=lowest;detail_lampshadows=on"), "-TextureReduce 2"), "Lowest with its lamp shadows back loses its textures");
+		// All that each preset gives the game and nothing else, by hand; one no launcher wrote is none chosen; and none names
+		// run-windows.ps1's presets, which in a player's folder may be an older script's (it knows no "medium" and would not start).
+		foreach (var line in new[] { "standard||auto", "ultra||0", "high||1", "medium|sunShadowMaxDistance=125;particleResolution=1|1", "low|r_forceViewportHeightForPixelSizeCalc=720;sunShadowMaxDistance=60;r_enableSpotShadows=false;r_enableAmbientShadowing=false;particleResolution=1;r_projectedDecalEnable=false|2",
+			"lowest|r_forceViewportHeightForPixelSizeCalc=480;sunShadowMaxDistance=60;r_enableSpotShadows=false;r_enableAmbientShadowing=false;particleResolution=1;r_projectedDecalEnable=false|2", "LOW|r_forceViewportHeightForPixelSizeCalc=720;sunShadowMaxDistance=60;r_enableSpotShadows=false;r_enableAmbientShadowing=false;particleResolution=1;r_projectedDecalEnable=false|2", "extreme||auto" }) {
+			var parts = line.Split('|');
+			var preset = PcWith("amd", "quality=" + parts[0]);
+			var sent = new Commands(preset).PlayCommand(null, true);
+			Check(string.Join(";", Details.Variables(preset.Settings)) == parts[1] && Details.Textures.Get(preset.Settings) == parts[2] && !Details.Custom(preset.Settings), "what the preset " + parts[0] + " gives: " + string.Join(";", Details.Variables(preset.Settings)));
+			Check(!sent.Contains("-Quality") && sent.Contains("KYTY_GAME_CONVARS") == (parts[1].Length != 0) && (parts[2] != "auto" || sent == new Commands(Pc("amd")).PlayCommand(null, true)), "the preset " + parts[0] + " sends " + sent);
+			Check(!new Commands(preset).PlayCommand(new GameInfo { TitleId = "PPSA99999" }, true).Contains("KYTY_GAME_CONVARS"), "another game gets the preset " + parts[0]);
+		}
+		// Which are called faster: those a test in the game showed to be.
+		var page = new Catalog(Pc("amd"), new Commands(Pc("amd")));
+		var faster = string.Join(" ", Details.All.Where(d => page.Find(d.Id).Speed != null && page.Find(d.Id).Speed().Length > 3).Select(d => d.Id));
+		Check(faster == "distance sunshadows lampshadows ambientshadows particles reflections decals", "called faster: " + faster);
+		// "Custom" shows that a detail is apart and can't be chosen itself.
+		foreach (var apartNow in new[] { false, true }) {
+			var one = PcWith("amd", apartNow ? "quality=low;detail_reflections=off" : "quality=low");
+			var preset = new Catalog(one, new Commands(one)).Find("quality");
+			var custom = preset.Options().Single(o => (string)o.Value == "custom");
+			Check(string.Join("|", preset.Options().Select(o => o.Label)) == "Ultra|High|Medium|Low|Lowest|Custom" && (string)preset.Get() == (apartNow ? "custom" : "low") && custom.Blocked == null == apartNow, "Custom with a detail " + (apartNow ? "apart" : "as the preset has it"));
+			preset.Set("custom");
+			Check(one.Settings.Str("quality") == "low" && one.Settings.Str("detail_reflections") == (apartNow ? "off" : ""), "choosing Custom changes something");
+		}
+		// None chosen: Ultra, and High on a card of 12 GB or less (gtx has 11, rtx 12), with nothing sent for it; and choosing the
+		// one shown changes nothing.
+		foreach (var line in new[] { "amd ultra", "amd,fsr4,twogpus ultra", "rtx high", "rtx,streamline high", "gtx high" }) {
+			var one = Pc(line.Split(' ')[0]);
+			var before = new Commands(one).PlayCommand(null, true);
+			var preset = new Catalog(one, new Commands(one)).Find("quality");
+			Check((string)preset.Get() == line.Split(' ')[1] && !preset.Changed && !before.Contains("-TextureReduce") && !before.Contains("KYTY_GAME_CONVARS"), "with nothing chosen " + line + " shows " + preset.Get() + ": " + before);
+			preset.Set(preset.Get());
+			Check(one.Settings.Str("quality") == "standard" && new Commands(one).PlayCommand(null, true) == before, "the preset shown, chosen on " + line);
+		}
+		// None goes above the game's own picture.
+		foreach (var detail in Details.All.Where(d => d.Values.All(v => Regex.IsMatch(v, "^[0-9]+$"))))
+			Check(detail.Values.Select(int.Parse).Max() == int.Parse(detail.Values[0]) && detail.Variable(detail.Values[0]) == null, detail.Id + " goes above the game's own");
+
 		// The core reservation (its helper beside the emulator; only from the window, whose Windows prompt someone answers).
 		File.WriteAllText(Path.Combine(root, "kyty_core_reserve.exe"), "");
 		var keeps = Pc("amd", "reserve_core", true);
@@ -209,7 +306,7 @@ static partial class LauncherCatalogTests {
 			Thread.CurrentThread.CurrentCulture = new CultureInfo(culture);
 			var numbers = new Commands(PcWith("amd,ecores", "pad_vibration=250;pad_vibration_ms=200;pad_actuator=150;quality=LOWEST;pad_speaker_volume=35")).PlayCommand(null, true);
 			Check(numbers.Contains("KYTY_DUALSENSE_SPEAKER_VOLUME=35,KYTY_DUALSENSE_VIBRATION_MOTOR_GAIN=2.5,KYTY_DUALSENSE_VIBRATION_MOTOR_MS=200,KYTY_DUALSENSE_VIBRATION_MOTOR_DECAY=0.702,KYTY_DUALSENSE_HAPTICS_GAIN=1.5")
-				&& numbers.Contains(" -Quality lowest -TextureReduce 2"), culture + ": " + numbers);
+				&& numbers.Contains(" -TextureReduce 2 -Set KYTY_GAME_CONVARS=r_forceViewportHeightForPixelSizeCalc=480;sunShadowMaxDistance=60;"), culture + ": " + numbers);
 		}
 		Thread.CurrentThread.CurrentCulture = mine;
 

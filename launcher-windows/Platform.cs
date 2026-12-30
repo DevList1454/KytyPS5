@@ -30,6 +30,10 @@ sealed class LauncherContext {
 	public readonly bool OffersFsr4;
 	public string Streamline { get; private set; } // NVIDIA's signed Streamline runtime folder, or null
 	public bool FrameGenAvailable { get { return Streamline != null && RtxGpu; } }
+	// Whether the emulator leaves the largest level out of large textures by itself: a card of 12 GB or less (vma.cpp's
+	// reduce_texture_levels), the one chosen on the Graphics page, else the largest. (Unknown memory counts as more.)
+	public bool SmallCard { get { return Card != null && Card.Memory != 0 && Card.Memory <= 12UL << 30; } }
+	public GpuInfo Card { get { return Gpus.FirstOrDefault(g => g.Name == Settings.Str("gpu")) ?? Gpus.FirstOrDefault(); } }
 	// The release, from the file version (AssemblyInfo.cs: its date, 2026.12.21.0 for v20261221).
 	public static string Version {
 		get {

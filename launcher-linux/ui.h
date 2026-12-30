@@ -89,12 +89,16 @@ private:
 	void Play();
 	void StartInTerminal(const Launch& launch);
 	void Message(const std::string& text);
+	// A question: take only at a yes (its button's text), nothing at Cancel or Escape.
+	void Ask(const std::string& text, const std::string& accept, std::function<void()> take);
 	void PickFolder(bool zar);
 	void OpenCheats();
 
 	// The Graphics page's rules (launcher-windows MainWindow: SelectRenderHeight,
 	// UpdateRenderNote...).
 	[[nodiscard]] bool             RenderForUpscaler() const;
+	[[nodiscard]] const GpuInfo*   Card() const; // the one chosen, else the first; null: none known
+	[[nodiscard]] bool             SmallCard() const;
 	[[nodiscard]] bool             HdOutputChosen() const;
 	[[nodiscard]] int              OutputLines() const;
 	[[nodiscard]] double           RatioAspect() const;
@@ -151,6 +155,8 @@ private:
 	// Dialogs.
 	std::string                       message_;
 	bool                              message_open_ = false;
+	std::string                       message_accept_; // "": a message, else a question
+	std::function<void()>             message_take_;
 	std::shared_ptr<Job<std::string>> picker_job_;
 	bool        browser_open_ = false; // the built-in folder browser (no zenity or kdialog)
 	bool        browser_zar_  = false;

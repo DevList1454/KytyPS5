@@ -142,6 +142,10 @@ partial class MainWindow {
 	IEnumerable<string> PageOrder { get { return new[] { "play" }.Concat(catalog.Pages.Select(p => p.Id)); } }
 
 	void Press(string press) {
+		if (asking != null) {
+			PressInQuestion(press);
+			return;
+		}
 		Ui.SetFocusShown(this, true);
 		mouseMoved = 0;
 		var focused = Keyboard.FocusedElement as DependencyObject;
@@ -252,6 +256,12 @@ partial class MainWindow {
 	void OnKey(object sender, KeyEventArgs e) {
 		SetPad("");
 		var key = e.Key;
+		if (asking != null) {
+			if (key == Key.System) return; // (Alt+F4)
+			e.Handled = true;
+			KeyInQuestion(key, e.IsRepeat);
+			return;
+		}
 		var focused = Keyboard.FocusedElement as DependencyObject;
 		var combo = focused as ComboBox;
 		if (focused is ComboBoxItem || combo != null && combo.IsDropDownOpen) return; // (an open list moves by itself)
@@ -293,6 +303,10 @@ partial class MainWindow {
 			return;
 		}
 		SetPad(kind);
+		if (asking != null) {
+			PressInQuestion(press);
+			return;
+		}
 		var focused = Keyboard.FocusedElement as DependencyObject;
 		var combo = focused as ComboBox ?? (focused is ComboBoxItem ? ItemsControl.ItemsControlFromItemContainer(focused) as ComboBox : null);
 		if (combo != null && combo.IsDropDownOpen) {
@@ -371,7 +385,7 @@ partial class MainWindow {
 		};
 		var focused = Keyboard.FocusedElement as DependencyObject;
 		var menu = focused != null && Within(focused, Nav);
-		var row = focused == null || page == "play" ? null : RowOf(rows, focused);
+		var row = focused == null || page == "play" || asking != null ? null : RowOf(rows, focused);
 		var live = row != null && row.Item.Blocked() == null;
 		if (menu) hint("A", "✕", "", T("pad.open"));
 		else if (row != null && page != "changed" && (focused is RadioButton || focused is ComboBox || focused is Slider)) {
@@ -380,11 +394,11 @@ partial class MainWindow {
 		} else if (row != null && focused is CheckBox) {
 			if (live) hint("A", "✕", "", T((bool)row.Item.Get() ? "pad.off" : "pad.on"));
 		} else hint("A", "✕", "", T("pad.select"));
-		if (!menu) hint("B", "○", "", T(page == "changed" || choosing ? "back" : "pad.menu"));
+		if (!menu) hint("B", "○", "", T(asking != null ? "cancel" : page == "changed" || choosing ? "back" : "pad.menu"));
 		if (row != null && row.Item.Changed) hint("X", "□", "", T("reset"));
 		if (row != null) hint("Y", "△", "", T(noteOpen ? "less" : "more"));
-		hint("LB RB", "L1 R1", "wide", T("pad.page"));
-		if (game.Found) hint("☰", "OPTIONS", "wide", T("play"));
+		if (asking == null) hint("LB RB", "L1 R1", "wide", T("pad.page"));
+		if (asking == null && game.Found) hint("☰", "OPTIONS", "wide", T("play"));
 		Hints.Child = new Viewbox { Child = panel, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left };
 	}
 

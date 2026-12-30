@@ -20,6 +20,8 @@ namespace KytyLauncher {
 // and Play.
 partial class MainWindow {
 	// (A row reaches Inset past its text on both sides, so that its light and its frame stand clear of the text.)
+	// (EvenWidth: an even row's control, whatever its values.)
+	const double EvenWidth = 312;
 	const double ListMost = 760, NoteGap = 44, Inset = 14, LeftRoom = 45 - Inset, RightRoom = 34, BarRoom = 11;
 
 	// A row on the page: its setting, its frame, and how its controls take the setting's present value.
@@ -231,10 +233,12 @@ partial class MainWindow {
 		var dot = Dot(0);
 		var names = new WrapPanel();
 		names.Children.Add(name);
-		dot.Margin = new Thickness(10, 0, 0, 0);
+		// (The gap before the tag belongs to what stands before it: on a line of its own the tag begins where the name does.)
+		dot.Margin = item.Experimental ? new Thickness(0, 0, 10, 0) : new Thickness(10, 0, 0, 0);
+		if (item.Experimental) name.Margin = new Thickness(0, 0, 10, 0);
 		names.Children.Add(dot);
 		if (item.Experimental) names.Children.Add(new Border { UseLayoutRounding = false, BorderBrush = Res<Brush>("BorderHoverBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
-			Padding = new Thickness(7, 0, 7, 1), Margin = new Thickness(10, 0, 0, 0), Child = new TextBlock { Text = T("experimental"), Foreground = Res<Brush>("TextDimBrush"), FontSize = 18 } });
+			Padding = new Thickness(7, 0, 7, 1), Child = new TextBlock { Text = T("experimental"), Foreground = Res<Brush>("TextDimBrush"), FontSize = 18 } });
 		var why = Text("");
 		var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
 		left.Children.Add(names);
@@ -336,6 +340,7 @@ partial class MainWindow {
 		group.Children.Add(new Rectangle { Style = Res<Style>("SegmentEdge") });
 		group.Children.Add(parts);
 		string made = null;
+		var fits = true;
 		var buttons = new List<RadioButton>();
 		Action show = () => {
 			var was = refreshing;
@@ -364,6 +369,7 @@ partial class MainWindow {
 					}
 					var button = new RadioButton { Content = option.Label, Style = Res<Style>("Segment"), GroupName = "choice." + item.Id, IsEnabled = option.Blocked == null,
 						Tag = option, Margin = new Thickness(i == 0 ? 1 : 0, 1, i == options.Count - 1 ? 1 : 0, 1), ToolTip = option.Blocked };
+					if (item.Even) button.Padding = new Thickness(5, 5, 5, 6);
 					Ui.SetCorners(button, new CornerRadius(i == 0 ? 5 : 0, i == options.Count - 1 ? 5 : 0, i == options.Count - 1 ? 5 : 0, i == 0 ? 5 : 0));
 					button.Checked += (s, e) => {
 						if (refreshing) return;
@@ -373,15 +379,31 @@ partial class MainWindow {
 					buttons.Add(button);
 					parts.Children.Add(button);
 				}
+				if (item.Even) fits = Spread(buttons);
 				if (had) Dispatcher.BeginInvoke(new Action(() => FocusTag(PageHost, "value." + item.Id)));
 			}
 			show();
 		};
 		fill();
 		group.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-		if (group.DesiredSize.Width > 345) return ListControl(item, right);
+		if (item.Even ? !fits : group.DesiredSize.Width > 345) return ListControl(item, right);
 		right.Children.Add(group);
 		return fill;
+	}
+
+	// An even row's values shared out over its width: alike where the longest fits its share, else each its own room and as much
+	// more; false where they need more than there is.
+	static bool Spread(List<RadioButton> buttons) {
+		var room = EvenWidth - 2 - (buttons.Count - 1); // (the edge and the lines between them)
+		var needs = buttons.Select(button => {
+			button.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+			return Math.Ceiling(button.DesiredSize.Width - button.Margin.Left - button.Margin.Right);
+		}).ToList();
+		var share = Math.Floor(room / buttons.Count);
+		var more = Math.Floor((room - needs.Sum()) / buttons.Count);
+		for (int i = 0; i < buttons.Count; i++) buttons[i].Width = needs.Max() <= share ? share : needs[i] + Math.Max(0, more);
+		buttons[buttons.Count - 1].Width += Math.Max(0, room - buttons.Sum(button => button.Width));
+		return more >= 0;
 	}
 
 	Action ListControl(Item item, StackPanel right) {
@@ -419,7 +441,7 @@ partial class MainWindow {
 					text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
 					return text.DesiredSize.Width;
 				});
-				box.Width = Math.Max(250, Math.Min(380, Math.Ceiling(longest) + 50));
+				box.Width = Math.Max(item.Even ? EvenWidth : 250, Math.Min(380, Math.Ceiling(longest) + 50));
 			}
 			box.SelectedIndex = options.FindIndex(o => Equals(o.Value, item.Get()));
 			box.ToolTip = null;
@@ -480,6 +502,17 @@ partial class MainWindow {
 			RefreshSettings();
 			return;
 		}
+		// (Asked once the list has closed; until the answer the row shows what there is.)
+		var warning = item.Warning(value);
+		if (warning != null) {
+			RefreshSettings();
+			Dispatcher.BeginInvoke(new Action(() => Ask(warning, T("warning.accept"), "value." + item.Id, () => Take(item, value))));
+			return;
+		}
+		Take(item, value);
+	}
+
+	void Take(Item item, object value) {
 		item.Set(value);
 		undo = null;
 		message = null;

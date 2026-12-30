@@ -27,6 +27,11 @@ static partial class Strings {
 		return Language == UiLanguage.Chinese ? a + "（" + b + "）" : a + " (" + b + ")";
 	}
 
+	// Whether there is such a text.
+	public static bool Has(string key) {
+		return Rows.ContainsKey(key) || English.ContainsKey(key);
+	}
+
 	public static string T(string key) {
 		string text = FromTable(key);
 		if (text != null) return text;
@@ -73,8 +78,6 @@ static partial class Strings {
 
 		{"fsr.native", "Native AA"},
 
-		{"sharpen.low", "Low"}, {"sharpen.medium", "Medium"}, {"sharpen.high", "High"},
-
 		{"dlss.dlaa", "DLAA"}, {"dlss.ultraquality", "Ultra Quality"}, {"dlss.quality", "Quality"}, {"dlss.balanced", "Balanced"}, {"dlss.performance", "Performance"}, {"dlss.ultra", "Ultra Performance"},
 
 		{"audiooutput.tv", "TV"}, {"audiooutput.headphones", "Headphones"},
@@ -113,8 +116,6 @@ static partial class Strings {
 		{"render.native", "原生 4K"},
 
 		{"fsr.native", "原生抗锯齿"},
-
-		{"sharpen.low", "低"}, {"sharpen.medium", "中"}, {"sharpen.high", "高"},
 
 		{"dlss.dlaa", "DLAA"}, {"dlss.ultraquality", "超级质量"}, {"dlss.quality", "质量"}, {"dlss.balanced", "平衡"}, {"dlss.performance", "性能"}, {"dlss.ultra", "超级性能"},
 
@@ -155,10 +156,6 @@ static partial class Strings {
 		{"render.native", "нативный 4K"},
 
 		{"fsr.native", "Native AA"},
-
-		{"sharpen.low", "Низкая"},
-		{"sharpen.medium", "Средняя"},
-		{"sharpen.high", "Высокая"},
 
 		{"dlss.dlaa", "DLAA"},
 		{"dlss.ultraquality", "Ultra Quality"},

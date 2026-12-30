@@ -163,8 +163,9 @@ sealed class Commands {
 		var height = dlss || FsrUpscaler ? S.Int("render_dlss") : S.Int("render");
 		if (height > 0) arguments.AddRange(new[] { "-RenderHeight", Number(height) });
 		if (wide) arguments.AddRange(new[] { "-Aspect", ratio });
-		var quality = S.Str("quality").ToLowerInvariant();
-		if (quality == "low" || quality == "lowest") arguments.AddRange(new[] { "-Quality", quality, "-TextureReduce", quality == "lowest" ? "2" : "1" });
+		// The graphics preset and what is set apart from it (Details.cs): the textures here, the game's settings below.
+		var textures = Details.Textures.Get(S);
+		if (textures != "auto") arguments.AddRange(new[] { "-TextureReduce", textures });
 		var fsrOn = context.FsrAvailable && S.Bool("fsr");
 		if (fsrOn) arguments.Add("-Fsr");
 		var frameGen = S.Int("framegen");
@@ -179,6 +180,13 @@ sealed class Commands {
 		if (context.FrameGenAvailable && ((!fsrOn && frameGen >= 2) || dlss)) arguments.AddRange(new[] { "-StreamlineDir", Quote(context.Streamline) });
 		AddGpu(arguments);
 		var sets = new List<string>();
+		// (-Set takes the place of what -Antialiasing off gives the game, so that is named here too. A game whose title was
+		// not read gets them as well: only a game with Demon's Souls' command-line file reads them.)
+		var variables = Details.Variables(S);
+		if (variables.Count != 0 && (game == null || game.DemonsSouls)) {
+			if (S.Str("upscaler") == "off") variables.AddRange(new[] { "r_aaMethod=0", "r_aaEnableTemporalProjectMatrixJitter=false" });
+			sets.Add("KYTY_GAME_CONVARS=" + string.Join(";", variables));
+		}
 		if (FsrUpscaler && Fsr3Chosen) sets.Add("KYTY_FSR_RUNTIME=0");
 		// The emulator's panel at the top right of the game image: the frame rate and frame times, or with the GPU,
 		// processor and memory too (F8 in the game switches it).

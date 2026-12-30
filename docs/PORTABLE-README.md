@@ -102,7 +102,8 @@ first time it leads through three steps: choose the game folder or `.zar`, preco
 - **Play:** the Play button; checks of the game, graphics card, memory, precompiled shaders and DLSS or FSR.
 - **Display:** window or fullscreen, resolution, aspect ratio, HDR, frame rate limit (30, 60 or 120), VSync, low
   latency, performance overlay; under "Show more" the options for G-SYNC and FreeSync screens and AMD Anti-Lag.
-- **Graphics:** quality preset, textures kept on a card of 12 GB or less, upscaler, the folder of NVIDIA's or AMD's
+- **Graphics:** quality preset, a setting for each part of it (textures and models, shadows, effects, camera), textures
+  kept on a card of 12 GB or less, upscaler, the folder of NVIDIA's or AMD's
   files, render resolution with each height's upscaler mode, sharpening, frame generation; under "Show more" the output
   resolution, the DLSS model and the graphics card on a PC with more than one.
 - **Audio:** what the sound goes to, the controller's speaker. **Controls:** vibration, haptics, keyboard and mouse.
@@ -152,13 +153,25 @@ and the in-game menus are stretched to the width, unless "Movies and menus at 16
 "Render height" offers the heights whose 3D the game's render target memory holds (it was made for its own
 3840x2160): up to 1800 at 21:9 (4264x1800), 1512 at 32:9 (5376x1512). Larger ones drew the 3D red or broken, and
 2160 at 21:9 ended the game at start-up; the emulator now lowers such a height by itself.
-"Graphics" (Standard by default, as on the PS5) sets how much the game draws. Low picks the level of
-detail as for a 720-line picture and ends sun shadows at 125 m (250 m); Lowest picks detail as for 480
-lines, ends sun shadows at 60 m and turns off ambient shadowing, the shadows of torches and other lamps, and the
-decals laid onto surfaces (blood, scorch marks). Each thing drawn costs the emulator processor time, so these
-help where the processor limits the frame rate (a laptop Ryzen 9 5900HX standing at the Gates of
-Boletaria: 21.9 fps at Standard, 25.6 at Lowest); the decals alone took Lowest on an RTX 5090 at Boletaria from 86
-to 96 fps standing, the graphics card's work a frame 22% less.
+"Quality preset" sets how much the game draws. Ultra, all as the game has it, is the default, and High with a card of 12 GB or less
+(as the emulator has done by itself there; 2048 can be slow with so little, and the launcher asks before it takes it):
+
+| | Ultra | High | Medium | Low | Lowest |
+| --- | --- | --- | --- | --- | --- |
+| Texture resolution (the large textures, per side) | 2048 | 1024 | 1024 | 512 | 512 |
+| Distant detail (the picture height the game picks its models for) | 1080 | 1080 | 1080 | 720 | 480 |
+| Sun shadow distance | 250 m | 250 m | 125 m | 60 m | 60 m |
+| Torch and lamp shadows, ambient shadows | On | On | On | Off | Off |
+| Particles | High | High | Low | Low | Low |
+| Decals (blood, scorch marks) | On | On | On | Off | Off |
+
+Each thing drawn costs the emulator processor time, so
+these help where the processor limits the frame rate too (a laptop Ryzen 9 5900HX standing at the Gates of Boletaria:
+21.9 fps at Ultra, 25.6 at Lowest, before that took off the decals and lowered the particles); the decals alone took
+Lowest on an RTX 5090 at Boletaria from 86 to 96 fps standing, the graphics card's work a frame 22% less.
+Every row has a setting of its own under the preset, and so have screen reflections, bloom, depth of field, motion blur
+and film grain, which the presets leave on. None goes above the game's own picture. Changing one makes the preset "Custom",
+or the preset it then is (Ultra with its textures at 1024 is High); choosing a preset sets them all back to it.
 "Upscaler" ("PS5 (TAA)" by default) with "DLSS" runs the game's own PS5 Pro mode:
 its 3D at the render height (1080 at least, or 720 for DLSS's Ultra Performance) is made a real 3840x2160 image by NVIDIA DLSS in place of Sony's
 PS5 Pro upscaler, and the game finishes it at 4K (bloom, depth of field, the HUD), instead of anti-aliasing
@@ -172,8 +185,8 @@ DLSS, on any graphics card, AMD and Intel included: it is built into the emulato
 The render heights show their mode as with DLSS (FSR's "Native AA" at the output's own size). The in-game
 "Cinematic" mode stays native 4K without DLSS or FSR.
 The game's own TAA sharpens its picture; DLSS in its place does not, so fine detail (armour, cloth) looks softer
-with it. "Sharpening" (Off, Low, Medium, High) sharpens the upscaler's picture with RCAS, the sharpening FSR 3 uses:
-Off by default with DLSS (`-Set KYTY_DLSS_SHARPNESS=0.6` on a `run.cmd` line, 0 to 1), Medium with FSR 3, its own
+with it. "Sharpening" (Off, 30%, 60%, 90%) sharpens the upscaler's picture with RCAS, the sharpening FSR 3 uses:
+Off by default with DLSS (`-Set KYTY_DLSS_SHARPNESS=0.6` on a `run.cmd` line, 0 to 1), 60% with FSR 3, its own
 (`-Set KYTY_FSR_SHARPNESS=0.3`; 0 none); each upscaler keeps its own. The higher levels can show halos on edges.
 With DLSS or FSR 3 below their output's size, the game's textures are read with the detail of the output's size
 rather than the render height's (a texture LOD bias of log2(render height / output height), as NVIDIA's DLSS guide
@@ -296,7 +309,7 @@ shortcut):
 | `-HdOutput` | The game's own 1080p output (the launcher's "Output resolution: 1080p"): post-processing and HUD at 1920×1080, the 3D at most 1080 high; with `-Upscaler dlss`, DLSS makes the 1080p picture from it. Without it (and without `-RenderHeight`, `-Upscaler` or `-Aspect`) the game takes it by itself for a window or screen at most 1080 lines high; `-Set KYTY_HD_OUTPUT=0` keeps the 4K output |
 | `-OutputHeight 1440` | With `-Upscaler dlss` or `-Upscaler fsr`: the PS5 Pro path's output at that height (1080–2159, 16:9; 2560×1440 for 1440, the launcher's "Output resolution: 1440p"), the HUD in the game's 4K layout at that size; `-RenderHeight` picks the mode (1440 DLAA, 960 Quality, 840 Balanced, 720 Performance, 480 Ultra Performance) |
 | `-Aspect 21:9` | The 3D rendered wider (`21:9` or `32:9`) for ultrawide displays; the HUD keeps its shape at the sides; in-game menus, movies and loading screens are stretched to the width (with `-AspectFit` too: movies, the title and loading screens keep their 16:9, with black bars at the sides) |
-| `-Quality low` | How much the game draws: `low` or `lowest` (shorter shadows, simpler distant detail; `lowest` also without ambient and torch shadows and decals), faster where the processor or the graphics card limits the frame rate |
+| `-Quality low` | How much the game draws: `low` (sun shadows to 125 m, distant detail 720) or `lowest` (60 m and 480, without ambient and torch shadows and decals), the Low and Lowest of earlier launchers; today's launcher names its presets' settings one by one (`-Set KYTY_GAME_CONVARS=...`, `-TextureReduce`). Faster where the processor or the graphics card limits the frame rate |
 | `-TextureReduce 2` | Large textures without their largest levels: `1` half the size per side (the default with less than 12 GB of video memory), `2` a quarter, `0` whole |
 | `-Set KYTY_TEXTURE_HOST_MODE=pd` | Experimental, for cards of 12 GB or less: new textures stay on the graphics card while it has room, instead of going to the PC's memory once half of the card's is in use (the launcher's "Keep textures on the card"). On a Radeon RX 9070 XT limited to 8 GB, with 16 GB of RAM, the Inner Ward ran at 83 fps instead of 72 standing and 89 instead of 83 walking; not tested on NVIDIA. Once the card is full, the game can get slower. With more than 12 GB it rarely matters |
 | `-Fps120` | The game's frame rate up to 120 fps instead of 60 (the launcher's "Frame rate limit: 120") |
@@ -308,8 +321,8 @@ shortcut):
 | `-HdrSourceNits 4000` | With `-Hdr`: the brightest highlight the game's picture is taken to reach, fitted to the display's peak (default 10000; lower keeps more of the picture as it is but flattens the brightest highlights; 0 turns the fitting off) |
 | `-Upscaler dlss` | DLSS super resolution through the game's PS5 Pro path (NVIDIA RTX, needs Streamline: see "Upscaler" above) |
 | `-Upscaler fsr` | The same with AMD FSR 3, built in: any graphics card |
-| `-Set KYTY_DLSS_SHARPNESS=0.6` | With `-Upscaler dlss`: DLSS's picture sharpened, 0 to 1 (the launcher's "Sharpening": Low 0.3, Medium 0.6, High 0.9; none by default) |
-| `-Set KYTY_FSR_SHARPNESS=0.3` | With `-Upscaler fsr`: FSR 3's own sharpening, 0 (none) to 1 (the launcher's "Sharpening"; 0.6, Medium, by default) |
+| `-Set KYTY_DLSS_SHARPNESS=0.6` | With `-Upscaler dlss`: DLSS's picture sharpened, 0 to 1 (the launcher's "Sharpening"; none by default) |
+| `-Set KYTY_FSR_SHARPNESS=0.3` | With `-Upscaler fsr`: FSR 3's own sharpening, 0 (none) to 1 (the launcher's "Sharpening"; 0.6 by default) |
 | `-FrameGen 1` | DLSS frame generation, the number of generated frames per rendered one (`1` = 2x, up to `5`; RTX 40 or newer, needs Streamline) |
 | `-Gpu 1` | The graphics card on a PC with more than one: its number in the log's `Vulkan GPU <n>:` lines, or a part of its name (`-Gpu 4090`); give `precompile.cmd` the same `-Gpu`, so the shaders are compiled for that card. Without it the first discrete GPU, in the order Windows' graphics settings give |
 | `-Set KYTY_SPECULATE=4` | Experimental: the game's GPU work translated ahead by worker threads (parallel translation, mode 4), faster where the render thread limits the frame rate (+6% to +16% over the worlds in one test at 120 fps: Core i9-12900K, RTX 5090). Needs 28 GB of RAM or more (it uses about 2.2 GB more than mode 0) and at least 9 logical CPUs on the performance cores; otherwise it stays off and the log says so (the launcher's "Parallel translation: Mode 4", Emulation page, off by default and offered only on such a PC; the figure is launcher-windows/Mode4.cs's ExtraMemoryGb) |

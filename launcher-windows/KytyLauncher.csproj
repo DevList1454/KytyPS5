@@ -73,12 +73,14 @@
       <DependentUpon>CheatsWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="Scene.cs" />
+    <Compile Include="Details.cs" />
     <Compile Include="PlayPage.cs" />
     <Compile Include="SettingsPage.cs" />
     <Compile Include="Navigation.cs" />
     <Compile Include="Gamepad.cs" />
     <Compile Include="Pointer.cs" />
     <Compile Include="Notice.cs" />
+    <Compile Include="Question.cs" />
     <Compile Include="Ui.cs" />
     <Compile Include="Catalog.cs" />
     <Compile Include="..\tests\LauncherWindowTests.cs" Condition=" '$(LauncherTests)' == 'true' " />

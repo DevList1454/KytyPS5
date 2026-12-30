@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include "details.h"
 #include "mode4.h"
 #include "weave.h"
 #include "strings.h"
@@ -937,6 +938,17 @@ bool LauncherWindow::RenderForUpscaler() const {
 	return commands_.Dlss() || commands_.FsrUpscaler();
 }
 
+const GpuInfo* LauncherWindow::Card() const {
+	const auto chosen = std::find_if(context_.gpus.begin(), context_.gpus.end(),
+	                                 [&](const auto& gpu) { return gpu.name == S().Str("gpu"); });
+	return chosen != context_.gpus.end() ? &*chosen : context_.gpus.empty() ? nullptr : &context_.gpus.front();
+}
+
+// Whether the emulator halves large textures by itself.
+bool LauncherWindow::SmallCard() const {
+	return Card() != nullptr && Details::SmallCard(Card()->memory);
+}
+
 bool LauncherWindow::HdOutputChosen() const {
 	return commands_.HdOutput();
 }
@@ -1212,7 +1224,7 @@ void LauncherWindow::GraphicsPage() {
 		    int index = position(stored.empty() ? fallback : stored);
 		    if (index >= 4) index = position(fallback);
 		    if (Combo("##sharpen", &index,
-		              {T("sharpen.off"), T("sharpen.low"), T("sharpen.medium"), T("sharpen.high")}, 300,
+		              {T("sharpen.off"), "30%", "60%", "90%"}, 300,
 		              commands_.Dlss() || fsr)) {
 			    const auto& chosen = sharpnesses[static_cast<size_t>(index)];
 			    S().Set(key, chosen == fallback ? std::string() : chosen);
@@ -1221,22 +1233,71 @@ void LauncherWindow::GraphicsPage() {
 	    },
 	    T("sharpen.desc"));
 
-	Section("graphics.detail");
-	const std::vector<std::string> qualities {"standard", "low", "lowest"};
+	// (Textures at 2048 on a small card: asked first. The list shows what there is until the answer.)
+	const auto take_asked = [&](const std::string& row, const std::string& value, std::function<void()> take) {
+		if (!Details::FillsCard(S(), row, value, SmallCard())) {
+			take();
+			return;
+		}
+		const auto gigabytes = static_cast<int>(std::lround(static_cast<double>(Card()->memory) / 1073741824.0));
+		Ask(F("textures.full", {std::to_string(gigabytes)}), T("warning.accept"), std::move(take));
+	};
+
+	Section("graphics.preset");
 	Row(
 	    "quality",
 	    [&] {
-		    int index = static_cast<int>(
-		        std::find(qualities.begin(), qualities.end(), Lower(S().Str("quality"))) -
-		        qualities.begin());
-		    if (index >= 3) index = 0;
-		    if (Combo("##quality", &index,
-		              {T("quality.standard"), T("quality.low"), T("quality.lowest")}, 300)) {
-			    S().Set("quality", qualities[static_cast<size_t>(index)]);
-			    Changed();
+		    // (Choosing a preset sets every detail back to it; "Custom" shows that one is apart.)
+		    const auto&              presets = Details::Presets();
+		    const int                count   = static_cast<int>(presets.size());
+		    int                      index   = static_cast<int>(
+                std::find(presets.begin(), presets.end(), Details::Shown(S(), SmallCard())) - presets.begin());
+		    std::vector<std::string> labels;
+		    for (const auto& preset: presets)
+			    labels.emplace_back(T(("quality." + preset).c_str()));
+		    if (Details::Custom(S())) {
+			    labels.emplace_back(T("quality.custom"));
+			    index = count;
+		    }
+		    if (Combo("##quality", &index, labels, 300) && index < count) {
+			    const auto preset = presets[static_cast<size_t>(index)];
+			    take_asked("quality", preset, [this, preset] {
+				    Details::Choose(S(), preset, SmallCard());
+				    Changed();
+			    });
 		    }
 	    },
 	    T("quality.desc"));
+	// (Every row a list, as the rest of the page; under the headings the Windows launcher has.)
+	std::string section;
+	for (const auto& detail: Details::All()) {
+		if (detail.section != section) Section((section = detail.section).c_str());
+		Row(
+		    detail.id.c_str(),
+		    [&] {
+			    std::vector<std::string> labels, values = detail.values;
+			    if (detail.variable.empty()) {
+				    // The textures: the emulator's own choice, shown as what it is on this card.
+				    values = {"0", "1", "2"};
+				    labels = {"2048", "1024", "512"};
+			    }
+			    for (const auto& label: detail.labels)
+				    labels.emplace_back(T(label.c_str()));
+			    if (labels.empty()) {
+				    for (const auto& number: values)
+					    labels.push_back(detail.unit.empty() ? number : F(detail.unit.c_str(), {number}));
+			    }
+			    const auto value = Details::ShownValue(Details::Get(S(), detail), SmallCard());
+			    int        index = static_cast<int>(std::find(values.begin(), values.end(), value) - values.begin());
+			    if (!Combo(("##" + detail.id).c_str(), &index, labels, 300)) return;
+			    const auto chosen = values[static_cast<size_t>(index)];
+			    take_asked(detail.id, chosen, [this, &detail, chosen] { // (All()'s details stay)
+				    Details::Set(S(), detail, chosen, SmallCard());
+				    Changed();
+			    });
+		    },
+		    T((detail.id + ".desc").c_str()));
+	}
 
 	Section("graphics.fg");
 	Row(
@@ -1682,8 +1743,7 @@ std::string LauncherWindow::Summary(std::vector<std::pair<std::string, std::stri
 		frame_generation = T("summary.fsr");
 	else if (dlss_available_ && S().Int("framegen") >= 2)
 		frame_generation = "DLSS " + std::to_string(S().Int("framegen")) + "x";
-	const auto quality_key = "quality." + (S().Str("quality").empty() ? std::string("standard")
-	                                                                  : Lower(S().Str("quality")));
+	const auto quality_key = "quality." + Details::Shown(S(), SmallCard());
 	std::vector<std::string> options;
 	if (S().Bool("vsync")) options.emplace_back(T("summary.vsync"));
 	if (S().Bool("fps30"))
@@ -1738,6 +1798,15 @@ void LauncherWindow::Changed() {
 void LauncherWindow::Message(const std::string& text) {
 	message_      = text;
 	message_open_ = true;
+	message_accept_.clear();
+	message_take_ = nullptr;
+}
+
+void LauncherWindow::Ask(const std::string& text, const std::string& accept, std::function<void()> take) {
+	message_        = text;
+	message_open_   = true;
+	message_accept_ = accept;
+	message_take_   = std::move(take);
 }
 
 void LauncherWindow::StartInTerminal(const Launch& launch) {
@@ -1978,10 +2047,21 @@ void LauncherWindow::Modals() {
 		ImGui::TextUnformatted(message_.c_str());
 		ImGui::PopTextWrapPos();
 		ImGui::Dummy({0, 8.0f * scale_});
+		const bool question = !message_accept_.empty();
+		if (question) {
+			const float width = ImGui::CalcTextSize(message_accept_.c_str()).x + 40.0f * scale_;
+			ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 130.0f * scale_ - width);
+			if (ImGui::Button(message_accept_.c_str(), {width, 0})) {
+				if (message_take_) message_take_();
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SameLine();
+		}
 		ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 120.0f * scale_);
-		if (ImGui::Button(T("ok"), {100.0f * scale_, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
-		    ImGui::IsKeyPressed(ImGuiKey_Enter))
+		if (ImGui::Button(T(question ? "cancel" : "ok"), {100.0f * scale_, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+		    (!question && ImGui::IsKeyPressed(ImGuiKey_Enter)))
 			ImGui::CloseCurrentPopup();
+		if (question) ImGui::SetItemDefaultFocus();
 		ImGui::EndPopup();
 	}
 

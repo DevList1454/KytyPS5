@@ -225,7 +225,7 @@ partial class MainWindow {
 		if (commands.ReserveOn) moving = F("glance.core", moving);
 		return Shared(16, Five,
 			Tile("display", F("glance.display", S.Str("resolution").Replace("x", " × "), catalog.Find("fps").Get())),
-			Tile("graphics", F("glance.graphics", T(quality == "standard" ? "quality.short" : "quality." + quality), catalog.RenderSize().Value)),
+			Tile("graphics", F("glance.graphics", T("quality." + quality), catalog.RenderSize().Value)),
 			Tile("audio", catalog.Find("audiooutput").Word(catalog.Find("audiooutput").Get())),
 			Tile("controls", T(S.Bool("keyboard_prompts") ? "glance.keyboard" : "glance.controller")),
 			Tile("emulation", moving));

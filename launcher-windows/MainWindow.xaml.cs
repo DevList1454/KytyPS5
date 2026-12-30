@@ -71,6 +71,7 @@ partial class MainWindow : Window {
 		if (Height > area.Height - 16) Height = Math.Max(MinHeight, area.Height - 16);
 		if (Width > area.Width - 16) Width = Math.Max(MinWidth, area.Width - 16);
 		ListenToKeys();
+		Question.MouseLeftButtonDown += (s, e) => Answer(false); // (beside the panel)
 		Build();
 		// (Enter plays at once, as the window opens.)
 		Loaded += (s, e) => primary.Focus();
