@@ -1,53 +1,66 @@
-# KytyPS5-DSW v20261221
+# KytyPS5-DSW v20261230
 
-**Much shorter freezes when you reach a new area.** A 1.2-second freeze in The Lord's Path now lasts 0.08 seconds. This release also uses about 1 GB less RAM on Windows and brings FSR 4 to the Linux download. Average frame rate is about the same.
+**Fewer and shorter freezes as new areas come into view, and a new launcher for Windows.** The longest frame as the great hall in The Lord's Path appears is down from 47 ms to 31, and a new player's freeze as the first loading fog lifts from 340 ms to 25. Average frame rate is about the same on Windows and about 3 % higher on Linux.
 
 | | Download | Start with |
 | --- | --- | --- |
-| **Windows x64** | `KytyPS5-DSW-v20261221.zip` | `KytyLauncher.exe` |
-| **Linux x64** | `KytyPS5-DSW-linux-v20261221.zip` | `./kyty_launcher` |
+| **Windows x64** | `KytyPS5-DSW-v20261230.zip` | `KytyLauncher.exe` |
+| **Linux x64** | `KytyPS5-DSW-linux-v20261230.zip` | `./kyty_launcher` |
 
-For Demon's Souls (PPSA01341), versions 01.007.000 and 01.005.000. Your saves and precompiled shaders stay valid. For the first few minutes after installing or updating, shaders are still being prepared in the background, so expect some stutters (up to 0.4 seconds in our tests).
+**For** Demon's Souls (PPSA01341), versions 01.007.000 and 01.005.000.
+
+**Updating from v20261221:** copy the new files over your old folder. Your saves, settings and precompiled shaders carry over. If the launcher asks to update the shaders, you can skip it unless your graphics driver has changed too. Expect a few small stutters on the first start.
+
+**Tested on** a Ryzen 7 9700X, Radeon RX 9070 XT (16 GB) and 32 GB RAM, with the shader precompile done. NVIDIA and Intel graphics cards weren't tested.
 
 ## Shorter freezes
 
 | Longest frame | Before | **Now** |
 | --- | ---: | ---: |
-| First walk through The Lord's Path, Windows | 1,200 ms | **80 ms** |
-| First walk through The Lord's Path, Linux | 370 ms | **56 ms** |
-| First visit to the Inner Ward, Windows | 770 ms | **70 ms** |
-| The Lord's Path with shaders ready, Windows | 58 ms | **48 ms** |
+| A new player's first start, as the loading fog lifts | 340 ms | **25 ms** |
+| The great hall in The Lord's Path | 47 ms | **31 ms** |
+| The same hall after 20 minutes in other worlds | 66 ms | **35 ms** |
+| The same hall on Linux | 43 ms | **31 ms** |
 
-Tested on a Ryzen 7 9700X, Radeon RX 9070 XT and 32 GB RAM, with the shader precompile done. NVIDIA and Intel graphics cards weren't tested.
+- **Scenery is ready before you see it.** The game keeps the next rooms in memory, hidden. The emulator now prepares their textures and shaders in the background, so less is left to do when they appear.
+- **The shaders you need come first.** For a new player, the background preparation now follows what the game really uses, not versions it rarely asks for.
+- **Fewer stutters overall.** On the same walks through all five worlds, stutters of 25 ms and more fell from 23 to 11.
 
-- **Stored shaders load without compiling.** To look up a precompiled pipeline, the emulator asked the driver for its key, and AMD's Windows driver compiled half of each shader to answer. One frame in The Lord's Path needed 110 of them. It now asks by shader identifier, which takes microseconds. `KYTY_PIPELINE_KEY_IDS`
-- **Shaders match what the precompile stored.** Some shaders have two versions, and pipelines are stored only with matching ones. The emulator could mix them, which forced a compile during play: 28 in the Inner Ward test, now none. `KYTY_PREFETCH_FORMS`
-- **Lighting is uploaded during loading.** The hall in The Lord's Path has 140 MB of baked lighting, which used to be uploaded in the one frame where the hall appears. `KYTY_LIGHT_AHEAD`
-- **Placeholder textures cost less.** The emulator translated about 110 shaders for stand-ins the game shows for a few frames while the real textures load. It now waits to see whether a stand-in stays. `KYTY_TABLE_NEEDED_ONLY`
+**Good to know:** preparing scenery needs free video memory. With our card limited to 8 GB, the hall still took about 50 ms; limited to 12 GB, 39 ms. The 35 ms is the average of three runs (32, 33 and 38).
 
-All four run with the weave, this fork's multi-threaded renderer. The log says `Weave: on`, or why it's off. To turn one off for testing, set it to 0: `run.cmd -Set KYTY_LIGHT_AHEAD=0`, or on Linux `KYTY_LIGHT_AHEAD=0 ./run_ds.sh`.
+## Faster on Linux
 
-## FSR 4 on Linux (Radeon, experimental)
+**The Inner Ward runs at 83.4 fps, up from 80.8 (+3 %),** standing and walking together, one test run each.
 
-AMD's files aren't included, so there is a one-time setup:
+- **The start script no longer gets in the way.** It told the emulator which processor cores to use, which switched off the emulator's own, better choice. There is nothing to set.
 
-1. On the launcher's Graphics page, click **Download and build FSR 4**. It needs git, CMake, a C++ compiler and a few development packages, and names any that are missing.
-2. Choose **FSR 4** as the upscaler, then a model: **Standard** or **Lite**.
+**Note:** The Linux frame rates in our earlier release notes were measured without this script, so your game probably ran a little slower than they said. Our tests started the emulator directly, while the launcher starts it through the script, so the slowdown never showed in our results. We found it when we tested this release's download the way you start it.
 
-If FSR 4 can't start, the game uses FSR 3 and the log says why. This builds on @dot91's work.
+## New launcher (Windows)
 
-**On RX 9000 cards, use Standard.** They run their own version of FSR 4 (FP8), which AMD rates at just [1.3 ms a frame](https://gpuopen.com/manuals/fsr_sdk/techniques/super-resolution-ml/) at 4K on an RX 9070 XT. Lite is a smaller INT8 model made for integrated graphics, and it saved no GPU time on that card in our test. RX 7000 cards run the full INT8 model, so they can gain: the author of [ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux) measured 2.3 ms down to 1.4 on an RX 7900 XTX.
+- **Clearer settings.** They are sorted by what they change, and each says what it does. Your saved settings carry over.
+- **Works the way you play.** Use a mouse or a keyboard, in English, Chinese or Russian.
 
-**FSR can be slower if your CPU is the limit.** Upscaling only saves graphics card time. If the card is already waiting for the CPU, a lower render resolution gains nothing, and the upscaling itself still adds work.
+**Good to know:** No native speaker has checked the new Chinese and Russian texts. The Linux launcher looks as before.
 
-## Also new
+## For graphics cards with 12 GB or less
 
-- **Memory (Windows):** about 1 GB less RAM, but up to 0.3 GB more graphics memory.
-- **Russian:** added to the Linux launcher and the Windows launcher's keyboard editor, mostly in @rigeri1's translation. About 90 of the Linux texts haven't been checked by a Russian speaker.
-- **Crash fix, by @dot91:** an invalid texture that could crash AMD's Linux driver is now skipped.
+- **New switch: "Keep textures on the card".** New textures stay in video memory while there is room, instead of going to the PC's memory once half of the card's memory is in use.
+- **Where to find it:** on the launcher's Graphics page on Windows, on its Experimental page on Linux.
+
+| Inner Ward, the heaviest part of the game | Off | **On** |
+| --- | ---: | ---: |
+| Standing | 72 fps | **83 fps** |
+| Walking | 83 fps | **89 fps** |
+
+**Good to know:** we measured this with our PC limited to 8 GB of video memory and 16 GB of RAM. The switch is experimental and off by default. Once the card is full, the game can get slower with it.
+
+## New performance panel (F8)
+
+- **Press F8 once for the frame rate, and again for the details:** where each frame's time goes, what the last stutter was spent on, and what uses your video memory.
+- **The last line names what most likely slows your PC,** such as too little video memory or other programs using the processor. If it finds nothing, it says "Nothing to report".
+- **The version is now in the window's title and the detailed panel,** so a screenshot is a good start for a report.
 
 ---
 
-**New here?** The [v20261213 release](https://github.com/DevList1454/KytyPS5/releases/tag/v20261213) introduces the weave, and [`docs/WEAVE.md`](https://github.com/DevList1454/KytyPS5/blob/weave-base/docs/WEAVE.md) explains it in full.
-
-**Commits in this release** are by @DevList1454, @dot91 and @rigeri1. Built from `9a6a1ab0` (Windows) and `385d2928` (Linux), with the same emulator code.
+**Emulator built from** `a8f27993`.
