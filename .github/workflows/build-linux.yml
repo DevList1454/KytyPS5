@@ -71,8 +71,9 @@ jobs:
         env:
           KYTY_MARCH: x86-64-v3
           # The Linux PGO profile (README.md, "PGO on Linux"): made with this runner's clang 18, which can't read a
-          # profile from a newer llvm-profdata.
-          KYTY_CMAKE_ARGS: -DKYTY_PGO_USE=${{ github.workspace }}/tools/pgo/kyty-linux.profdata
+          # profile from a newer llvm-profdata. And the tag, when one is built: the window's title and the performance
+          # panel show it (without one they show the commit).
+          KYTY_CMAKE_ARGS: -DKYTY_PGO_USE=${{ github.workspace }}/tools/pgo/kyty-linux.profdata -DKYTY_RELEASE_TAG=${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           ./build-linux.sh kyty_emulator
           ./build-linux.sh kyty_shader_precompile

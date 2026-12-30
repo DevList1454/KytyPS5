@@ -89,11 +89,12 @@ jobs:
           }
           Get-ChildItem _Build\deps\fsr-sdk -Recurse -Name -Filter *.h
 
-      # For other PCs: x86-64-v3 (AVX2), not the runner CPU's -march=native.
+      # For other PCs: x86-64-v3 (AVX2), not the runner CPU's -march=native. A tag's build is given the tag, which the
+      # window's title and the performance panel show (without one they show the commit).
       - name: Build
         shell: cmd
         env:
-          KYTY_CMAKE_ARGS: -DKYTY_MARCH=x86-64-v3
+          KYTY_CMAKE_ARGS: -DKYTY_MARCH=x86-64-v3 -DKYTY_RELEASE_TAG=${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           call build-windows.cmd kyty_emulator || exit /b 1
           call build-windows.cmd kyty_shader_precompile || exit /b 1
