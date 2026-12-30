@@ -330,6 +330,66 @@ uint64_t GraphicContext::SmallRoom() const {
 	return statistics.blockBytes - std::min(statistics.blockBytes, statistics.allocationBytes);
 }
 
+// KYTY_LARGE_HOLES (large_holes, 1 with the weave, 0 without; `set` live; only beside the pool above): near the line where the caches clear a small
+// texture takes room between the large things before a block is fetched for it.
+//
+// Why. The two kinds of blocks don't share their room. Large things come and go, a game's area of 120 MiB for one of 100, and leave holes: 0.7 to
+// 0.8 GB of them in some twenty blocks late in a session on a 16 GB card. There a player walked into a yard that asked for 0.8 GB of new textures
+// within 12 seconds. The small blocks had 0.5 GB of room, ten more were fetched, and the card stood past the line, where little is made ahead any more.
+// - From 512 MiB under the line on only: farther away a large thing is to find its hole whole (KYTY_SMALL_BLOCKS).
+// - 256 MiB of such room stay for the large things, and none goes into a block that is empty: it can go back, and one texture would hold all of it.
+//   The fullest block with a hole for it is taken.
+// - Textures alone: a buffer the card wrote can stay for good (KYTY_EMPTY_BLOCKS), and nothing empties a large block.
+// - A dead one there isn't kept for reuse: it would hold what the next large thing needs.
+// - Hidden scenery makes nothing there, and the room there counts for nothing it leaves for what is drawn (HiddenAhead::RoomKept): it would take the
+//   small blocks' room for it, and what is drawn next would go among the large things. (The allocator fed with a recorded hour ten times over: past the
+//   line 12 % of the time so, never without it.)
+void GraphicContext::NoteLine(uint64_t line) const {
+	static const auto& on = LiveSwitch::FindBase("large_holes");
+	large_holes_above.store(small_pool != nullptr && on.load(std::memory_order_relaxed) != 0 && CanReportMemoryUsage() ? line - std::min(line, LargeHolesNear) : UINT64_MAX,
+	                        std::memory_order_relaxed);
+}
+
+static void SortNow(VmaBlockVector& blocks);
+
+// The room in the larger blocks but for an empty one, the fullest first from here on. 0 while somebody else has them: the driver's next one may be on its way.
+static uint64_t LargeRoom(VmaBlockVector& blocks) {
+	if (!blocks.GetMutex().TryLockWrite()) return 0;
+	SortNow(blocks);
+	uint64_t room = 0;
+	for (size_t i = 0; i < blocks.GetBlockCount(); ++i)
+		if (const auto& data = *blocks.GetBlock(i)->m_pMetadata; !data.IsEmpty()) room += data.GetSumFreeSize();
+	blocks.GetMutex().UnlockWrite();
+	return room;
+}
+
+static bool AloneInBlock(VmaBlockVector& blocks, VmaAllocation memory) {
+	const VmaMutexLockRead lock(blocks.GetMutex(), true);
+	return memory->GetBlock()->m_pMetadata->GetAllocationCount() == 1;
+}
+
+// An image of the kind the small blocks take, in a hole of theirs, else in one between the large things. False: there is none, and no block was fetched.
+static bool CreateInHole(const GraphicContext& graphics, const vk::ImageCreateInfo& image_info, uint64_t bytes, VulkanImage& image) {
+	for (const bool large: {false, true}) {
+		if (large && LargeRoom(*graphics.allocator->m_pBlockVectors[graphics.small_pool_type]) < GraphicContext::LargeHolesLeft + bytes) return false;
+		VmaAllocationCreateInfo info {}; // (one of its own: what is asked for after this may be system memory)
+		graphics.AskHole(info, bytes);
+		if (large) info.pool = nullptr, info.flags |= VMA_ALLOCATION_CREATE_STRATEGY_MIN_MEMORY_BIT;
+		VkImage       native = VK_NULL_HANDLE;
+		VmaAllocation memory = nullptr;
+		if (vmaCreateImage(graphics.allocator, static_cast<const vk::ImageCreateInfo::NativeType*>(image_info), &info, &native, &memory, nullptr) != VK_SUCCESS) continue;
+		if (large && AloneInBlock(*graphics.allocator->m_pBlockVectors[graphics.small_pool_type], memory)) { // (an empty one after all)
+			VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(graphics.device), native, nullptr);
+			ReclaimMemory(graphics, memory);
+			return false;
+		}
+		image.image = native, image.allocation = memory, image.apart = large;
+		if (large) LiveCounters::Add(LiveCounters::LargeHoleTextures), LiveCounters::Add(LiveCounters::LargeHoleBytes, memory->GetSize());
+		return true;
+	}
+	return false;
+}
+
 void GraphicContext::AskHole(VmaAllocationCreateInfo& info, uint64_t bytes) const {
 	info.pool           = bytes <= SmallThing ? small_pool : nullptr;
 	info.memoryTypeBits = 1u << small_pool_type; // (not the video memory the processor sees, which is for other things)
@@ -924,6 +984,8 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		else alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
 	}
 	if (small_pool != nullptr && IsSmallImage(image_info, guest_texture)) AskSmallPool(alloc_info, ImageBytes(image_info));
+	const uint64_t above = alloc_info.pool != nullptr ? large_holes_above.load(std::memory_order_relaxed) : UINT64_MAX; // (KYTY_LARGE_HOLES)
+	const bool     holes = above != UINT64_MAX && GetDeviceMemoryUsage() > above;
 	vk::Result result = vk::Result::eSuccess;
 	const auto create = [&] {
 		vk::Image::CType native_image = VK_NULL_HANDLE;
@@ -935,7 +997,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 	};
 	// Out of video memory: without the freed images kept for reuse, then in system memory (slower
 	// to sample, but the game goes on).
-	if (!create() && !(LeaveSmallPool(alloc_info) && create())) {
+	if (!(holes && CreateInHole(*this, image_info, ImageBytes(image_info), image)) && !create() && !(LeaveSmallPool(alloc_info) && create())) {
 		TrimImagePool();
 		if (!create()) {
 			alloc_info.requiredFlags  = 0;
@@ -1051,6 +1113,14 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 	EXIT_IF(allocator == nullptr || image.image == nullptr || image.allocation == nullptr);
 	TallyImage(*this, image.allocation, -1);
 
+	// (What was in one of the larger blocks' holes. The GPU is done with it. Its memory by the reclaimer: with the last thing in a block the driver
+	// takes that back, 3 to 4 ms.)
+	if (image.apart) {
+		VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(device), static_cast<VkImage>(image.image), nullptr);
+		ReclaimMemory(*this, image.allocation);
+		image.image = nullptr, image.allocation = nullptr, image.apart = false;
+		return;
+	}
 	if (kyty_local_image_pool_mode.load(std::memory_order_relaxed) != 0) {
 		VmaAllocationInfo allocation_info {};
 		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);

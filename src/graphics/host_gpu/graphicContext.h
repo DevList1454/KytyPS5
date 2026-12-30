@@ -258,6 +258,11 @@ struct GraphicContext {
 	// So near the line where the caches clear the card counts as filling: a world left goes at once (TextureCache::RetireOldWorld), and
 	// the closer it comes the more room hidden scenery leaves for what is drawn (HiddenAhead::RoomKept).
 	static constexpr uint64_t     NearLine = uint64_t {1536} << 20u;
+	// KYTY_LARGE_HOLES (large_holes; vma.cpp): from so near on a small texture that finds no room in the small things' blocks takes some between the
+	// large things, as long as so much is left to these, before a block is fetched for it. NoteLine: once a flip, from where the caches clear.
+	static constexpr uint64_t     LargeHolesNear = uint64_t {512} << 20u, LargeHolesLeft = uint64_t {256} << 20u;
+	void                          NoteLine(uint64_t line) const;
+	mutable std::atomic<uint64_t> large_holes_above {UINT64_MAX}; // (the video memory in use from which it is so)
 	uint32_t                      small_pool_type = UINT32_MAX; // its memory type: video memory
 	// An allocation of so many bytes, a buffer of usages AllFlags has or a sampled colour image, asks for a place there, if there is such
 	// a pool and it is small. LeaveSmallPool: it got none there, and asks as if there were no such pool (false: it hadn't asked there).
@@ -387,6 +392,7 @@ struct VulkanImage {
 	VulkanImageState              state;
 	std::vector<VulkanImageState> subresource_states;
 	VmaAllocation                allocation = nullptr;
+	bool                         apart      = false; // its memory is room again as it dies: it isn't kept for one like it (DeleteImage)
 };
 
 
