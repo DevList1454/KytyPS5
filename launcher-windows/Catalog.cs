@@ -268,7 +268,8 @@ sealed class Catalog {
 		quality.Default = () => "standard";
 		quality.Speed = () => T("quality.v");
 		// A card of 12 GB or less gets its new textures in the PC's memory once half of its own is in use; on, they stay on
-		// the card while there is room (KYTY_TEXTURE_HOST_MODE=pd, vma.cpp CreateImage). Larger cards never have that rule.
+		// the card while there is room (KYTY_TEXTURE_HOST_MODE=pd, vma.cpp CreateImage). A larger card has that rule only while
+		// frame generation, an upscaler or other programs leave it less than 12 GB.
 		var cardTextures = AddSwitch("cardtextures", quality.Section, "card_textures", false);
 		cardTextures.Experimental = true;
 		cardTextures.Speed = () => T("cardtextures.v");

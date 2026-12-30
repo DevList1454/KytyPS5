@@ -445,9 +445,10 @@ const Table& English() {
 	    {"experimental.memory", "Video memory"},
 	    {"cardtextures", "Keep textures on the card"},
 	    {"cardtextures.desc",
-	     "For graphics cards with 12 GB or less. Off: once half of the card's memory is in use, new textures go to the "
-	     "PC's memory, which the card reads slowly. On: they stay on the card while it has room. 9 to 13% faster in our "
-	     "test with 8 GB. Larger cards keep them there anyway."},
+	     "For graphics cards with 12 GB or less. Off: once half of the card's memory is in use, new textures can go to the "
+	     "PC's memory, which the card reads slowly. On: they stay on the card while it has room; once it is full, the game can "
+	     "get slower. 9 to 13% faster in our test, a Radeon limited to 8 GB. Not tested on NVIDIA. With more than 12 GB it "
+	     "rarely matters."},
 	    {"mode4", "Parallel translation (mode 4)"},
 	    {"mode4.desc",
 	     "Worker threads translate the game's graphics commands ahead of the render thread, which "
@@ -868,8 +869,8 @@ const Table& Chinese() {
 	    {"experimental.memory", "显存"},
 	    {"cardtextures", "贴图保留在显卡上"},
 	    {"cardtextures.desc",
-	     "适用于显存 12 GB 及以下的显卡。关：显存用到一半后，新的贴图会放进电脑内存，显卡读取较慢。开：只要显存还有空间，贴图就留在显卡上。"
-	     "在 8 GB 的测试中快 9% 到 13%。显存更大的显卡本来就是这样。"},
+	     "适用于显存 12 GB 及以下的显卡。关：显存用到一半后，新的贴图可能会放进电脑内存，显卡读取较慢。开：只要显存还有空间，贴图就留在显卡上；"
+	     "显存占满后，游戏可能变慢。在我们的测试中（Radeon，限制为 8 GB）快 9% 到 13%。未在 NVIDIA 显卡上测试。显存超过 12 GB 时基本没有区别。"},
 	    {"mode4", "并行转译（模式 4）"},
 	    {"mode4.desc",
 	     "由工作线程提前转译游戏的图形命令，渲染线程直接采用它们的结果，而不必自己转译"
@@ -1348,8 +1349,9 @@ const Table& Portuguese() {
 	    {"cardtextures", "Manter as texturas na placa"},
 	    {"cardtextures.desc",
 	     "Para placas de vídeo com 12 GB ou menos. Desligado: quando metade da memória da placa está em uso, as novas "
-	     "texturas vão para a memória do PC, que a placa lê devagar. Ligado: elas ficam na placa enquanto há espaço. "
-	     "De 9 a 13% mais rápido no nosso teste com 8 GB. Placas maiores já fazem isso."},
+	     "texturas podem ir para a memória do PC, que a placa lê devagar. Ligado: elas ficam na placa enquanto há espaço; "
+	     "com a placa cheia, o jogo pode ficar mais lento. De 9 a 13% mais rápido no nosso teste, uma Radeon limitada a "
+	     "8 GB. Não testado em placas NVIDIA. Com mais de 12 GB quase não faz diferença."},
 	    {"mode4", "Tradução paralela (modo 4)"},
 	    {"mode4.desc",
 	     "Threads de trabalho traduzem os comandos gráficos do jogo antes da thread de renderização, que "
@@ -1859,9 +1861,10 @@ const Table& Russian() {
 	    {"experimental.memory", "Видеопамять"},
 	    {"cardtextures", "Текстуры на видеокарте"},
 	    {"cardtextures.desc",
-	     "Для видеокарт с 12 ГБ памяти и меньше. Выкл.: когда занята половина видеопамяти, новые текстуры уходят в "
-	     "память ПК, откуда видеокарта читает их медленно. Вкл.: они остаются на видеокарте, пока есть место. В нашем "
-	     "тесте с 8 ГБ быстрее на 9–13%. На картах с большей памятью так и есть."},
+	     "Для видеокарт с 12 ГБ памяти и меньше. Выкл.: когда занята половина видеопамяти, новые текстуры могут уходить в "
+	     "память ПК, откуда видеокарта читает их медленно. Вкл.: они остаются на видеокарте, пока есть место; когда она "
+	     "заполнена, игра может замедлиться. В нашем тесте (Radeon, ограничение 8 ГБ) быстрее на 9–13%. На NVIDIA не "
+	     "проверено. Если памяти больше 12 ГБ, разницы почти нет."},
 	    {"mode4", "Параллельная трансляция (режим 4)"},
 	    {"mode4.desc",
 	     "Рабочие потоки транслируют графические команды игры заранее, а поток рендера берёт "
