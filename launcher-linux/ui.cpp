@@ -1611,6 +1611,8 @@ void LauncherWindow::ExperimentalPage() {
 	    },
 	    T(context_.amd ? "antilag.desc" : "antilag.notAmd"));
 	Row(nullptr, [&] { Feedback(80); });
+	Section("experimental.memory");
+	Row("cardtextures", [&] { SettingSwitch("##cardtextures", "card_textures"); }, T("cardtextures.desc"));
 	// (Not offered where the emulator would stand it down: why, in its place. Its feedback: issue #335, the mode-4 numbers
 	// from other CPUs.)
 	Section("experimental.translation");
@@ -1699,6 +1701,7 @@ std::string LauncherWindow::Summary(std::vector<std::pair<std::string, std::stri
 	if (commands_.Mode4On()) options.emplace_back(T("summary.mode4"));
 	if (Weave::Off(S().Bool("weave"), commands_.WeaveVerdict(), commands_.Mode4On())) options.emplace_back(T("summary.weaveOff"));
 	if (commands_.SkipIntroOn()) options.emplace_back(T("summary.skipIntro"));
+	if (S().Bool("card_textures")) options.emplace_back(T("summary.cardTextures"));
 	if (S().Bool("mangohud") && context_.HasMangoHud()) options.emplace_back(T("summary.mangohud"));
 	if (S().Bool("gamemode") && context_.HasGameMode()) options.emplace_back(T("summary.gamemode"));
 	if (!S().Str("extra_args").empty()) options.emplace_back(T("summary.extra"));

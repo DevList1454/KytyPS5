@@ -360,6 +360,9 @@ Launch Commands::Play(const GameInfo& game, bool direct) const {
 	if (S().Bool("antilag")) Put(set, "KYTY_ANTI_LAG", "1");
 	// The game's 3D view at most every 2nd vblank: a steady 30 fps at the same game speed.
 	if (S().Bool("fps30")) Put(set, "KYTY_FLIP_RATE", "1");
+	// A small card's textures kept in its own memory while there is room (12 GB or less; no effect on larger ones). Not in
+	// GameVariables(): one exported in the shell passes through.
+	if (S().Bool("card_textures")) Put(set, "KYTY_TEXTURE_HOST_MODE", "pd");
 	// The parallel translation (mode 4), where it is offered: nothing otherwise, so the emulator runs as without it.
 	if (Mode4On()) Put(set, "KYTY_SPECULATE", "4");
 	// The weave: on by default in the emulator; turned off here, KYTY_WEAVE=0 where it is offered and mode 4 not set.

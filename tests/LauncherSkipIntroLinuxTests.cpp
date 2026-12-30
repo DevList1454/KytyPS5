@@ -3,7 +3,7 @@
 // default, kept in launcher-settings.json, KYTY_SKIP_INTRO=2 in Play's variables only when on, nothing of it when a
 // KYTY_SKIP_INTRO is set for the game anyway (an extra option's pair, else the launcher's environment), which wins and
 // is not cleared; its text in English, Chinese, Portuguese and Russian; ru as the window's
-// language.
+// language. At the end the Experimental page's "Keep textures on the card": off by default, KYTY_TEXTURE_HOST_MODE=pd when on.
 //
 //   cmake --build <build> --target kyty_launcher_skip_intro_tests && ctest -R launcher_skip_intro
 #include "commands.h"
@@ -130,7 +130,8 @@ int main() {
 
 	// The text, its own in each language (T falls back to English for a key a language lacks); the set line names the
 	// value that wins.
-	const char* keys[] = {"skipintro", "skipintro.desc", "skipintro.set", "summary.skipIntro"};
+	const char* keys[] = {"skipintro", "skipintro.desc", "skipintro.set", "summary.skipIntro",
+	                      "experimental.memory", "cardtextures", "cardtextures.desc", "summary.cardTextures"};
 	Strings::Current = Strings::Language::English;
 	std::vector<std::string> english;
 	for (const char* key: keys) {
@@ -149,6 +150,21 @@ int main() {
 		Check(Strings::F("skipintro.set", {"KYTY_SKIP_INTRO", "1"}).find("KYTY_SKIP_INTRO=1") != std::string::npos, "set");
 	}
 	Strings::Current = Strings::Language::English;
+
+	// "Keep textures on the card": off by default, its variable alone when on, an extra option's in its place, the shell's
+	// not cleared.
+	Check(!Settings(root / "new.json").Bool("card_textures"), "textures: on by default");
+	const auto textures = [&](bool on, const std::string& extra) {
+		LauncherContext context {LauncherContext::Bare {}};
+		Fill(context, root, false, extra);
+		context.settings->Set("card_textures", on);
+		return Commands(context).Play(GameInfo {}, true);
+	};
+	const auto without = textures(false, ""), with = textures(true, "");
+	Check(Value(without.set, "KYTY_TEXTURE_HOST_MODE") == nullptr, "textures: set while off");
+	Check(Is(Value(with.set, "KYTY_TEXTURE_HOST_MODE"), "pd") && with.set.size() == without.set.size() + 1, "textures: on");
+	Check(Is(Value(textures(true, "KYTY_TEXTURE_HOST_MODE=host").set, "KYTY_TEXTURE_HOST_MODE"), "host"), "textures: the extra option lost");
+	Check(std::find(without.unset.begin(), without.unset.end(), "KYTY_TEXTURE_HOST_MODE") == without.unset.end(), "textures: the shell's cleared");
 
 	fs::remove_all(root);
 	std::printf("Launcher start-up skip tests passed (%d checks).\n", g_checks);

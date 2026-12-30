@@ -60,6 +60,7 @@ can ask y/N and for the sudo password.
 | Experimental | Lock to 30 fps | `KYTY_FLIP_RATE=1` |
 | | Direct presentation | `KYTY_PRESENT_DIRECT=1` |
 | | AMD Anti-Lag | `KYTY_ANTI_LAG=1`, `KYTY_LOW_LATENCY=1` |
+| | Keep textures on the card (12 GB or less; no effect on larger cards) | `KYTY_TEXTURE_HOST_MODE=pd` (not cleared: one exported in the shell passes through) |
 | | Parallel translation (mode 4; offered where the emulator would not stand it down: 28 GB of RAM or more) | `KYTY_SPECULATE=4` (not cleared: one exported in the shell passes through) |
 | | Parallel translation (weave; offered where the emulator would not stand it down: 10 logical CPUs on the performance cores; one of the two at a time, mode 4 first) | on by default in the emulator; off, `KYTY_WEAVE=0` (not cleared: one exported in the shell passes through) |
 

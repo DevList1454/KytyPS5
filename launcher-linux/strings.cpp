@@ -98,6 +98,7 @@ const Table& English() {
 	    {"summary.mode4", "mode 4"},
 	    {"summary.weaveOff", "weave off"},
 	    {"summary.skipIntro", "start-up movies skipped"},
+	    {"summary.cardTextures", "textures on the card"},
 	    {"summary.extra", "extra options"},
 	    {"summary.mangohud", "MangoHud"},
 	    {"summary.gamemode", "GameMode"},
@@ -441,6 +442,12 @@ const Table& English() {
 	     "(which it "
 	     "turns on too). Tested on Linux; without the driver's support Low latency works alone."},
 	    {"antilag.notAmd", "AMD Radeon graphics cards only."},
+	    {"experimental.memory", "Video memory"},
+	    {"cardtextures", "Keep textures on the card"},
+	    {"cardtextures.desc",
+	     "For graphics cards with 12 GB or less. Off: once half of the card's memory is in use, new textures go to the "
+	     "PC's memory, which the card reads slowly. On: they stay on the card while it has room. 9 to 13% faster in our "
+	     "test with 8 GB. Larger cards keep them there anyway."},
 	    {"mode4", "Parallel translation (mode 4)"},
 	    {"mode4.desc",
 	     "Worker threads translate the game's graphics commands ahead of the render thread, which "
@@ -572,6 +579,7 @@ const Table& Chinese() {
 	    {"summary.mode4", "模式 4"},
 	    {"summary.weaveOff", "编织已关闭"},
 	    {"summary.skipIntro", "跳过开场影片"},
+	    {"summary.cardTextures", "贴图保留在显卡上"},
 	    {"summary.extra", "附加参数"},
 	    {"summary.mangohud", "MangoHud"},
 	    {"summary.gamemode", "GameMode"},
@@ -857,6 +865,11 @@ const Table& Chinese() {
 	                     "驱动安排游戏帧的时机，在「低延迟」的基础上进一步降低输入延迟（会同时打开"
 	                     "低延迟）。已在 Linux 上测试；驱动不支持时只有低延迟生效。"},
 	    {"antilag.notAmd", "仅限 AMD Radeon 显卡。"},
+	    {"experimental.memory", "显存"},
+	    {"cardtextures", "贴图保留在显卡上"},
+	    {"cardtextures.desc",
+	     "适用于显存 12 GB 及以下的显卡。关：显存用到一半后，新的贴图会放进电脑内存，显卡读取较慢。开：只要显存还有空间，贴图就留在显卡上。"
+	     "在 8 GB 的测试中快 9% 到 13%。显存更大的显卡本来就是这样。"},
 	    {"mode4", "并行转译（模式 4）"},
 	    {"mode4.desc",
 	     "由工作线程提前转译游戏的图形命令，渲染线程直接采用它们的结果，而不必自己转译"
@@ -983,6 +996,7 @@ const Table& Portuguese() {
 	    {"summary.mode4", "modo 4"},
 	    {"summary.weaveOff", "trama desligada"},
 	    {"summary.skipIntro", "vídeos de abertura pulados"},
+	    {"summary.cardTextures", "texturas na placa"},
 	    {"summary.extra", "opções extras"},
 	    {"summary.mangohud", "MangoHud"},
 	    {"summary.gamemode", "GameMode"},
@@ -1330,6 +1344,12 @@ const Table& Portuguese() {
 	                     "driver, só a Baixa latência "
 	                     "funciona."},
 	    {"antilag.notAmd", "Só placas AMD Radeon."},
+	    {"experimental.memory", "Memória de vídeo"},
+	    {"cardtextures", "Manter as texturas na placa"},
+	    {"cardtextures.desc",
+	     "Para placas de vídeo com 12 GB ou menos. Desligado: quando metade da memória da placa está em uso, as novas "
+	     "texturas vão para a memória do PC, que a placa lê devagar. Ligado: elas ficam na placa enquanto há espaço. "
+	     "De 9 a 13% mais rápido no nosso teste com 8 GB. Placas maiores já fazem isso."},
 	    {"mode4", "Tradução paralela (modo 4)"},
 	    {"mode4.desc",
 	     "Threads de trabalho traduzem os comandos gráficos do jogo antes da thread de renderização, que "
@@ -1472,6 +1492,7 @@ const Table& Russian() {
 	    {"summary.mode4", "режим 4"},
 	    {"summary.weaveOff", "weave выключен"},
 	    {"summary.skipIntro", "заставки при запуске пропущены"},
+	    {"summary.cardTextures", "текстуры на видеокарте"},
 	    {"summary.extra", "дополнительные параметры"},
 	    {"summary.mangohud", "MangoHud"},
 	    {"summary.gamemode", "GameMode"},
@@ -1835,6 +1856,12 @@ const Table& Russian() {
 	     "поверх «Низкой задержки» (которую он тоже включает). Проверено на Linux; без поддержки "
 	     "в драйвере работает только «Низкая задержка»."},
 	    {"antilag.notAmd", "Только для видеокарт AMD Radeon."},
+	    {"experimental.memory", "Видеопамять"},
+	    {"cardtextures", "Текстуры на видеокарте"},
+	    {"cardtextures.desc",
+	     "Для видеокарт с 12 ГБ памяти и меньше. Выкл.: когда занята половина видеопамяти, новые текстуры уходят в "
+	     "память ПК, откуда видеокарта читает их медленно. Вкл.: они остаются на видеокарте, пока есть место. В нашем "
+	     "тесте с 8 ГБ быстрее на 9–13%. На картах с большей памятью так и есть."},
 	    {"mode4", "Параллельная трансляция (режим 4)"},
 	    {"mode4.desc",
 	     "Рабочие потоки транслируют графические команды игры заранее, а поток рендера берёт "
