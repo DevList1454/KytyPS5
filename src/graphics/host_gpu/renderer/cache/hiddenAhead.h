@@ -328,6 +328,7 @@ private:
 	void               GiveBackOwn();                                    // (past the line) all that has memory of its own
 	void               LeaveMemory();                                    // (Leave: what lies there and nobody has taken over)
 	std::atomic<VkDeviceMemory> m_leave {VK_NULL_HANDLE};
+	uint64_t                    m_leaving = 0; // what was on its way there as that room was read (GraphicContext::leaving)
 	uint64_t                    m_moved_room = 0; // (bytes of the images let go for that and not made again yet)
 	[[nodiscard]] bool Stuck();                                          // nothing that waits can have a place now
 	void               LetGo(bool all); // (`all`: at once, not at the frames' pace)

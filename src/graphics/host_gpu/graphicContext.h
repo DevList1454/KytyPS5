@@ -258,6 +258,13 @@ struct GraphicContext {
 	// So near the line where the caches clear the card counts as filling: a world left goes at once (TextureCache::RetireOldWorld), and
 	// the closer it comes the more room hidden scenery leaves for what is drawn (HiddenAhead::RoomKept).
 	static constexpr uint64_t     NearLine = uint64_t {1536} << 20u;
+	// ... that much, with so much in use: as much as that is past the mark so far under the line.
+	[[nodiscard]] static uint64_t RoomKept(uint64_t used, uint64_t line) noexcept {
+		const uint64_t mark = line - std::min(line, NearLine);
+		return used > mark ? std::min(used - mark, NearLine) : 0;
+	}
+	// Bytes of textures of the small blocks let go for that room, which the GPU isn't done with yet (KYTY_IDLE_FIRST).
+	mutable std::atomic<uint64_t> leaving {0};
 	// KYTY_LARGE_HOLES (large_holes; vma.cpp): from so near on a small texture that finds no room in the small things' blocks takes some between the
 	// large things, as long as so much is left to these, before a block is fetched for it. NoteLine: once a flip, from where the caches clear.
 	static constexpr uint64_t     LargeHolesNear = uint64_t {512} << 20u, LargeHolesLeft = uint64_t {256} << 20u;
@@ -278,9 +285,10 @@ struct GraphicContext {
 	[[nodiscard]] bool            HolesAlways() const;
 	// The room between things in the small things' blocks. (Under a read lock of the allocator's over that pool: 0.1 us with 41 blocks.)
 	[[nodiscard]] uint64_t        SmallRoom() const;
+	[[nodiscard]] bool            InSmallBlocks(VmaAllocation allocation) const;
 	// So many bytes of the dead textures in those blocks, which the image pool keeps for reuse, go, the oldest first, 32 at most.
-	// Their bytes. (Any thread.)
-	uint64_t                      DropDeadTextures(uint64_t bytes) const;
+	// Their bytes. (Any thread. `later`: their memory by the buffers' reclaimer, for one that isn't to wait for the driver.)
+	uint64_t                      DropDeadTextures(uint64_t bytes, bool later = false) const;
 	void                          AskHole(VmaAllocationCreateInfo& info, uint64_t bytes) const;
 	// KYTY_EMPTY_BLOCKS (BufferCache::EmptyBlocks): what a game buffer's allocation is marked with, its guest address (whole 16 KiB pages: the lowest
 	// bit says that it is one).
@@ -393,6 +401,7 @@ struct VulkanImage {
 	std::vector<VulkanImageState> subresource_states;
 	VmaAllocation                allocation = nullptr;
 	bool                         apart      = false; // its memory is room again as it dies: it isn't kept for one like it (DeleteImage)
+	uint64_t                     leaves     = 0;     // ... so many bytes, counted as on their way (GraphicContext::leaving)
 };
 
 

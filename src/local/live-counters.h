@@ -744,6 +744,11 @@ enum Id : uint32_t {
 	EmptiedLookNs,       // KYTY_EMPTY_BLOCKS, KYTY_MOVE_TEXTURES: ... for the looks for a block, one a second near the line
 	LargeHoleTextures,   // KYTY_LARGE_HOLES: small textures made in room between the large things
 	LargeHoleBytes,      // ... their bytes
+	IdleTextures,        // KYTY_IDLE_FIRST: textures let go before their 20 s, for ones that came near the line
+	IdleBytes,           // ... their bytes
+	IdleAgain,           // ... of them made again by the GPU thread before those would have been over
+	IdleAgainBytes,      // ... their bytes
+	IdleAhead,           // ... taken over again from the hidden scenery's helper before that
 	Count
 };
 
@@ -789,7 +794,7 @@ inline constexpr const char* Names[Count] = {
     "pairs_back", "world_plans_asked", "world_plans_used",
     "emptied_blocks", "emptied_moves", "emptied_move_bytes", "emptied_dead", "emptied_with",
     "moved_textures", "moved_texture_bytes", "moved_texture_ns", "emptied_look_ns",
-    "large_hole_textures", "large_hole_bytes"};
+    "large_hole_textures", "large_hole_bytes", "idle_textures", "idle_bytes", "idle_again", "idle_again_bytes", "idle_ahead"};
 
 inline std::atomic<uint64_t> g_values[Count];
 // The render thread's counts: it is their only writer, so an increment needs no locked

@@ -551,12 +551,11 @@ void HiddenAhead::GiveBack(uint64_t bytes, float beyond, bool caches) {
 // would fetch a block for good. As much as the card's figure is past the mark 1.5 GiB under the line: nothing while there is plenty, the
 // more the closer it comes.
 uint64_t HiddenAhead::RoomKept() const {
-	const uint64_t line = Line(), mark = line - std::min(line, GraphicContext::NearLine);
-	return m_graphics.HolesAlways() && m_usage > mark ? std::min(m_usage - mark, GraphicContext::NearLine) : 0;
+	return m_graphics.HolesAlways() ? GraphicContext::RoomKept(m_usage, Line()) : 0;
 }
 
 uint64_t HiddenAhead::SmallRoom(Clock::time_point now) {
-	if (now >= m_next_room) m_next_room = now + UsageEvery, m_small_room = m_graphics.SmallRoom();
+	if (now >= m_next_room) m_next_room = now + UsageEvery, m_leaving = m_graphics.leaving.load(std::memory_order_relaxed), m_small_room = m_graphics.SmallRoom();
 	return m_small_room;
 }
 
@@ -612,7 +611,7 @@ void HiddenAhead::KeepRoom(Clock::time_point now) {
 	}
 	const uint64_t room = SmallRoom(now), wanted = kept + (m_waiting_textures.empty() && m_waiting.empty() ? 0 : 2 * RoomStep);
 	if (room < wanted && m_graphics.DropDeadTextures(wanted - room) != 0) m_next_room = now; // (asked again the next time)
-	else if (room < kept) GiveFarthest(kept - room, false, now);
+	else if (room + m_leaving < kept) GiveFarthest(kept - room - m_leaving, false, now); // (what idle textures leave: TextureCache::RetireIdle)
 }
 
 // So many bytes of the images nobody has drawn, the farthest first: those in holes, or (`any`) those with memory of their own and then
@@ -2259,7 +2258,7 @@ ImageId TextureCache::MakeImage(const ImageDesc& desc, bool may_fail) {
 		LiveCounters::Add(LiveCounters::HiddenAheadImageMissed);
 		ahead->NoteMissed(desc.info.data.address, desc.info.data.size);
 	}
-	if (desc.type == BindingType::Texture) NoteLevelsTexture(desc.info.data.size);
+	if (desc.type == BindingType::Texture) NoteLevelsTexture(desc.info.data.size), NoteIdleMade(desc.info, false);
 	return InsertImage(desc.info, may_fail);
 }
 
@@ -2298,6 +2297,7 @@ ImageId TextureCache::AheadTake(HiddenAhead& ahead, const ImageInfo& info) {
 				if (bytes != 0) m_page_manager.UpdatePageWatchers<true>(address, bytes);
 			}
 			NoteLevelsTexture(info.data.size);
+			NoteIdleMade(info, true);
 			made.slot.store(HiddenAhead::SlotOf(id), std::memory_order_relaxed); // (before it counts as taken)
 			table.EndTake(made);
 			std::vector<std::pair<uint64_t, uint64_t>> clean; // [begin, end)

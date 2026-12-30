@@ -6830,6 +6830,115 @@ void TextureCache::RetireOldWorld(uint64_t tick) {
 	}
 }
 
+// KYTY_IDLE_FIRST (idle_first, seconds: 10 with the weave, 0, not at all, without; `set` live; only beside KYTY_HOLES_FIRST=1): near the line where the
+// caches clear, a texture the GPU thread makes takes the room of those unused for the longest.
+//
+// Why. From 1.5 GiB under that line on room is kept in the small blocks for what is drawn (GraphicContext::RoomKept), but only dead textures and
+// hidden ones nobody has drawn made it. With both used up each new texture had a block fetched, while up to 1 GB of others, left behind in the yard
+// the player had just gone out of, waited for their 20 s to be over. (The collector below takes such after 10 s, but from its own line on, 1 to
+// 1.6 GiB past that one.)
+// - One in, one out, and only while that room is missing and no dead ones are left: no more bytes go than the GPU thread made of textures in the last
+//   ten seconds. So what is out of sight while a menu is open doesn't go early: as it has been unused for ten seconds, what came before the menu counts no more. And
+//   what hidden scenery makes counts for nothing: it would live on this.
+// - Unused for that many seconds, never less than StaleTime, the longest first. (Those a turned camera left behind come back: at 160 flips, 1.3 to 2.7 s,
+//   for all of them, the 1 % low fell from 47 to 27 fps.)
+// - RetireOldWorld's kind, of the small blocks alone; not while that one is at work, up to 20 s after a load began: it counts the same way.
+// - Its memory is room as soon as the GPU is done with it: it isn't kept for a texture like it. Until then it counts as on its way (leaving), and hidden
+//   scenery waits for it before it gives room back (HiddenAhead::KeepRoom).
+// - One that is back before its 20 s would have been over is counted (idle_again; idle_ahead: the hidden scenery's helper had made it again), and left
+//   alone for a minute.
+struct TextureCache::IdleTextures {
+	TextureCache&                         cache;
+	std::chrono::steady_clock::time_point now;
+	uint64_t                              wanted;
+	std::array<ImageId, 16>               ids {};
+	size_t                                count = 0;
+	uint64_t                              bytes = 0;
+	bool                                  operator()(ImageId id) {
+		const auto* image = cache.m_slot_images.try_get(id);
+		if (image == nullptr || image->info.data.size > GraphicContext::SmallThing || !GuestTexture(*image) || !cache.m_graphics.InSmallBlocks(image->backing.allocation)) return false;
+		if (const auto back = cache.m_idle.back.find(image->info.data.address);
+		    back != cache.m_idle.back.end() && back->second.shape == ShapeOf(image->info) && now < back->second.until)
+			return false;
+		ids[count++] = id;
+		bytes += image->info.data.size;
+		return count == ids.size() || bytes >= wanted;
+	}
+};
+
+// (Those older than ten seconds count no more. m_lock is held, as wherever m_idle is touched.)
+uint64_t TextureCache::CameLately(std::chrono::steady_clock::time_point now) {
+	auto&         idle   = m_idle;
+	const int64_t second = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count(), size = static_cast<int64_t>(idle.came.size());
+	for (int64_t at = std::max(idle.second + 1, second - size + 1); at <= second; ++at) idle.came[static_cast<size_t>(at % size)] = 0;
+	idle.second  = second;
+	uint64_t sum = 0;
+	for (const auto bytes: idle.came) sum += bytes;
+	return sum;
+}
+
+void TextureCache::RetireIdle(uint64_t tick) {
+	constexpr uint64_t LookEvery = 8;
+	static const auto& on        = LiveSwitch::FindBase("idle_first");
+	const auto         seconds   = on.load(std::memory_order_relaxed);
+	const bool         may       = seconds > 0 && m_graphics.HolesAlways() && !TextureOffload::AnyEnabled() && m_world_load.over;
+	const uint64_t     kept      = may ? GraphicContext::RoomKept(UsedAtFlip(), ClearsFrom()) : 0;
+	auto&              idle      = m_idle;
+	if (std::exchange(idle.nearby, kept != 0) && kept == 0) idle.came.fill(0), idle.over = 0;
+	if (kept == 0 || tick < idle.next || tick <= MinIdleTicks) return;
+	const auto     now  = std::chrono::steady_clock::now();
+	const uint64_t came = CameLately(now);
+	const uint64_t room = m_graphics.leaving.load(std::memory_order_relaxed) + m_graphics.SmallRoom();
+	if (came == 0 || room >= kept) return;
+	if (m_graphics.DropDeadTextures(kept - room, /*later=*/true) != 0) return; // (32 at once: as long as there are any)
+	const auto age = std::clamp<std::chrono::steady_clock::duration>(std::chrono::seconds(seconds), StaleTime, RetireTime);
+	for (auto* const some: {&idle.gone, &idle.back}) std::erase_if(*some, [now](const auto& item) { return now >= item.second.until; });
+	IdleTextures old {*this, now, std::min(kept - room, came)};
+	m_lru_cache.ForEachItemBelow(std::min(m_tick_clock.Before(tick, age), tick - MinIdleTicks), old);
+	if (old.count == 0) idle.next = tick + LookEvery;
+	for (size_t i = 0; i < old.count; ++i) {
+		auto&      image = m_slot_images[old.ids[i]];
+		const auto size  = image.info.data.size;
+		idle.gone.insert_or_assign(image.info.data.address, IdleTexture {ShapeOf(image.info), m_tick_clock.TimeOf(m_lru_cache.TickOf(image.lru_id)) + RetireTime});
+		image.backing.apart  = true;
+		image.backing.leaves = size;
+		m_graphics.leaving.fetch_add(size, std::memory_order_relaxed);
+		LiveCounters::Add(LiveCounters::IdleTextures);
+		LiveCounters::Add(LiveCounters::IdleBytes, size);
+		DeleteImage(old.ids[i]);
+	}
+	// (Paid with what came first. What went beyond it is paid by what comes next.)
+	uint64_t      left = old.bytes;
+	const int64_t size = static_cast<int64_t>(idle.came.size());
+	for (int64_t at = idle.second - size + 1; at <= idle.second; ++at) {
+		auto&          bytes = idle.came[static_cast<size_t>(at % size)];
+		const uint64_t paid  = std::min(bytes, left);
+		bytes -= paid, left -= paid;
+	}
+	idle.over += left;
+}
+
+// (A texture has come, made by the GPU thread or, `ahead`, by the hidden scenery's helper. m_lock is held.)
+void TextureCache::NoteIdleMade(const ImageInfo& info, bool ahead) {
+	auto&      idle = m_idle;
+	const auto gone = idle.gone.empty() ? idle.gone.end() : idle.gone.find(info.data.address);
+	if (!idle.nearby && gone == idle.gone.end()) return;
+	const auto now = std::chrono::steady_clock::now();
+	if (gone != idle.gone.end()) {
+		if (gone->second.shape == ShapeOf(info) && now < gone->second.until) {
+			LiveCounters::Add(ahead ? LiveCounters::IdleAhead : LiveCounters::IdleAgain);
+			if (!ahead) LiveCounters::Add(LiveCounters::IdleAgainBytes, info.data.size);
+			idle.back.insert_or_assign(gone->first, IdleTexture {gone->second.shape, now + std::chrono::minutes(1)});
+		}
+		idle.gone.erase(gone);
+	}
+	if (ahead || !idle.nearby || info.data.size > GraphicContext::SmallThing) return;
+	(void)CameLately(now);
+	const uint64_t paid = std::min(idle.over, info.data.size);
+	idle.over -= paid;
+	idle.came[static_cast<size_t>(idle.second % static_cast<int64_t>(idle.came.size()))] += info.data.size - paid;
+}
+
 // (A lookup is about to make an image: m_lock is held.)
 [[gnu::noinline]] void TextureCache::NoteTextureMade(const ImageDesc& desc) {
 	if (desc.type != BindingType::Texture || m_world_load.gone.empty()) return;
@@ -6949,6 +7058,7 @@ void TextureCache::RunGarbageCollector() {
 	m_used_at_flip.store(m_total_used_memory, std::memory_order_relaxed);
 	m_graphics.NoteLine(ClearsFrom());
 	SpareBlock::AtFlip(m_total_used_memory, ClearsFrom()); // (KYTY_SPARE_BLOCK)
+	RetireIdle(tick);                                      // (it takes from that figure what isn't freed yet)
 	if (m_total_used_memory < collect_above || below == 0) {
 		return;
 	}

@@ -34,6 +34,11 @@ public:
 		return first;
 	}
 
+	// When that tick began, one of the last 8192.
+	[[nodiscard]] std::chrono::steady_clock::time_point TimeOf(uint64_t tick) const noexcept {
+		return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(m_times[tick % m_times.size()]));
+	}
+
 private:
 	std::array<int64_t, 8192> m_times {};
 };

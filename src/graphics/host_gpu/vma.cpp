@@ -323,6 +323,10 @@ bool GraphicContext::HolesAlways() const {
 	return small_pool != nullptr && on.load(std::memory_order_relaxed) == 1 && CanReportMemoryUsage(); // (no figure: no line to come near)
 }
 
+bool GraphicContext::InSmallBlocks(VmaAllocation allocation) const {
+	return small_pool != nullptr && allocation != nullptr && allocation->GetParentPool() == small_pool;
+}
+
 uint64_t GraphicContext::SmallRoom() const {
 	if (small_pool == nullptr) return 0;
 	VmaStatistics statistics {};
@@ -1083,7 +1087,7 @@ static bool InSmallBlock(VmaAllocator allocator, VmaAllocation allocation) {
 
 // (KYTY_HOLES_FIRST, HiddenAhead::KeepRoom.) Not what the GPU draws into: the game makes the same few of those again every frame. Their
 // vmaDestroyImage is the caller's time; the pool's lock is held for one walk over it.
-uint64_t GraphicContext::DropDeadTextures(uint64_t bytes) const {
+uint64_t GraphicContext::DropDeadTextures(uint64_t bytes, bool later) const {
 	std::array<PooledImage, 32> gone;
 	size_t                      count = 0;
 	uint64_t                    sum   = 0;
@@ -1104,7 +1108,14 @@ uint64_t GraphicContext::DropDeadTextures(uint64_t bytes) const {
 		g_image_pool.resize(kept);
 		g_image_pool_bytes -= sum;
 	}
-	for (size_t i = 0; i < count; ++i) FreePooledImage(allocator, gone[i].image, gone[i].allocation);
+	for (size_t i = 0; i < count; ++i) {
+		if (!later) {
+			FreePooledImage(allocator, gone[i].image, gone[i].allocation);
+			continue;
+		}
+		VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(device), gone[i].image, nullptr); // (none of the helper's own: InSmallBlock)
+		ReclaimMemory(*this, gone[i].allocation);
+	}
 	return sum;
 }
 
@@ -1113,11 +1124,12 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 	EXIT_IF(allocator == nullptr || image.image == nullptr || image.allocation == nullptr);
 	TallyImage(*this, image.allocation, -1);
 
-	// (What was in one of the larger blocks' holes. The GPU is done with it. Its memory by the reclaimer: with the last thing in a block the driver
-	// takes that back, 3 to 4 ms.)
+	// (What was in one of the larger blocks' holes, or was let go for room: KYTY_IDLE_FIRST. The GPU is done with it. Its memory by the reclaimer: with
+	// the last thing in a block the driver takes that back, 3 to 4 ms.)
 	if (image.apart) {
 		VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(device), static_cast<VkImage>(image.image), nullptr);
 		ReclaimMemory(*this, image.allocation);
+		leaving.fetch_sub(std::exchange(image.leaves, 0), std::memory_order_relaxed);
 		image.image = nullptr, image.allocation = nullptr, image.apart = false;
 		return;
 	}

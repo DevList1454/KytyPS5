@@ -445,6 +445,9 @@ public:
 	// The images no draw or dispatch used for a while go (RunGarbageCollector, once a flip).
 	void RetireStaleImages(uint64_t tick);
 	void RetireOldWorld(uint64_t tick); // (KYTY_OLD_WORLD_FIRST)
+	void RetireIdle(uint64_t tick);     // (KYTY_IDLE_FIRST)
+	void NoteIdleMade(const ImageInfo& info, bool ahead);
+	struct IdleTextures;
 	void ForgetShared();
 	// KYTY_MOVE_TEXTURES (BufferCache::EmptyBlocks): what is to be done with the texture that begins there, in that memory. Unknown: it isn't this
 	// cache's, or not any more. Never: not as it is now. (The GPU thread, at a flip.)
@@ -884,6 +887,21 @@ private:
 		uint64_t                                   looked = 0;     // ... and how many have
 	};
 	WorldLoad        m_world_load;
+	// RetireIdle's: whether the card is so near the line; the bytes of textures the GPU thread made since, by the second, those of the last ten, less
+	// what went for them, and what went beyond that; when to look next; what went, by address, until its 20 s would have been over; and what came back
+	// before that, left alone for a minute.
+	struct IdleTexture {
+		TextureShape                          shape;
+		std::chrono::steady_clock::time_point until {};
+	};
+	struct {
+		bool                                      nearby = false;
+		std::array<uint64_t, 10>                  came {};
+		int64_t                                   second = 0;
+		uint64_t                                  over = 0, next = 0;
+		std::unordered_map<uint64_t, IdleTexture> gone, back;
+	} m_idle;
+	[[nodiscard]] uint64_t CameLately(std::chrono::steady_clock::time_point now);
 	// KYTY_KEEP_PAIRS: the shape in which one was let go at an address while the other stood there, by that and its format, and whether it was
 	// asked for so again.
 	struct PairShape {
