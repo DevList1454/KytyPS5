@@ -4935,7 +4935,7 @@ void RenderExecutor::TablePack(TablePair& pair, const std::array<TableFlatStage,
 	}
 }
 
-// KYTY_TABLE_STORE_FORMATS (live table_store_formats), off by default. A pair's entry for a draw state is begun by the first
+// KYTY_TABLE_STORE_FORMATS (live table_store_formats), on with the weave. A pair's entry for a draw state is begun by the first
 // draw that asks and finished by the first one that asks once its pipeline is compiled. When that draw's vertex data come in
 // another format than the first one's, its programs aren't the pair's, and TableStore left the entry as it was: with that draw
 // at the head of every frame, all of the state's draws took the normal path for good. So did those of a state whose very first
@@ -4943,7 +4943,7 @@ void RenderExecutor::TablePack(TablePair& pair, const std::array<TableFlatStage,
 // respecialize: the next draw's TableReset has the pair made again), by the step mode 4 takes for the second case
 // (KYTY_TABLE_LEARN_PORTABLE). Set back to 0, what a pair has learned stays.
 static int64_t TableStoreFormats() {
-	static auto& value = LiveSwitch::Find("table_store_formats", 0);
+	static auto& value = LiveSwitch::FindBase("table_store_formats");
 	return value.load(std::memory_order_relaxed);
 }
 static int64_t TableStoreLearns() { return TableLearnPortable() != 0 ? 1 : TableStoreFormats(); }
