@@ -195,6 +195,8 @@ sealed class Commands {
 		if (S.Bool("fps30")) sets.Add("KYTY_FLIP_RATE=1");
 		// Memory kept in RAM against the MEMORY_MANAGEMENT blue screen (issue #50): a 6 GB working-set floor, no trims of its own.
 		if (S.Bool("keep_resident")) sets.AddRange(new[] { "KYTY_RESIDENT_MB=6144", "KYTY_WORKING_SET_TRIM=0" });
+		// A small card's textures kept in its own memory while there is room (12 GB or less; no effect on larger ones).
+		if (S.Bool("card_textures")) sets.Add("KYTY_TEXTURE_HOST_MODE=pd");
 		// The parallel translation (mode 4), where it is offered: nothing otherwise, so the emulator runs as without it.
 		if (Mode4On) sets.Add("KYTY_SPECULATE=4");
 		// The weave: on by default in the emulator; turned off here, KYTY_WEAVE=0 where it is offered and mode 4 not sent.

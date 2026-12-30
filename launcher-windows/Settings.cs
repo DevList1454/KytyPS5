@@ -43,6 +43,8 @@ sealed class Settings {
 		new object[] {"wide_bars", false},
 		// (Game page: the start-up skip, KYTY_SKIP_INTRO=2 when on.)
 		new object[] {"skip_intro", false},
+		// (Graphics page: a small card's textures kept in its own memory, KYTY_TEXTURE_HOST_MODE=pd when on.)
+		new object[] {"card_textures", false},
 		// (Graphics page: "3" once FSR 3 is chosen where FSR 4 is offered. Play page: the suggestion to set up FSR 4 or DLSS
 		// put away.)
 		new object[] {"fsr_version", ""}, new object[] {"hide_fsr4_setup", false},

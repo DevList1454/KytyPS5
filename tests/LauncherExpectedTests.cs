@@ -15,13 +15,13 @@ namespace KytyLauncher {
 static partial class LauncherCatalogTests {
 	// PC: its settings, page by page; those greyed out before anything is chosen in (brackets).
 	static readonly string[] Shown = {
-		"amd: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect antilag / quality upscaler fsrdir render (sharpen) framegen output / audiooutput speaker"
+		"amd: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect antilag / quality cardtextures upscaler fsrdir render (sharpen) framegen output / audiooutput speaker"
 			+ " / vibration length haptics keyboard keys / language skipintro cheats / precompile translation (reserve) safegpu / redzone keepresident hints extra / uilang reopen files version",
-		"amd,fsr4,twogpus,ecores: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect antilag / quality upscaler fsrdir render (sharpen) framegen output gpu / audiooutput speaker"
+		"amd,fsr4,twogpus,ecores: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect antilag / quality cardtextures upscaler fsrdir render (sharpen) framegen output gpu / audiooutput speaker"
 			+ " / vibration length haptics keyboard keys / language skipintro cheats / precompile ecores translation (reserve) safegpu / redzone keepresident hints extra / uilang reopen files version",
-		"rtx,streamline: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect / quality upscaler streamline fsrdir render (sharpen) framegen output (dlssmodel) / audiooutput speaker"
+		"rtx,streamline: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect / quality cardtextures upscaler streamline fsrdir render (sharpen) framegen output (dlssmodel) / audiooutput speaker"
 			+ " / vibration length haptics keyboard keys / language skipintro cheats / precompile translation (reserve) safegpu / redzone keepresident hints extra / uilang reopen files version",
-		"gtx,fewcores: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect / quality upscaler fsrdir render (sharpen) framegen output / audiooutput speaker"
+		"gtx,fewcores: mode resolution ratio (widebars) (aspect) hdr fps vsync lowlatency hud vrrflips presentdirect / quality cardtextures upscaler fsrdir render (sharpen) framegen output / audiooutput speaker"
 			+ " / vibration length haptics keyboard keys / language skipintro cheats / precompile (translation) (reserve) safegpu / redzone keepresident hints extra / uilang reopen files version",
 	};
 
@@ -47,6 +47,8 @@ static partial class LauncherCatalogTests {
 		"amd | | antilag | true | On | antilag=true | KYTY_ANTI_LAG=1",
 		"amd | | quality | low | Low | quality=low | -Quality low -TextureReduce 1",
 		"amd | | quality | lowest | Lowest | quality=lowest | -Quality lowest -TextureReduce 2",
+		"amd | | cardtextures | true | On | card_textures=true | KYTY_TEXTURE_HOST_MODE=pd",
+		"amd | card_textures=true | cardtextures | false | Off | card_textures=false | !KYTY_TEXTURE_HOST_MODE",
 		"amd | | upscaler | fsr3 | FSR 3 | upscaler=fsr | -Upscaler fsr",
 		"amd,fsr4 | | upscaler | fsr3 | FSR 3 | upscaler=fsr;fsr_version=3 | KYTY_FSR_RUNTIME=0",
 		"amd,fsr4 | upscaler=fsr;fsr_version=3 | upscaler | fsr4 | FSR 4 | upscaler=fsr;fsr_version= | !KYTY_FSR_RUNTIME=0",

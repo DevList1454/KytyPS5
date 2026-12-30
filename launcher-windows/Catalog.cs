@@ -267,6 +267,12 @@ sealed class Catalog {
 		quality.Set = value => S.Set("quality", (string)value);
 		quality.Default = () => "standard";
 		quality.Speed = () => T("quality.v");
+		// A card of 12 GB or less gets its new textures in the PC's memory once half of its own is in use; on, they stay on
+		// the card while there is room (KYTY_TEXTURE_HOST_MODE=pd, vma.cpp CreateImage). Larger cards never have that rule.
+		var cardTextures = AddSwitch("cardtextures", quality.Section, "card_textures", false);
+		cardTextures.Experimental = true;
+		cardTextures.Speed = () => T("cardtextures.v");
+		cardTextures.Memory = () => T("cardtextures.mem");
 
 		// "fsr" in the file is AMD's runtime where the emulator finds it (FSR 4 on the Radeon cards AMD lists), else the FSR
 		// 3 built in, as before this row told them apart. FSR 3 chosen here is kept in fsr_version, which only then sends

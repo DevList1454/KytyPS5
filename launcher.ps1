@@ -50,7 +50,7 @@ $settings = [ordered]@{ game = ''; resolution = '2560x1440'; fullscreen = $false
 	ecores = $false; fps120 = $false; render = 1440; ratio = '16:9'; quality = 'standard'; vsync = $false; hdr = $false; framegen = 0
 	hud = 0; streamline = ''; safegpu = $false; upscaler = ''; render_dlss = 1080; fsr = $false; output = 'auto'
 	lowlatency = $false; present_direct = $false; vrr_flips = $false; antilag = $false; keep_resident = $false; fps30 = $false; mode4 = $false; weave = $true; pad_speaker = $true
-	extra_args = ''; dlss_preset = ''; dlss_sharpness = ''; fsr_sharpness = ''; gpu = ''; output_auto = $true; audio_output = ''; skip_intro = $false }
+	extra_args = ''; dlss_preset = ''; dlss_sharpness = ''; fsr_sharpness = ''; gpu = ''; output_auto = $true; audio_output = ''; skip_intro = $false; card_textures = $false }
 if (Test-Path $settingsPath) {
 	$saved = Get-Content $settingsPath -Raw | ConvertFrom-Json
 	foreach ($property in $saved.PSObject.Properties) { if ($settings.Contains($property.Name)) { $settings[$property.Name] = $property.Value } }
@@ -425,6 +425,8 @@ function Get-PlayCommand {
 	if ($settings.antilag) { $sets += 'KYTY_ANTI_LAG=1' }
 	if ($settings.fps30) { $sets += 'KYTY_FLIP_RATE=1' }
 	if ($settings.keep_resident) { $sets += @('KYTY_RESIDENT_MB=6144', 'KYTY_WORKING_SET_TRIM=0') }
+	# KytyLauncher.exe's textures kept on a small card (Graphics page).
+	if ($settings.card_textures) { $sets += 'KYTY_TEXTURE_HOST_MODE=pd' }
 	# KytyLauncher.exe's parallel translation (mode 4), only where the emulator would not stand it down (Test-Mode4Offered);
 	# else its weave, on by default in the emulator: turned off, KYTY_WEAVE=0 where it is offered (Test-WeaveOffered). The
 	# emulator runs one of the two, mode 4 first.

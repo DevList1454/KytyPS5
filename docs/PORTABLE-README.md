@@ -298,6 +298,7 @@ shortcut):
 | `-Aspect 21:9` | The 3D rendered wider (`21:9` or `32:9`) for ultrawide displays; the HUD keeps its shape at the sides; in-game menus, movies and loading screens are stretched to the width (with `-AspectFit` too: movies, the title and loading screens keep their 16:9, with black bars at the sides) |
 | `-Quality low` | How much the game draws: `low` or `lowest` (shorter shadows, simpler distant detail; `lowest` also without ambient and torch shadows and decals), faster where the processor or the graphics card limits the frame rate |
 | `-TextureReduce 2` | Large textures without their largest levels: `1` half the size per side (the default with less than 12 GB of video memory), `2` a quarter, `0` whole |
+| `-Set KYTY_TEXTURE_HOST_MODE=pd` | Experimental, for cards of 12 GB or less: new textures stay on the graphics card while it has room, instead of going to the PC's memory once half of the card's is in use (the launcher's "Keep textures on the card"). On a Radeon RX 9070 XT limited to 8 GB, the Inner Ward ran at 83 fps instead of 72 standing and 89 instead of 83 walking. Larger cards keep them there anyway |
 | `-Fps120` | The game's frame rate up to 120 fps instead of 60 (the launcher's "Frame rate limit: 120") |
 | `-Set KYTY_FLIP_RATE=1` | The game locked to a steady 30 fps, at the same game speed: half the work, even frame times; movies and menus stay at 60 (the launcher's "Frame rate limit: 30") |
 | `-PresentMode Fifo` | VSync on (the launcher's "VSync") |
