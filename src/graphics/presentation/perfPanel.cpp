@@ -582,7 +582,7 @@ ImVec2 DrawDetailed(ImDrawList& list, const Fonts& fonts, const Data& data, ImVe
 	const auto stands_out = StandsOut(data);
 	// (Nothing is said before the first look at the machine.)
 	if (machine.valid || !stands_out.empty())
-		p.Put(fonts.semibold, Em, stands_out.empty() ? Label : Gold, R0, 667.0f + LineAscent, stands_out.empty() ? "Nothing stands out" : stands_out);
+		p.Put(fonts.semibold, Em, stands_out.empty() ? Label : Gold, R0, 667.0f + LineAscent, stands_out.empty() ? "Nothing to report" : stands_out);
 	if (const auto cores = static_cast<float>(machine.core_load.size()); cores > 0) {
 		constexpr float CoresTop = 640.0f, CoresHeight = 18.0f;
 		const float     gap  = cores <= 32 ? 2.0f : 1.0f;
