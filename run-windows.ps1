@@ -622,7 +622,7 @@ if ($ReserveCore -and !$Precompile) {
 	try {
 		$process = Start-Process -FilePath $helper -ArgumentList '--minutes', '10' -WorkingDirectory (Split-Path $helper) `
 			-Verb RunAs -WindowStyle Minimized -PassThru
-		# (Its section, made after its event, or its end: a first start of a new helper may be held by a scan for a few
+		# (Its section, made after its event, or its end: a first start of a new helper may take a few
 		# seconds. Its handle may not answer for an elevated process: then only the section counts.)
 		$ended = { try { $null -ne $process -and $process.HasExited } catch { $false } }
 		$waiting = $null

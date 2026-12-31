@@ -77,9 +77,7 @@ if ($Gpu) { $env:KYTY_GPU = $Gpu }
 # The AMD driver keys its pipelines (VK_KHR_pipeline_binary keys, its pipeline cache) by the executable's name: what
 # kyty_shader_precompile.exe compiled, kyty_emulator.exe never found (10-16, RX 9070 XT: 0 of every pipeline the game
 # made). The program runs named like the emulator (its DLLs next to it), on any GPU: a hard link in the emulator's
-# _PipelineCache (a copy where the drive has no hard links). Not a copy in %TEMP% (v20261017): a program put into
-# %TEMP% under another name and started there is what droppers do, and Windows Defender's heuristics took the precompile
-# for a trojan (issue #47).
+# _PipelineCache (a copy where the drive has no hard links). Not a copy in %TEMP%, as v20261017 had it (issue #47).
 $runAs = Join-Path $PSScriptRoot '_PipelineCache\precompile-as-emulator'
 New-Item -ItemType Directory -Force $runAs | Out-Null
 foreach ($file in @(Get-Item $Exe) + @(Get-ChildItem (Split-Path $Exe) -Filter *.dll)) {
