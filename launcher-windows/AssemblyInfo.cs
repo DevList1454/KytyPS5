@@ -8,8 +8,8 @@ using System.Windows;
 [assembly: AssemblyCompany("KytyPS5 contributors")]
 [assembly: AssemblyCopyright("KytyPS5 contributors; GPL-2.0")]
 [assembly: AssemblyVersion("1.0.0.0")]
-// The release's date, brought to each new tag: Windows shows it in the file's properties, and the window as v20261230
+// The release's date, brought to each new tag: Windows shows it in the file's properties, and the window as v20261231
 // (LauncherContext.Version).
-[assembly: AssemblyFileVersion("2026.12.30.0")]
+[assembly: AssemblyFileVersion("2026.12.31.0")]
 [assembly: ComVisible(false)]
 [assembly: ThemeInfo(ResourceDictionaryLocation.None, ResourceDictionaryLocation.SourceAssembly)]
