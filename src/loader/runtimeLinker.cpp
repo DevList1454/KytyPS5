@@ -19,6 +19,7 @@
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
 #include "loader/demonsSoulsIdle.h"
+#include "loader/demonsSoulsSmoothStep.h"
 #include "loader/demonsSoulsPageFree.h"
 #include "loader/demonsSoulsLanguages.h"
 #include "loader/demonsSoulsLightAhead.h"
@@ -1648,6 +1649,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 	}
 	DemonsSoulsIdle::Install(m_programs.empty() ? nullptr : m_programs.front());
+	DemonsSoulsSmoothStep::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsPageFree::Install(m_programs.empty() ? nullptr : m_programs.front());
 	for (auto* program : m_programs) DemonsSoulsCopy::Install(program);
 	DemonsSoulsGpuPages::Install(m_programs.empty() ? nullptr : m_programs.front());
@@ -1698,6 +1700,7 @@ void RuntimeLinker::Clear() {
 	Common::LockGuard lock(m_mutex);
 	GamePatch::Clear();
 	DemonsSoulsIdle::Clear();
+	DemonsSoulsSmoothStep::Clear();
 	DemonsSoulsPageFree::Clear();
 	DemonsSoulsCopy::Clear();
 	DemonsSoulsGpuPages::Clear();
