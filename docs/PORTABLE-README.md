@@ -120,7 +120,7 @@ the bottom lists them all, each with "Reset". Options tagged "Experimental" are 
 issue that collects how they go under "More". The arrow keys move through the window too.
 The launcher remembers the settings (`launcher-settings.json`) and needs nothing installed (.NET
 Framework 4.7.2, part of Windows 10 and 11). Windows may ask before its first start ("More info", "Run anyway"):
-it is not signed. The earlier PowerShell window (`launcher.ps1`) still works.
+it is not signed.
 `KytyLauncher.exe --play` starts the game right away with the launcher's settings, without its window: for a
 desktop shortcut, or Steam (Add a Non-Steam Game, pick `KytyLauncher.exe`, then Launch Options `--play` in its
 properties; Steam counts the game as running until it closes, so the controller layout applies). It shows no
