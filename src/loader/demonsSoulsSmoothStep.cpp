@@ -71,56 +71,10 @@ bool FindTargets(const Program& program, Targets& out) {
 	       Readable(program, out.max_slot, sizeof(uint64_t));
 }
 
-int StagedMode(const uint8_t* timer) {
-	const auto base = Read<uint64_t>(reinterpret_cast<uint64_t>(timer));
-	if (!base || base > UINT64_MAX - 0x2d50 ||
-	    !Libs::Graphics::HostMemoryRangeIsReadable(base + 0x2d50, sizeof(uint64_t))) return -1;
-	const auto flag = Read<uint64_t>(base + 0x2d50);
-	return Libs::Graphics::HostMemoryRangeIsReadable(flag, 1) ? int(Read<uint8_t>(flag)) : -1;
-}
-
-struct Statistics {
-	unsigned frames = 0, bypassed = 0, resets = 0, leftovers = 0, pairs = 0;
-	double measured = 0, smoothed = 0, game_change = 0, smooth_change = 0;
-	float last_game = 0, last_smooth = 0;
-	bool previous = false;
-
-	void Add(const uint8_t* timer, bool reset, float leftover, float game, const Filter::Result& result) {
-		++frames;
-		if (reset) ++resets;
-		if (leftover > 0) ++leftovers;
-		// Compare matched intervals only. A skipped update carries time already counted.
-		if (result.replace) {
-			measured += result.measured;
-			smoothed += double(result.step) - std::max(0.0f, leftover);
-			if (previous && std::isfinite(game)) {
-				game_change += std::abs(double(game) - last_game);
-				smooth_change += std::abs(double(result.step) - last_smooth);
-				++pairs;
-			}
-			last_game   = game;
-			last_smooth = result.step;
-		} else {
-			++bypassed;
-		}
-		previous = result.replace && std::isfinite(game);
-		if (smoothed < 30 && frames < 1800) return;
-		const double ms = 1000.0 / std::max(1u, pairs);
-		std::printf("Demon's Souls smooth step: frames=%u bypassed=%u measured=%.6fs smoothed=%.6fs "
-		            "mean_abs_change_game=%.4fms mean_abs_change_smooth=%.4fms resets=%u leftover=%u staged=%d\n",
-		            frames, bypassed, measured, smoothed, game_change * ms, smooth_change * ms, resets, leftovers,
-		            StagedMode(timer));
-		*this = {};
-	}
-};
-Statistics stats;
-
-// One game thread, once per frame. Query mappings only on pointer changes and for periodic reports.
+// One game thread, once per frame. Query mappings only on pointer changes.
 void KYTY_SYSV_ABI AfterStep(uint8_t* timer, unsigned reset, float leftover) {
 	const auto base = reinterpret_cast<uint64_t>(timer);
-	const float game = Read<float>(base + 0x20);
 	auto& clamps = targets.clamps;
-	Filter::Result result;
 	if (clamps.Resolve(Read<uint64_t>(targets.min_slot), Read<uint64_t>(targets.max_slot), targets.expected,
 	                   Libs::Graphics::HostMemoryRangeIsReadable)) {
 		const float expected = Read<float>(targets.expected);
@@ -130,11 +84,10 @@ void KYTY_SYSV_ABI AfterStep(uint8_t* timer, unsigned reset, float leftover) {
 			            minimum, maximum, expected);
 			targets.reported = true;
 		}
-		result = ApplyStep(filter, timer, reset != 0, leftover, expected, minimum, maximum);
+		ApplyStep(filter, timer, reset != 0, leftover, expected, minimum, maximum);
 	} else {
-		result = filter.Skip(Read<double>(base + 0x10));
+		filter.Skip(Read<double>(base + 0x10));
 	}
-	stats.Add(timer, reset != 0, leftover, game, result);
 }
 
 void Failed(const char* reason) {
@@ -143,7 +96,12 @@ void Failed(const char* reason) {
 } // namespace
 
 void Install(Program* program) {
-	const unsigned window = ParseWindow(std::getenv("KYTY_SMOOTH_GAME_STEP"));
+	const char*    value  = std::getenv("KYTY_SMOOTH_GAME_STEP");
+	const unsigned window = ParseWindow(value);
+	// Unset, empty or 0 is off (run-windows.ps1 -Set KEY= gives 0). Anything else it cannot take is told.
+	if (!window && value && value[0] != '\0' && std::strcmp(value, "0") != 0)
+		std::printf("Demon's Souls smooth step: KYTY_SMOOTH_GAME_STEP=%s is not a whole number from 2 to %u; the game's own step kept\n",
+		            value, MaxWindow);
 	if (!window || cave) return;
 #if defined(__x86_64__) || defined(_M_X64)
 	std::string title, version;
@@ -189,7 +147,6 @@ void Install(Program* program) {
 	}
 	targets = found;
 	filter  = Filter(window);
-	stats   = {};
 	cave    = allocated;
 	std::printf("Demon's Souls smooth step: installed %u-frame window at eboot+0x%llx\n", window,
 	            static_cast<unsigned long long>(targets.call - program->base_vaddr));
