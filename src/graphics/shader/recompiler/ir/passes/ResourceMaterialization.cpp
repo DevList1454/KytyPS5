@@ -26,7 +26,20 @@ volatile std::atomic<uint32_t> kyty_local_specialization_guard_mode {1};
 }
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
+
+const std::atomic<int64_t>* g_table_images_in_use = nullptr;
+
 namespace {
+
+int64_t TableImagesInUse() {
+	return g_table_images_in_use != nullptr ? g_table_images_in_use->load(std::memory_order_relaxed) : 0;
+}
+
+// How an image table's candidates are taken (g_table_images_in_use; not `mended`: as without the switch).
+struct TableRules {
+	bool   mended = false;
+	size_t room   = ShaderInfo::MaxImages; // the images the table may hold, the program's others counted
+};
 
 constexpr uint64_t AddressMask            = 0x0000ffffffffffffull;
 constexpr uint64_t MaxIndirectImageProbes = 65536u;
@@ -144,7 +157,11 @@ bool RequiresPointSampler(const ResourceSpecialization::Image& image) {
 	       image.conversion_format != Prospero::BufferFormat::kInvalid;
 }
 
-bool ReservedImageBitsClear(const DescriptorValue& descriptor) {
+bool ReservedImageBitsClear(const DescriptorValue& descriptor, const TableRules& rules) {
+	// (Bit 31 of the third word is RESOURCE_LEVEL, set in textures the game loads.)
+	if (!rules.mended && (descriptor.dwords[2] & 0x80000000u) != 0u) {
+		return false;
+	}
 	constexpr std::array<uint32_t, 8> reserved = {0x00000000u, 0x20000000u, 0x70003000u,
 	                                              0x00000000u, 0xe000e000u, 0xf9000000u,
 	                                              0x00007b00u, 0x00000000u};
@@ -395,7 +412,7 @@ private:
 template <typename Describe>
 bool FinishIndirectImage(const ImageResource& image, std::vector<DescriptorValue>& probed,
                          bool over_approximates, const Describe& enumeration, IndirectImage& next,
-                         std::string* reason) {
+                         std::string* reason, const TableRules& rules) {
 	std::vector<IndirectImageClass> classes;
 	std::vector<uint32_t>           tally;
 	std::vector<uint32_t>           shape(probed.size(), UINT32_MAX);
@@ -414,8 +431,20 @@ bool FinishIndirectImage(const ImageResource& image, std::vector<DescriptorValue
 		}
 	}
 	if (classes.size() > 1u) {
-		const auto dominant =
-		    static_cast<uint32_t>(std::ranges::max_element(tally) - tally.begin());
+		// (Mended: an image of another dimension than the instruction's is none of its images, however many entries of the
+		// table hold one: unused entries hold a default 2D texture.)
+		const bool own_kind = rules.mended && std::ranges::any_of(classes, [&](const IndirectImageClass& value) {
+			return value.dimension == image.dimension;
+		});
+		uint32_t dominant = UINT32_MAX;
+		for (uint32_t index = 0; index < classes.size(); index++) {
+			if (own_kind && classes[index].dimension != image.dimension) {
+				continue;
+			}
+			if (dominant == UINT32_MAX || tally[index] > tally[dominant]) {
+				dominant = index;
+			}
+		}
 		if (over_approximates) {
 			for (uint32_t index = 0; index < probed.size(); index++) {
 				if (shape[index] != UINT32_MAX && shape[index] != dominant) {
@@ -438,8 +467,22 @@ bool FinishIndirectImage(const ImageResource& image, std::vector<DescriptorValue
 		}
 	}
 	next.candidates.reserve(probed.size());
-	for (const auto& candidate: probed) {
-		const auto found = std::ranges::find(next.descriptors, candidate);
+	uint32_t null_candidate = UINT32_MAX;
+	for (const auto& probed_candidate: probed) {
+		auto candidate = probed_candidate;
+		auto found     = std::ranges::find(next.descriptors, candidate);
+		if (rules.mended) {
+			// (The last place is the null image's until there is one.)
+			const size_t room = null_candidate == UINT32_MAX ? rules.room - 1u : rules.room;
+			if (found == next.descriptors.end() && !NullImageDescriptor(candidate) && next.descriptors.size() >= room) {
+				candidate.dwords.fill(0);
+				found = std::ranges::find(next.descriptors, candidate);
+				next.dropped_candidates++;
+			}
+			if (NullImageDescriptor(candidate) && null_candidate == UINT32_MAX) {
+				null_candidate = static_cast<uint32_t>(next.descriptors.size());
+			}
+		}
 		if (found == next.descriptors.end()) {
 			if (next.descriptors.size() >= ShaderInfo::MaxImages) {
 				if (reason != nullptr) {
@@ -460,7 +503,8 @@ bool MaterializeDenseIndirectImage(const DescriptorSource::IndirectImage& indire
                                    const ImageResource&   image,
                                    const DescriptorValue& heap_value,
                                    const DescriptorValue* bound_value, const SrtRuntime& runtime,
-                                   IndirectImage& result, std::string* reason, bool span_first = false) {
+                                   IndirectImage& result, std::string* reason, const TableRules& rules,
+                                   bool span_first = false) {
 	const auto note = [reason](const char* why) {
 		if (reason != nullptr) {
 			*reason = why;
@@ -524,7 +568,7 @@ bool MaterializeDenseIndirectImage(const DescriptorSource::IndirectImage& indire
 		}
 		if (key >= entries || NullImageDescriptor(candidate) ||
 		    !ValidImageDescriptor(candidate, image.r128) ||
-		    !ReservedImageBitsClear(candidate)) {
+		    !ReservedImageBitsClear(candidate, rules)) {
 			candidate.dwords.fill(0);
 		}
 		next.keys.push_back(key);
@@ -535,7 +579,7 @@ bool MaterializeDenseIndirectImage(const DescriptorSource::IndirectImage& indire
 		                         return fmt::format("dense table=0x{:x} entries={}", indirect.table_offset,
 		                                            indirect.key_bound);
 	                         },
-	                         next, reason)) {
+	                         next, reason, rules)) {
 		return false;
 	}
 	result = std::move(next);
@@ -546,7 +590,7 @@ bool MaterializeAddressProbeIndirectImage(const DescriptorSource::IndirectImage&
                                           const DescriptorValue&                 material_value,
                                           const DescriptorValue&                 heap_value,
                                           const SrtRuntime& runtime, IndirectImage& result,
-                                          std::string* reason) {
+                                          std::string* reason, const TableRules& rules) {
 	const auto note = [reason](const char* why) {
 		if (reason != nullptr) {
 			*reason = why;
@@ -642,7 +686,7 @@ bool MaterializeAddressProbeIndirectImage(const DescriptorSource::IndirectImage&
 			readable = ReadSpecializationDescriptor(runtime, entry, candidate.dwords);
 		}
 		if (!readable || NullImageDescriptor(candidate) ||
-		    !ValidImageDescriptor(candidate, image.r128) || !ReservedImageBitsClear(candidate)) {
+		    !ValidImageDescriptor(candidate, image.r128) || !ReservedImageBitsClear(candidate, rules)) {
 			candidate.dwords.fill(0);
 		}
 		probed.push_back(candidate);
@@ -653,7 +697,7 @@ bool MaterializeAddressProbeIndirectImage(const DescriptorSource::IndirectImage&
 		                                            indirect.item_bound, indirect.selector_stride,
 		                                            indirect.table_offset, next.keys.size());
 	                         },
-	                         next, reason)) {
+	                         next, reason, rules)) {
 		return false;
 	}
 	result = std::move(next);
@@ -663,8 +707,9 @@ bool MaterializeAddressProbeIndirectImage(const DescriptorSource::IndirectImage&
 
 bool MaterializeIndirectImage(const DescriptorSource::IndirectImage& indirect,
                               const ImageResource& image, const DescriptorValue& material_value,
-                              const DescriptorValue& heap_value, const SrtRuntime& runtime,
-                              IndirectImage& result, std::string* reason) {
+                              const DescriptorValue& heap_value, const DescriptorValue* in_use,
+                              const SrtRuntime& runtime, IndirectImage& result, std::string* reason,
+                              const TableRules& rules) {
 	const auto note = [reason](const char* why) {
 		if (reason != nullptr) {
 			*reason = why;
@@ -691,23 +736,41 @@ bool MaterializeIndirectImage(const DescriptorSource::IndirectImage& indirect,
 		return note("material table is too large to enumerate");
 	}
 
-	MakeRangeReadable(runtime, material.Base48() & ~uint64_t {3}, ScalarBufferSize(material));
-	MakeRangeReadable(runtime, heap.Base48() & ~uint64_t {3}, ScalarBufferSize(heap));
-	KeyOrder          keys(probe_count);
 	ScalarBufferWords material_words(material, indirect.selector_immediate, runtime);
-	for (uint64_t offset = residue; offset <= limit && probe_count != 0u; offset += step) {
-		uint32_t key = 0;
-		if (!material_words.Read(static_cast<uint32_t>(offset), key)) {
-			return note("material table key is not readable");
+	IndirectImage     next;
+	if (in_use != nullptr) {
+		// The records in use alone (`in_use`: the first and their count), each read once: what lies past them is left over
+		// from other frames and names images the shader never reads.
+		const uint64_t records = size / indirect.selector_stride;
+		const uint64_t first   = std::min<uint64_t>(in_use->dwords[0], records);
+		const uint64_t end     = std::min<uint64_t>(first + in_use->dwords[1], records);
+		MakeRangeReadable(runtime, (material.Base48() & ~uint64_t {3}) + first * indirect.selector_stride,
+		                  (end - first) * indirect.selector_stride);
+		for (uint64_t record = first; record < end; record++) {
+			uint32_t key = 0;
+			if (!material_words.Read(static_cast<uint32_t>(record * indirect.selector_stride + indirect.selector_offset), key)) {
+				return note("material table key is not readable");
+			}
+			if (std::ranges::find(next.keys, key) == next.keys.end()) {
+				next.keys.push_back(key);
+			}
 		}
-		keys.Add(key);
-		if (limit - offset < step) {
-			break;
+	} else {
+		MakeRangeReadable(runtime, material.Base48() & ~uint64_t {3}, ScalarBufferSize(material));
+		KeyOrder keys(probe_count);
+		for (uint64_t offset = residue; offset <= limit && probe_count != 0u; offset += step) {
+			uint32_t key = 0;
+			if (!material_words.Read(static_cast<uint32_t>(offset), key)) {
+				return note("material table key is not readable");
+			}
+			keys.Add(key);
+			if (limit - offset < step) {
+				break;
+			}
 		}
+		next.keys = keys.Take();
 	}
-
-	IndirectImage next;
-	next.keys = keys.Take();
+	MakeRangeReadable(runtime, heap.Base48() & ~uint64_t {3}, ScalarBufferSize(heap));
 	std::vector<DescriptorValue> probed;
 	probed.reserve(next.keys.size());
 	const auto heap_size = ScalarBufferSize(heap);
@@ -730,17 +793,21 @@ bool MaterializeIndirectImage(const DescriptorSource::IndirectImage& indirect,
 			}
 		}
 		if (NullImageDescriptor(candidate) || !ValidImageDescriptor(candidate, image.r128) ||
-		    !ReservedImageBitsClear(candidate)) {
+		    !ReservedImageBitsClear(candidate, rules)) {
 			candidate.dwords.fill(0);
 		}
 		probed.push_back(candidate);
+	}
+	if (next.keys.empty()) { // (no record in use: nothing reads the table; it holds the null image)
+		next.keys.push_back(0u);
+		probed.push_back(DescriptorValue {.dword_count = 8u});
 	}
 	if (!FinishIndirectImage(image, probed, step < indirect.selector_stride,
 	                         [&] {
 		                         return fmt::format("stride={} step={} probes={} keys={}", indirect.selector_stride,
 		                                            step, probe_count, next.keys.size());
 	                         },
-	                         next, reason)) {
+	                         next, reason, rules)) {
 		return false;
 	}
 	result = std::move(next);
@@ -794,6 +861,8 @@ static bool MaterializeSnapshot(const ResourcePlan& program, const SrtRuntime& r
 	cursor += program.info.buffers.size();
 	next.flattened_srt.swap(flattened_srt);
 	next.images.resize(program.info.images.size());
+	const auto in_use_mode = program.requires_specialization_memory ? TableImagesInUse() : 0;
+	size_t     room        = ShaderInfo::MaxImages + 1u - std::min<size_t>(program.info.images.size(), ShaderInfo::MaxImages);
 	for (uint32_t image_index = 0; image_index < program.info.images.size(); image_index++) {
 		const auto& image = program.info.images[image_index];
 		// Without an indirect image (ExtractResourcePlan), every image takes the next descriptor:
@@ -825,16 +894,23 @@ static bool MaterializeSnapshot(const ResourcePlan& program, const SrtRuntime& r
 			}
 			IndirectImage table;
 			std::string   detail;
+			// The records in use, where the shader states them and the switch asks for them.
+			DescriptorValue in_use;
+			const bool      states_use = in_use_mode > 0 && !dense && indirect.item_bound == 0u &&
+			                        indirect.bound_source != DescriptorSource::IndirectImage::NoBoundSource &&
+			                        EvaluateDescriptorSource(program, indirect.bound_source, clean_runtime, in_use) &&
+			                        in_use.dword_count == 2u;
+			const TableRules rules {.mended = in_use_mode > 1 || states_use, .room = room};
 			const auto&            heap_value  = tables[dense ? 0u : 1u];
 			const DescriptorValue* bound_value = has_bound ? &tables.back() : nullptr;
 			const bool             materialized =
 			    dense ? MaterializeDenseIndirectImage(indirect, image, heap_value, bound_value,
-			                                          runtime, table, &detail)
+			                                          runtime, table, &detail, rules)
 			    : indirect.item_bound != 0u
 			        ? MaterializeAddressProbeIndirectImage(indirect, image, tables.front(),
-			                                               heap_value, runtime, table, &detail)
+			                                               heap_value, runtime, table, &detail, rules)
 			        : MaterializeIndirectImage(indirect, image, tables.front(), heap_value,
-			                                   runtime, table, &detail);
+			                                   states_use ? &in_use : nullptr, runtime, table, &detail, rules);
 			if (!materialized) {
 				return fail(detail.c_str());
 			}
@@ -848,6 +924,7 @@ static bool MaterializeSnapshot(const ResourcePlan& program, const SrtRuntime& r
 			}
 			next.images[image_index] = table.descriptors[table.candidates[0]];
 			if (table.descriptors.size() > 1u) {
+				room -= std::min(room - 1u, table.descriptors.size() - 1u);
 				table.resource = image_index;
 				snapshot.indirect_images.push_back(std::move(table));
 			}
@@ -903,7 +980,9 @@ bool EnumerateAddressProbe(const DescriptorSource::IndirectImage& probe, const I
 	heap.dwords[0]    = static_cast<uint32_t>(heap_base);
 	heap.dwords[1]    = static_cast<uint32_t>(heap_base >> 32u);
 	IndirectImage enumerated;
-	if (!MaterializeAddressProbeIndirectImage(probe, root, records, heap, runtime, enumerated, nullptr)) return false;
+	if (!MaterializeAddressProbeIndirectImage(probe, root, records, heap, runtime, enumerated, nullptr,
+	                                          {.mended = TableImagesInUse() > 1}))
+		return false;
 	result.keys        = std::move(enumerated.keys);
 	result.candidates  = std::move(enumerated.candidates);
 	result.descriptors = std::move(enumerated.descriptors);
@@ -918,7 +997,9 @@ bool EnumerateDense(const DescriptorSource::IndirectImage& probe, const ImageRes
 	heap.dwords[0] = static_cast<uint32_t>(heap_base);
 	heap.dwords[1] = static_cast<uint32_t>(heap_base >> 32u);
 	IndirectImage enumerated;
-	if (!MaterializeDenseIndirectImage(probe, root, heap, nullptr, runtime, enumerated, nullptr, true)) return false;
+	if (!MaterializeDenseIndirectImage(probe, root, heap, nullptr, runtime, enumerated, nullptr,
+	                                   {.mended = TableImagesInUse() > 1}, true))
+		return false;
 	result.keys           = std::move(enumerated.keys);
 	result.candidates     = std::move(enumerated.candidates);
 	result.descriptors    = std::move(enumerated.descriptors);

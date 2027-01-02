@@ -520,6 +520,103 @@ private:
 		       selector_inst->GetOpcode() == ValueOpcode::ReadFirstLane;
 	}
 
+	bool RuntimeWord(Value value) const {
+		value = value.Resolve();
+		return value.GetType() == Type::U32 && ValidateRuntimeValue(m_program, value);
+	}
+
+	// The records of `material_handle` in use, where the shader states them as its first record and their count, both known
+	// before it runs: `selector`, the first lane's record, is first + 32 * (a mask's word) + (a bit of it), and the same
+	// buffer's records are read at first + x only where x < count (the loop that fills the mask: a list of lights culled,
+	// then walked).
+	bool MatchRecordsInUse(const Inst& selector, const Inst& material_handle, DescriptorSource& in_use) const {
+		const auto instruction = [](Value value) -> const Inst* { return value.Resolve().TryInstruction(); };
+		const auto active      = [&](const Inst* inst) { // (a value under the lanes' mask: the one of the lanes that run)
+			return inst != nullptr && inst->GetOpcode() == ValueOpcode::SelectU32 ? instruction(inst->Arg(1)) : inst;
+		};
+		std::vector<const Inst*> pending {active(instruction(selector.Arg(0)))};
+		const Inst*              first = nullptr;
+		uint32_t                 words = 0, bits = 0;
+		while (!pending.empty()) {
+			const auto* term = pending.back();
+			pending.pop_back();
+			uint32_t shift = 0;
+			if (term == nullptr) {
+				return false;
+			}
+			if (RuntimeWord(Value(const_cast<Inst*>(term)))) {
+				if (first != nullptr) return false;
+				first = term;
+			} else if (term->GetOpcode() == ValueOpcode::IAdd32 && term->NumArgs() == 2u) {
+				pending.push_back(instruction(term->Arg(0)));
+				pending.push_back(instruction(term->Arg(1)));
+			} else if (term->GetOpcode() == ValueOpcode::ShiftLeftLogical32 && ImmediateU32(term->Arg(1), shift) &&
+			           shift == 5u && instruction(term->Arg(0)) != nullptr &&
+			           instruction(term->Arg(0))->GetOpcode() == ValueOpcode::FindILsb32) {
+				words++;
+			} else if (active(term) != nullptr && active(term)->GetOpcode() == ValueOpcode::FindILsb32) {
+				bits++;
+			} else {
+				return false;
+			}
+		}
+		if (first == nullptr || words != 1u || bits != 1u) {
+			return false;
+		}
+		const auto same_buffer = [&](const Inst* handle) {
+			if (handle == nullptr || handle->GetOpcode() != ValueOpcode::GetBufferResource ||
+			    handle->NumArgs() != material_handle.NumArgs()) {
+				return false;
+			}
+			for (size_t arg = 0; arg < handle->NumArgs(); arg++) {
+				if (!EquivalentValue(m_program, handle->Arg(arg), material_handle.Arg(arg))) return false;
+			}
+			return true;
+		};
+		// Whether `record` is where the same buffer is read, by the lanes for which `below` holds.
+		const auto reads_records = [&](const Inst& record, const Inst& below) {
+			return std::ranges::any_of(record.Uses(), [&](const Use& use) {
+				if (use.user == nullptr || use.operand != 1u || BufferAccessOf(use.user->GetOpcode()) != BufferAccess::Read ||
+				    !same_buffer(instruction(use.user->Arg(0)))) {
+					return false;
+				}
+				std::vector<const Inst*> enable;
+				CollectConjuncts(use.user->Arg(use.user->NumArgs() - 1u), enable);
+				return std::ranges::find(enable, &below) != enable.end();
+			});
+		};
+		for (const auto& use: first->Uses()) {
+			const auto* record = use.user;
+			if (record == nullptr || record->GetOpcode() != ValueOpcode::IAdd32 || record->NumArgs() != 2u) {
+				continue;
+			}
+			const auto* x = instruction(record->Arg(1u - use.operand));
+			if (x == nullptr) {
+				continue;
+			}
+			for (const auto& compared: x->Uses()) {
+				const auto* below = compared.user;
+				if (below == nullptr || below->NumArgs() != 2u ||
+				    !((below->GetOpcode() == ValueOpcode::UGreaterThan32 && compared.operand == 1u) ||
+				      (below->GetOpcode() == ValueOpcode::ULessThan32 && compared.operand == 0u))) {
+					continue;
+				}
+				const auto count = below->Arg(1u - compared.operand).Resolve();
+				const bool read  = reads_records(*record, *below) || std::ranges::any_of(record->Uses(), [&](const Use& chosen) {
+					return chosen.user != nullptr && chosen.operand == 1u && chosen.user->GetOpcode() == ValueOpcode::SelectU32 &&
+					       instruction(chosen.user->Arg(0)) == below && reads_records(*chosen.user, *below);
+				});
+				if (read && RuntimeWord(count)) {
+					in_use.dword_count = 2u;
+					in_use.dwords[0]   = Value(const_cast<Inst*>(first));
+					in_use.dwords[1]   = count;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	bool TryMakeIndirectImage(Inst& handle, uint32_t pc, IndirectImagePlan& plan) {
 		if (handle.GetOpcode() != ValueOpcode::GetImageResource || handle.NumArgs() != 8u) {
 			return false;
@@ -616,6 +713,9 @@ private:
 		image_source.indirect_image = DescriptorSource::IndirectImage {
 		    material_source_index, heap_source_index, selector_stride, selector_offset, 0u};
 		image_source.indirect_image->selector_immediate = material_memory->offset;
+		if (DescriptorSource in_use; MatchRecordsInUse(*selector.Resolve().TryInstruction(), *material_handle, in_use)) {
+			image_source.indirect_image->bound_source = InternSource(in_use);
+		}
 
 		plan.handle = &handle;
 		plan.source = InternSource(image_source);

@@ -3,6 +3,7 @@
 
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 
+#include <atomic>
 #include <string>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
@@ -57,6 +58,13 @@ inline constexpr uint32_t FlatVolumeMark = 0xf1a70a3du;
 // The images of a plan (a bit each) of which a volume one slice deep gives the program what a 2D texture there does: declared as
 // volumes, read by samples at level zero alone (ImageResource::LevelZeroVolume), of a T# of their own that nothing stores through.
 uint64_t LevelZeroVolumes(const ResourcePlan& plan);
+
+// KYTY_TABLE_IMAGES_IN_USE (the renderer's live switch `table_images_in_use`; null or 0: as without it). 1: an image table
+// whose records in use the shader states (DescriptorSource::IndirectImage::bound_source: its first record and their count)
+// takes the images those records name and no others, a descriptor's RESOURCE_LEVEL bit is no reserved one, the kind of image
+// the instruction reads wins over commoner ones, and images past the limit are null instead of failing the draw. 2: the last
+// three for every image table.
+extern const std::atomic<int64_t>* g_table_images_in_use;
 
 // Resolves and specializes the immutable resource plan in one transaction. On failure both
 // destinations are unchanged.

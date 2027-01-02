@@ -201,7 +201,8 @@ uint64_t LinearTestMappingEnd(void *userdata, uint64_t address) {
 std::unique_ptr<Fixture>
 MakeIndirectImageFixture(bool malformed, uint32_t material_immediate = 0,
                          bool memory_backed_material = false,
-                         bool immediate_member = false) {
+                         bool immediate_member = false,
+                         bool states_records = false) {
   auto fixture = std::make_unique<Fixture>();
   std::array<Value, 4> material_words;
   std::array<Value, 4> heap_words;
@@ -237,8 +238,37 @@ MakeIndirectImageFixture(bool malformed, uint32_t material_immediate = 0,
                       fixture->AddMemory(shared_buffer, 0x10d8));
     fixture->Emit(ValueOpcode::ReferenceU32, {load});
   }
+  auto lane_record = fixture->UserData(8);
+  if (states_records) {
+    // A list of lights: record first + x is read only where x < count, and the lanes' records are first + 32 * word + bit.
+    const auto first = fixture->UserData(8);
+    const auto count = fixture->UserData(9);
+    const auto x = fixture->Emit(
+        ValueOpcode::GetBuiltin,
+        {Value(static_cast<uint32_t>(StageInputKind::LocalInvocationId)),
+         Value(0u)});
+    const auto below = fixture->Emit(ValueOpcode::UGreaterThan32, {count, x});
+    const auto record = fixture->Emit(ValueOpcode::IAdd32, {first, x});
+    const auto chosen =
+        fixture->Emit(ValueOpcode::SelectU32, {below, record, x});
+    MemoryInfo light;
+    light.kind = ResourceKind::Buffer;
+    const auto mask =
+        fixture->Emit(ValueOpcode::LoadBufferU32,
+                      {material, chosen, Value(0u), Value(0u), below},
+                      fixture->AddMemory(light, 0x10d8));
+    const auto word = fixture->Emit(ValueOpcode::FindILsb32, {mask});
+    const auto words =
+        fixture->Emit(ValueOpcode::ShiftLeftLogical32, {word, Value(5u)});
+    const auto bit = fixture->Emit(ValueOpcode::FindILsb32, {x});
+    lane_record = fixture->Emit(
+        ValueOpcode::IAdd32,
+        {fixture->Emit(ValueOpcode::IAdd32, {first, words}), bit});
+    lane_record =
+        fixture->Emit(ValueOpcode::SelectU32, {below, lane_record, x});
+  }
   const auto selector = fixture->Emit(ValueOpcode::ReadFirstLane,
-                                      {fixture->UserData(8), Value(true)});
+                                      {lane_record, Value(true)});
   const auto record =
       fixture->Emit(ValueOpcode::IMul32, {selector, Value(224u)});
   const auto member = fixture->Emit(ValueOpcode::IAdd32, {record, Value(4u)});
@@ -270,7 +300,8 @@ MakeIndirectImageFixture(bool malformed, uint32_t material_immediate = 0,
       fixture->Sampler({Value(0u), Value(0u), Value(0u), Value(0u)}, 0x10f0);
   MemoryInfo sample;
   sample.kind = ResourceKind::Image;
-  sample.image_dimension = Decoder::ImageDimension::Dim2D;
+  sample.image_dimension = states_records ? Decoder::ImageDimension::Dim2DArray
+                                          : Decoder::ImageDimension::Dim2D;
   const auto sampled = fixture->Emit(ValueOpcode::ImageSampleRaw,
                                      {image, sampler, fixture->ImageAddress()},
                                      fixture->AddMemory(sample, 0x10f0));
@@ -278,6 +309,64 @@ MakeIndirectImageFixture(bool malformed, uint32_t material_immediate = 0,
       fixture->Emit(ValueOpcode::CompositeExtractU32x4, {sampled, Value(0u)});
   fixture->Emit(ValueOpcode::ReferenceU32, {sampled_x});
   return fixture;
+}
+
+void TestImageTableRecordsInUse() {
+  auto fixture = MakeIndirectImageFixture(false, 0u, false, false, true);
+  fixture->PlanAndTrack();
+  const auto plan = ExtractResourcePlan(fixture->program);
+  const auto &table = plan.descriptor_sources[plan.info.images[0].source];
+  Check(table.indirect_image.has_value() &&
+            table.indirect_image->bound_source !=
+                DescriptorSource::IndirectImage::NoBoundSource,
+        "the records in use of an image table were not recognised");
+
+  constexpr uint32_t Records = 100u, Stride = 224u, Table = 0x10000u;
+  LinearTestMemory memory;
+  memory.base = 0x1000u;
+  memory.words.resize((Table + 128u * 32u) / 4u);
+  // Every record names the image of its own number; the records past those in use are left over. A game's cubes carry
+  // RESOURCE_LEVEL; the table's unused entries hold a default 2D texture.
+  const std::array<uint32_t, 8> cube{0x04799000u, 0xcb300000u, 0x807fc07fu, 0xb09603acu, 5u, 0x60u, 0u, 0u};
+  const std::array<uint32_t, 8> flat{0x0269c300u, 0xc3800000u, 0x0000c000u, 0x90900facu, 0u, 0x700000u, 0u, 0u};
+  const auto entry = [&](uint32_t index, const std::array<uint32_t, 8> &words) {
+    std::ranges::copy(words, memory.words.begin() + (Table - memory.base) / 4u + index * 8u);
+  };
+  for (uint32_t index = 0; index < Records; index++) {
+    memory.words[(index * Stride + 4u) / 4u] = index;
+    auto own = cube;
+    own[0] += index;
+    entry(index, index < 2u || index >= 20u ? own : flat);
+  }
+  std::array<uint32_t, 16> user_data{0x1000u, Stride << 16u, Records, 0u, Table, 32u << 16u, 128u, 0u, 0u, 1u};
+  const SrtRuntime runtime{.user_data = user_data,
+                           .userdata = &memory,
+                           .read_specialization_memory = ReadLinearTestMemory};
+  const auto images = [&](uint32_t first, uint32_t count, int64_t mode) {
+    static std::atomic<int64_t> on;
+    on = mode;
+    Libs::Graphics::ShaderRecompiler::IR::g_table_images_in_use = &on;
+    user_data[8] = first;
+    user_data[9] = count;
+    ResourceSnapshot snapshot;
+    ResourceSpecialization specialization;
+    const bool made = MaterializeResources(plan, runtime, snapshot, specialization);
+    Libs::Graphics::ShaderRecompiler::IR::g_table_images_in_use = nullptr;
+    std::array<size_t, 3> found{0u, 0u, 0u}; // cubes, 2D images, null ones
+    for (const auto &image : snapshot.images) {
+      found[image.dwords[0] == 0u ? 2u : image.dwords[3] >> 28u == 0xbu ? 0u : 1u]++;
+    }
+    return made ? found : std::array<size_t, 3>{~size_t{0}, 0u, 0u};
+  };
+  using Found = std::array<size_t, 3>;
+  Check(images(0u, 1u, 0)[0] == 0u, "without the switch a cube with RESOURCE_LEVEL passed");
+  Check(images(0u, 1u, 1) == Found{1u, 0u, 0u}, "one light in use did not give its cube alone");
+  Check(images(0u, 2u, 1) == Found{2u, 0u, 0u}, "two lights in use did not give their two cubes");
+  Check(images(1u, 1u, 1) == Found{1u, 0u, 0u}, "the first record in use was not the one the shader states");
+  Check(images(0u, 0u, 1) == Found{0u, 0u, 1u}, "no light in use did not give the null image");
+  Check(images(0u, 20u, 1)[0] == 2u && images(0u, 20u, 1)[1] == 0u, "default 2D textures outvoted a cube instruction's cubes");
+  Check(images(0u, Records, 1)[0] == ShaderInfo::MaxImages - 1u, "a table past the image limit did not keep the images that fit");
+  Check(images(Records + 5u, 4u, 1) == Found{0u, 0u, 1u}, "records past the buffer were read");
 }
 
 void TestInvariantIndirectImageMaterialization() {
@@ -3616,6 +3705,7 @@ int main(int argc, char** argv) {
     Run("SampleAdjust sampler scratch", TestSampleAdjustSamplerScratch);
     Run("FMASK load specialization", TestFmaskLoadSpecialization);
     Run("dynamic storage mips", TestDynamicStorageMipTracking);
+    Run("image table records in use", TestImageTableRecordsInUse);
     Run("invariant indirect images", TestInvariantIndirectImageMaterialization);
     Run("SRT runtime", TestSrtFlatteningAndRuntimeMemoization);
     Run("dynamic SRT", TestDynamicSrtReadRemainsExplicit);

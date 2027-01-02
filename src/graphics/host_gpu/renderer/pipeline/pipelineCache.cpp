@@ -6452,6 +6452,7 @@ PipelineCache::PipelineCache(GraphicContext& graphics)
     : m_graphics(graphics), m_program_cache(std::make_unique<ProgramCache>(graphics.device)) {
 	EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread());
 	(void)TableNeededOnly(); // (made here, so a live `set` finds it before its first use)
+	ShaderRecompiler::IR::g_table_images_in_use = &LiveSwitch::Find("table_images_in_use", 0);
 	g_live_pipeline_cache          = this;
 	m_program_cache->graphics      = &m_graphics;
 	if (BaseAsked("pipeline_ahead")) ModuleStore::KeepHashes(); // (before the first module)
