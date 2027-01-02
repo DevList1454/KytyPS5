@@ -495,6 +495,11 @@ struct BindingLayout {
 struct ShaderInfo {
 	static constexpr uint32_t MaxBuffers      = 32;
 	static constexpr uint32_t MaxImages       = 64;
+	// An image table of whose records the shader states those in use (ResourceMaterialization.h, g_table_images_in_use): the
+	// images it may hold (a power of two: its forms are 1, 2, 4, ... of them), and the program's with it. Demon's Souls' world
+	// 1-1 has 85 lights with a cube each in one table.
+	static constexpr uint32_t MaxTableImagesInUse = 128;
+	static constexpr uint32_t MaxImagesInUse      = 160;
 	static constexpr uint32_t MaxSamplers     = 32;
 	static constexpr uint32_t MaxSampledPairs = 64;
 

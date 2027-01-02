@@ -321,10 +321,10 @@ void TestImageTableRecordsInUse() {
                 DescriptorSource::IndirectImage::NoBoundSource,
         "the records in use of an image table were not recognised");
 
-  constexpr uint32_t Records = 100u, Stride = 224u, Table = 0x10000u;
+  constexpr uint32_t Records = 200u, Stride = 224u, Table = 0x10000u;
   LinearTestMemory memory;
   memory.base = 0x1000u;
-  memory.words.resize((Table + 128u * 32u) / 4u);
+  memory.words.resize((Table + 256u * 32u) / 4u);
   // Every record names the image of its own number; the records past those in use are left over. A game's cubes carry
   // RESOURCE_LEVEL; the table's unused entries hold a default 2D texture.
   const std::array<uint32_t, 8> cube{0x04799000u, 0xcb300000u, 0x807fc07fu, 0xb09603acu, 5u, 0x60u, 0u, 0u};
@@ -338,7 +338,7 @@ void TestImageTableRecordsInUse() {
     own[0] += index;
     entry(index, index < 2u || index >= 20u ? own : flat);
   }
-  std::array<uint32_t, 16> user_data{0x1000u, Stride << 16u, Records, 0u, Table, 32u << 16u, 128u, 0u, 0u, 1u};
+  std::array<uint32_t, 16> user_data{0x1000u, Stride << 16u, Records, 0u, Table, 32u << 16u, 256u, 0u, 0u, 1u};
   const SrtRuntime runtime{.user_data = user_data,
                            .userdata = &memory,
                            .read_specialization_memory = ReadLinearTestMemory};
@@ -365,7 +365,9 @@ void TestImageTableRecordsInUse() {
   Check(images(1u, 1u, 1) == Found{1u, 0u, 0u}, "the first record in use was not the one the shader states");
   Check(images(0u, 0u, 1) == Found{0u, 0u, 1u}, "no light in use did not give the null image");
   Check(images(0u, 20u, 1)[0] == 2u && images(0u, 20u, 1)[1] == 0u, "default 2D textures outvoted a cube instruction's cubes");
-  Check(images(0u, Records, 1)[0] == ShaderInfo::MaxImages - 1u, "a table past the image limit did not keep the images that fit");
+  // (85 records, 18 of them naming a 2D texture: 67 cubes, more than MaxImages; the table's form is the next power of two.)
+  Check(images(0u, 85u, 1) == Found{67u, 0u, ShaderInfo::MaxTableImagesInUse - 67u}, "a long list of lights did not get all its cubes");
+  Check(images(0u, Records, 1) == Found{ShaderInfo::MaxTableImagesInUse - 1u, 0u, 1u}, "a table past the image limit did not keep the images that fit");
   Check(images(Records + 5u, 4u, 1) == Found{0u, 0u, 1u}, "records past the buffer were read");
 }
 

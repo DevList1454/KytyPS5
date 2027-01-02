@@ -145,7 +145,7 @@ template<class A> bool Visit(A& a, Record& r) {
     if (!Vector(a, r.specialization.buffers, ShaderRecompiler::IR::ShaderInfo::MaxBuffers, [&](auto& b) {
         Fields(a, b.packed_stride, b.descriptor_format, b.descriptor_swizzle, b.byte_base_offset);
     })) return false;
-    if (!Vector(a, r.specialization.images, ShaderRecompiler::IR::ShaderInfo::MaxImages, [&](auto& i) {
+    if (!Vector(a, r.specialization.images, ShaderRecompiler::IR::ShaderInfo::MaxImagesInUse, [&](auto& i) {
         Fields(a, i.numeric_class, i.dimension, i.mip_count, i.conversion_format, i.shader_swizzle,
             i.indirect_root, i.indirect_mapping_offset, i.indirect_search_iterations, i.cube, i.fmask);
     })) return false;

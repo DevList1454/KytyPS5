@@ -39,6 +39,7 @@ int64_t TableImagesInUse() {
 struct TableRules {
 	bool   mended = false;
 	size_t room   = ShaderInfo::MaxImages; // the images the table may hold, the program's others counted
+	uint32_t most = ShaderInfo::MaxImages; // the program's images at most
 };
 
 constexpr uint64_t AddressMask            = 0x0000ffffffffffffull;
@@ -53,6 +54,7 @@ struct IndirectImage {
 	uint32_t                     dropped_candidates = 0;
 	uint32_t                     dropped_shapes     = 0;
 	std::string                  dropped_summary;
+	uint32_t                     most = ShaderInfo::MaxImages; // the program's images with this table's (TableRules)
 };
 
 struct MaterializedSnapshot {
@@ -484,7 +486,7 @@ bool FinishIndirectImage(const ImageResource& image, std::vector<DescriptorValue
 			}
 		}
 		if (found == next.descriptors.end()) {
-			if (next.descriptors.size() >= ShaderInfo::MaxImages) {
+			if (next.descriptors.size() >= rules.most) {
 				if (reason != nullptr) {
 					*reason = "indirect image candidates exceed the dense image resource limit";
 				}
@@ -862,7 +864,7 @@ static bool MaterializeSnapshot(const ResourcePlan& program, const SrtRuntime& r
 	next.flattened_srt.swap(flattened_srt);
 	next.images.resize(program.info.images.size());
 	const auto in_use_mode = program.requires_specialization_memory ? TableImagesInUse() : 0;
-	size_t     room        = ShaderInfo::MaxImages + 1u - std::min<size_t>(program.info.images.size(), ShaderInfo::MaxImages);
+	size_t     taken       = program.info.images.size(); // (the program's images, the candidates of the tables so far with them)
 	for (uint32_t image_index = 0; image_index < program.info.images.size(); image_index++) {
 		const auto& image = program.info.images[image_index];
 		// Without an indirect image (ExtractResourcePlan), every image takes the next descriptor:
@@ -900,7 +902,11 @@ static bool MaterializeSnapshot(const ResourcePlan& program, const SrtRuntime& r
 			                        indirect.bound_source != DescriptorSource::IndirectImage::NoBoundSource &&
 			                        EvaluateDescriptorSource(program, indirect.bound_source, clean_runtime, in_use) &&
 			                        in_use.dword_count == 2u;
-			const TableRules rules {.mended = in_use_mode > 1 || states_use, .room = room};
+			const uint32_t   most = states_use ? ShaderInfo::MaxImagesInUse : ShaderInfo::MaxImages;
+			const size_t     room = most + 1u - std::min<size_t>(taken, most);
+			const TableRules rules {.mended = in_use_mode > 1 || states_use,
+			                        .room   = states_use ? std::min<size_t>(std::bit_floor(room), ShaderInfo::MaxTableImagesInUse) : room,
+			                        .most   = most};
 			const auto&            heap_value  = tables[dense ? 0u : 1u];
 			const DescriptorValue* bound_value = has_bound ? &tables.back() : nullptr;
 			const bool             materialized =
@@ -924,7 +930,8 @@ static bool MaterializeSnapshot(const ResourcePlan& program, const SrtRuntime& r
 			}
 			next.images[image_index] = table.descriptors[table.candidates[0]];
 			if (table.descriptors.size() > 1u) {
-				room -= std::min(room - 1u, table.descriptors.size() - 1u);
+				taken += table.descriptors.size() - 1u;
+				table.most     = most;
 				table.resource = image_index;
 				snapshot.indirect_images.push_back(std::move(table));
 			}
@@ -1343,12 +1350,12 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, Materialize
 	padded.clear();
 	for (const auto& table: snapshot.indirect_images) {
 		if (table.resource >= program.info.images.size() || table.descriptors.size() < 2u ||
-		    image_count + table.descriptors.size() - 1u > ShaderInfo::MaxImages) {
+		    image_count + table.descriptors.size() - 1u > table.most) {
 			return SpecializationFail(report, 
 			    "indirect image candidates exceed the dense image resource limit");
 		}
 		auto candidates = table.descriptors.size();
-		if (image_count + std::bit_ceil(candidates) - 1u <= ShaderInfo::MaxImages) {
+		if (image_count + std::bit_ceil(candidates) - 1u <= table.most) {
 			candidates = std::bit_ceil(candidates);
 		}
 		padded.push_back(static_cast<uint32_t>(candidates));

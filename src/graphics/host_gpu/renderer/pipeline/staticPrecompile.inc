@@ -61,20 +61,27 @@ SeedSpecializations(const ShaderRecompiler::IR::Program& program) {
 	if (tables.empty() || tables.size() > 2) {
 		return with_volumes_as_2d({plain});
 	}
-	constexpr uint32_t sizes[] = {1, 2, 4, 8, 16};
+	// (The last three: a compute shader's one table of whose records it states those in use, ShaderInfo::MaxTableImagesInUse.)
+	constexpr uint32_t sizes[] = {1, 2, 4, 8, 16, 32, 64, 128};
+	const auto&        first_table = *program.descriptor_sources[program.info.images[tables[0]].source].indirect_image;
+	const bool         in_use      = tables.size() == 1 && program.stage == ShaderType::Compute && first_table.key_bound == 0u &&
+	                    first_table.item_bound == 0u &&
+	                    first_table.bound_source != ShaderRecompiler::IR::DescriptorSource::IndirectImage::NoBoundSource;
+	const uint32_t     kinds = in_use ? 8u : 5u;
+	const uint32_t     most  = in_use ? ShaderRecompiler::IR::ShaderInfo::MaxImagesInUse : ShaderRecompiler::IR::ShaderInfo::MaxImages;
 	const auto         header  = static_cast<uint32_t>(program.srt_reads.size());
 	std::vector<ShaderRecompiler::IR::ResourceSpecialization> out;
 	const bool same_sizes = program.stage != ShaderType::Compute;
-	for (uint32_t combination = 0, count = tables.size() == 1 ? 5u : 25u; combination < count; combination++) {
+	for (uint32_t combination = 0, count = tables.size() == 1 ? kinds : 25u; combination < count; combination++) {
 		if (same_sizes && tables.size() == 2 && combination % 5 != combination / 5) continue;
 		auto     specialization = plain;
 		uint32_t active         = 0;
 		bool     fits           = true;
-		for (uint32_t table = 0, digits = combination; table < tables.size(); table++, digits /= 5) {
-			const auto size = sizes[digits % 5];
+		for (uint32_t table = 0, digits = combination; table < tables.size(); table++, digits /= kinds) {
+			const auto size = sizes[digits % kinds];
 			const auto root = tables[table];
 			if (size == 1) continue;
-			if (specialization.images.size() + size - 1 > ShaderRecompiler::IR::ShaderInfo::MaxImages) {
+			if (specialization.images.size() + size - 1 > most) {
 				fits = false;
 				break;
 			}
@@ -162,7 +169,7 @@ static void PortableIndirectTables(const ShaderRecompiler::IR::Program&         
 		const auto count = static_cast<size_t>(std::ranges::count_if(
 		    specialization.images, [&](const auto& image) { return image.indirect_root == root; }));
 		auto padded = std::bit_ceil(count);
-		if (images.size() + padded - 1 > ShaderRecompiler::IR::ShaderInfo::MaxImages) padded = count;
+		if (images.size() + padded - 1 > ShaderRecompiler::IR::ShaderInfo::MaxImages && !(count > ShaderRecompiler::IR::ShaderInfo::MaxImages && images.size() + padded - 1 <= ShaderRecompiler::IR::ShaderInfo::MaxImagesInUse)) padded = count;
 		// Candidates copy the root as the shader declares its table (not the recorded key mapping).
 		auto candidate                       = images[root];
 		candidate.indirect_root              = root;
